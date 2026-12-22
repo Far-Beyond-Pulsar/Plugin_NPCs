@@ -1,0 +1,68 @@
+//! What the NPC plugin registers for the editor (the `editor` feature).
+
+use std::sync::Arc;
+
+use engine_backend::subsystems::render::EditorLinesRegistration;
+use npcs_component::build::{self, NavmeshBuilder};
+use npcs_component::scripts::GraphCompiler;
+use npcs_editor::NavigationMode;
+use npcs_editor::behavior::{BehaviorProvider, PROVIDER, graphs};
+use npcs_editor::overlay::NavigationOverlay;
+use plugin_manager::PluginEditorProvider;
+use pulsar_world_registry::SceneSubsystemRegistration;
+use ui_level_editor::extend::{CreateEntry, SaveHook, ToolModeRegistration};
+
+pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
+    // Navmeshes follow the level's colliders as they are edited.
+    p.add(SceneSubsystemRegistration {
+        origin: p.origin(),
+        name: NavmeshBuilder::NAME,
+        install: |scene| scene.register_subsystem(NavmeshBuilder::default()),
+    });
+
+    // The Navigation mode and what it draws on the level.
+    p.add(ToolModeRegistration {
+        origin: p.origin(),
+        id: "npcs.navigation",
+        order: 30,
+        make: || Box::new(NavigationMode),
+    });
+    p.add(EditorLinesRegistration {
+        origin: p.origin(),
+        name: "npcs.navigation",
+        new: |_| Box::new(NavigationOverlay::default()),
+    });
+
+    p.add(CreateEntry {
+        origin: p.origin(),
+        id: "npc",
+        menu_label: Some(npcs_editor::mode::create_npc_label),
+        environment_label: None,
+        quick_add: None,
+        offered: None,
+        order: 50,
+        create: npcs_editor::mode::create_npc,
+    });
+
+    // `.behavior` files and navmeshes.
+    p.add(PluginEditorProvider {
+        origin: p.origin(),
+        id: PROVIDER,
+        create: || Arc::new(BehaviorProvider),
+    });
+
+    // A game played in the editor compiles its task graphs as it reads them.
+    p.add(GraphCompiler {
+        origin: p.origin(),
+        compile: graphs::compile_for_play,
+    });
+
+    // A saved level has its tiles beside it, for the game to read.
+    p.add(SaveHook {
+        origin: p.origin(),
+        id: "npcs.navmesh",
+        before_save: |scene| {
+            build::save(&mut scene.write().world);
+        },
+    });
+}

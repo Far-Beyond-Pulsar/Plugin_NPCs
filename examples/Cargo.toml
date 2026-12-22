@@ -1,0 +1,25 @@
+[package]
+name = "npcs-examples"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "The NPC plugin's editor on its own, without the engine"
+
+[[bin]]
+name = "behavior_editor_standalone"
+path = "behavior_editor_standalone.rs"
+
+[dependencies]
+npcs_plugin = { workspace = true, features = ["editor"] }
+npcs_editor = { workspace = true }
+# The nodes and the canvas of task graphs.
+blueprint_editor_plugin = { workspace = true }
+ui = { workspace = true }
+gpui-ce = { workspace = true }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+plugin_editor_api = { workspace = true }
+serde_json = { workspace = true }

@@ -1,0 +1,398 @@
+//! What a behavior's tasks do in the level.
+
+use std::collections::BTreeMap;
+
+use engine_backend::scene::game_hooks::ScriptHost;
+use glam::DVec3;
+use npcs_behavior::runner::{Begun, Given, Host, RunId, Task};
+use npcs_behavior::tree::{GraphRef, Value};
+use pulsar_events::gamma::DynValue;
+use pulsar_scene_model::attachments;
+use pulsar_scene_model::hierarchy_transform::{
+    set_world_transform, world_matrix_of, world_transform_of,
+};
+use pulsar_scenedb::{Entity, World};
+use pulsar_world_registry::pulsar_script_vm::Value as ScriptValue;
+use pulsar_world_registry::{component_id_for_class, queue_component_event};
+
+use crate::agent::{self, Goal, NavAgentComponent, Status, Trip};
+use crate::controller::BEHAVIOR_EVENT;
+use crate::route::PatrolRouteComponent;
+use crate::scripts;
+
+const ANIMATION: &str = "AnimationComponent";
+/// Degrees off that still count as facing.
+const FACING: f32 = 2.0;
+
+/// One NPC's surroundings, for the length of a frame's decisions.
+pub struct Game<'a> {
+    pub world: &'a mut World,
+    pub scripts: &'a mut dyn ScriptHost,
+    /// The controller's component entity.
+    pub instance: Entity,
+    pub owner: Entity,
+}
+
+enum Doing {
+    Move,
+    Route {
+        route: Entity,
+        at: usize,
+        back: bool,
+        wait: f64,
+        running: bool,
+    },
+    Look(Goal),
+    Montage(i64),
+    Graph(String),
+}
+
+/// The tasks an NPC is in the middle of.
+#[derive(Default)]
+pub struct Tasks {
+    running: BTreeMap<u64, Doing>,
+}
+
+impl Tasks {
+    pub fn host<'a, 'g>(&'a mut self, game: &'a mut Game<'g>) -> Playing<'a, 'g> {
+        Playing { tasks: self, game }
+    }
+
+    /// Go on with what goes on, and say what ended.
+    pub fn ended(&mut self, game: &mut Game, seconds: f64, mut say: impl FnMut(RunId, bool)) {
+        self.running
+            .retain(|&run, doing| match go_on(doing, game, seconds) {
+                Some(ok) => {
+                    if let Doing::Graph(id) = doing {
+                        game.scripts.end(game.world, id);
+                    }
+                    say(RunId(run), ok);
+                    false
+                }
+                None => true,
+            });
+    }
+}
+
+/// How a task ended, if it did.
+fn go_on(doing: &mut Doing, game: &mut Game, seconds: f64) -> Option<bool> {
+    match doing {
+        Doing::Move => walked(game),
+        Doing::Route {
+            route,
+            at,
+            back,
+            wait,
+            running,
+        } => {
+            if *wait > 0.0 {
+                *wait -= seconds;
+                if *wait > 0.0 {
+                    return None;
+                }
+            } else {
+                // A point that cannot be reached is passed over.
+                walked(game)?;
+                let stay = route_of(game.world, *route)
+                    .and_then(|(_, points)| Some(points.points.get(*at)?.wait));
+                if let Some(stay) = stay.filter(|&stay| stay > 0.0) {
+                    *wait = f64::from(stay);
+                    return None;
+                }
+            }
+            let (_, points) = route_of(game.world, *route)?;
+            let Some(next) = points.after(*at, back) else {
+                return Some(true);
+            };
+            *at = next;
+            walk_to_point(game, *route, next, *running)
+                .err()
+                .map(|_| false)
+        }
+        Doing::Look(at) => {
+            let Some(to) = place_of(game.world, *at) else {
+                return Some(false);
+            };
+            let Some(mut pose) = world_transform_of(game.world, game.owner) else {
+                return Some(false);
+            };
+            let way = to - DVec3::from_array(pose.position);
+            if way.x.hypot(way.z) < 0.01 {
+                return Some(true);
+            }
+            let wanted = (-way.x).atan2(-way.z).to_degrees() as f32;
+            let turn = (wanted - pose.rotation[1] + 180.0).rem_euclid(360.0) - 180.0;
+            let rate = agent_of(game).map_or(540.0, |(_, agent)| agent.turn_rate.max(1.0));
+            pose.rotation[1] += turn.clamp(-rate * seconds as f32, rate * seconds as f32);
+            if turn.abs() > 0.01 {
+                set_world_transform(game.world, game.owner, pose);
+            }
+            (turn.abs() <= FACING).then_some(true)
+        }
+        Doing::Montage(handle) => {
+            let playing = call(
+                game,
+                ANIMATION,
+                "anim_is_montage_playing",
+                vec![Box::new(*handle)],
+            );
+            match playing.map(|answer| answer.and_then(|answer| answer.downcast::<bool>().ok())) {
+                Ok(Some(playing)) => (!*playing).then_some(true),
+                _ => Some(false),
+            }
+        }
+        Doing::Graph(id) => scripts::outcome(game.scripts, id),
+    }
+}
+
+fn walked(game: &Game) -> Option<bool> {
+    let (instance, _) = agent_of(game)?;
+    match agent::status(game.world, instance) {
+        Status::Moving => None,
+        Status::Arrived => Some(true),
+        Status::Failed(_) | Status::Idle => Some(false),
+    }
+}
+
+/// A task that needs something the NPC or its card has not.
+type Refused = String;
+
+fn agent_of<'w>(game: &'w Game) -> Option<(Entity, &'w NavAgentComponent)> {
+    attachments::enabled_components_of::<NavAgentComponent>(game.world, game.owner)
+        .into_iter()
+        .next()
+}
+
+fn route_of(world: &World, object: Entity) -> Option<(Entity, PatrolRouteComponent)> {
+    let object = attachments::object_of(world, object);
+    let found = attachments::enabled_components_of::<PatrolRouteComponent>(world, object)
+        .into_iter()
+        .next();
+    found.map(|(_, route)| (object, route.clone()))
+}
+
+fn place_of(world: &World, goal: Goal) -> Option<DVec3> {
+    match goal {
+        Goal::Point(point) => Some(point),
+        Goal::Object(object) => {
+            world_matrix_of(world, object).map(|matrix| matrix.w_axis.truncate())
+        }
+    }
+}
+
+fn field<'v>(given: &'v Given, id: &str) -> Option<&'v Value> {
+    given
+        .iter()
+        .find(|(field, _)| field == id)
+        .map(|(_, value)| value)
+}
+
+fn goal(given: &Given, id: &str) -> Result<Goal, Refused> {
+    match field(given, id) {
+        Some(Value::Object(object)) => Ok(Goal::Object(Entity::from_bits(*object))),
+        Some(Value::Position(at)) => Ok(Goal::Point(DVec3::from_array(*at))),
+        _ => Err("it has nowhere to go: the value is not set".into()),
+    }
+}
+
+fn set_out(game: &mut Game, to: Goal, given: &Given) -> Result<(), Refused> {
+    let (instance, _) = agent_of(game).ok_or("the NPC has no Nav Agent to walk with")?;
+    let stop_within = field(given, "within")
+        .and_then(Value::number)
+        .map(|within| within as f32);
+    agent::stop(game.world, instance);
+    agent::travel(
+        game.world,
+        instance,
+        to,
+        Trip {
+            running: Some(runs(given)),
+            stop_within,
+        },
+    )
+}
+
+/// Whether a card says to run.
+fn runs(given: &Given) -> bool {
+    matches!(field(given, "speed"), Some(Value::Text(speed)) if speed == "run")
+}
+
+fn walk_to_point(game: &mut Game, route: Entity, at: usize, running: bool) -> Result<(), Refused> {
+    let (object, points) = route_of(game.world, route).ok_or("the object has no Patrol Route")?;
+    let point = points.points.get(at).ok_or("the route has no points")?;
+    let matrix = world_matrix_of(game.world, object).ok_or("the route is not in the level")?;
+    let to = matrix.transform_point3(DVec3::from_array(point.position.map(f64::from)));
+    let (instance, _) = agent_of(game).ok_or("the NPC has no Nav Agent to walk with")?;
+    agent::stop(game.world, instance);
+    agent::travel(
+        game.world,
+        instance,
+        Goal::Point(to),
+        Trip {
+            running: Some(running),
+            stop_within: None,
+        },
+    )
+}
+
+/// The point of a route nearest to the NPC, where it joins it.
+fn nearest(game: &Game, route: Entity) -> Option<usize> {
+    let (object, points) = route_of(game.world, route)?;
+    let (matrix, here) = (
+        world_matrix_of(game.world, object)?,
+        place_of(game.world, Goal::Object(game.owner))?,
+    );
+    let away = |point: [f32; 3]| {
+        matrix
+            .transform_point3(DVec3::from_array(point.map(f64::from)))
+            .distance_squared(here)
+    };
+    (0..points.points.len()).min_by(|&a, &b| {
+        away(points.points[a].position).total_cmp(&away(points.points[b].position))
+    })
+}
+
+type Answer = Option<Box<dyn std::any::Any>>;
+
+/// Call a method of another plugin's component on the NPC, by name.
+fn call(
+    game: &mut Game,
+    class: &str,
+    method: &str,
+    mut args: Vec<Box<dyn std::any::Any>>,
+) -> Result<Answer, Refused> {
+    let instance = attachments::instances(game.world, game.owner)
+        .into_iter()
+        .find(|&instance| {
+            attachments::meta(game.world, instance).is_some_and(|meta| meta.class_name == class)
+        })
+        .ok_or_else(|| format!("the NPC has no {class}"))?;
+    let id = component_id_for_class(class).ok_or_else(|| format!("there is no {class} here"))?;
+    game.world
+        .call_component_method(instance, id, method, &mut args)
+        .map_err(|error| error.to_string())
+}
+
+/// The game as the tree sees it while it decides.
+pub struct Playing<'a, 'g> {
+    tasks: &'a mut Tasks,
+    game: &'a mut Game<'g>,
+}
+
+impl Playing<'_, '_> {
+    fn begin(&mut self, run: RunId, task: &Task, given: &Given) -> Result<Option<Doing>, Refused> {
+        let game = &mut *self.game;
+        let kind = match task {
+            Task::Graph(graph) => {
+                let id = format!("npc:{}:{}", game.instance.bits(), run.0);
+                let variables = scripts::variables(game.owner, given);
+                game.scripts.start(
+                    game.world,
+                    &id,
+                    &scripts::class_name(graph),
+                    game.owner,
+                    &variables,
+                )?;
+                return Ok(Some(Doing::Graph(id)));
+            }
+            Task::Built(kind) => *kind,
+        };
+        Ok(Some(match kind {
+            "move_to" => {
+                set_out(game, goal(given, "to")?, given)?;
+                Doing::Move
+            }
+            "follow_route" => {
+                let Some(Value::Object(route)) = field(given, "route") else {
+                    return Err("it has no route".into());
+                };
+                let route = Entity::from_bits(*route);
+                let at =
+                    nearest(game, route).ok_or("the object has no Patrol Route with points")?;
+                let running = runs(given);
+                walk_to_point(game, route, at, running)?;
+                Doing::Route {
+                    route,
+                    at,
+                    back: false,
+                    wait: 0.0,
+                    running,
+                }
+            }
+            "look_at" => Doing::Look(goal(given, "at")?),
+            "play_montage" => {
+                let Some(Value::Text(montage)) = field(given, "montage") else {
+                    return Err("it has no montage".into());
+                };
+                let args: Vec<Box<dyn std::any::Any>> = vec![
+                    Box::new(montage.clone()),
+                    Box::new(1.0f32),
+                    Box::new(String::new()),
+                ];
+                let handle = call(game, ANIMATION, "anim_play_montage", args)?;
+                Doing::Montage(
+                    handle
+                        .and_then(|handle| handle.downcast::<i64>().ok())
+                        .map_or(-1, |handle| *handle),
+                )
+            }
+            "send_event" => {
+                let name = match field(given, "name") {
+                    Some(Value::Text(name)) => name.clone(),
+                    _ => String::new(),
+                };
+                queue_component_event(
+                    game.world,
+                    game.instance,
+                    BEHAVIOR_EVENT,
+                    vec![DynValue::Str(name)],
+                );
+                return Ok(None);
+            }
+            other => return Err(format!("nothing here knows how to `{other}`")),
+        }))
+    }
+}
+
+impl Host for Playing<'_, '_> {
+    fn start(&mut self, run: RunId, task: Task<'_>, given: &Given) -> Begun {
+        match self.begin(run, &task, given) {
+            Ok(None) => Begun::Done(true),
+            Ok(Some(doing)) => {
+                self.tasks.running.insert(run.0, doing);
+                Begun::Running
+            }
+            Err(why) => {
+                tracing::debug!("an NPC's {task:?} failed: {why}");
+                Begun::Done(false)
+            }
+        }
+    }
+
+    fn stop(&mut self, run: RunId) {
+        let game = &mut *self.game;
+        match self.tasks.running.remove(&run.0) {
+            Some(Doing::Move | Doing::Route { .. }) => {
+                if let Some((instance, _)) = agent_of(game) {
+                    agent::stop(game.world, instance);
+                }
+            }
+            Some(Doing::Montage(handle)) => {
+                let _ = call(
+                    game,
+                    ANIMATION,
+                    "anim_stop_montage",
+                    vec![Box::new(handle), Box::new(-1.0f32)],
+                );
+            }
+            Some(Doing::Graph(id)) => scripts::stop(game.scripts, game.world, &id),
+            Some(Doing::Look(_)) | None => {}
+        }
+    }
+
+    fn ask(&mut self, graph: &GraphRef, given: &Given) -> bool {
+        let game = &mut *self.game;
+        let variables: Vec<(String, ScriptValue)> = scripts::variables(game.owner, given);
+        scripts::ask(game.scripts, game.world, game.owner, graph, &variables)
+    }
+}

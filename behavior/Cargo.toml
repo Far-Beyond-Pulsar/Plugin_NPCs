@@ -1,0 +1,26 @@
+[package]
+name = "npcs_behavior"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "NPCs (pulsar.npcs): the `.behavior` file, its task graphs' lowering onto the Blueprint compiler, and the behavior tree interpreter"
+
+[features]
+# Lowering a task's graph for the compiler: the editor and packaging. A game carries compiled modules.
+compile = ["dep:graphy"]
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+graphy = { workspace = true, optional = true }
+
+[dev-dependencies]
+npcs_behavior = { path = ".", features = ["compile"] }
+blueprint_compiler = { path = "../../blueprint_editor/compiler" }
+pulsar_scenedb = { workspace = true }
+pulsar_script_runtime = { workspace = true }
+pulsar_script_vm = { workspace = true }
+
+[lints]
+workspace = true

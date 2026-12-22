@@ -1,0 +1,17 @@
+[package]
+name = "npcs_nav"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "NPCs (pulsar.npcs): walkable tiles built from solid geometry, paths across them, and the `.navmesh` file"
+
+[dependencies]
+glam = { workspace = true }
+thiserror = { workspace = true }
+# The tile builder, used by `build` alone.
+rerecast = { version = "=1.0.0", default-features = false, features = ["std"] }
+# Tiles are compressed one by one.
+lz4_flex = { version = "0.11", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
+
+[lints]
+workspace = true

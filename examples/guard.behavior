@@ -1,0 +1,503 @@
+{
+  "id": "guard",
+  "memory": [
+    {
+      "filled_by": {
+        "sense": "seen"
+      },
+      "id": "m1",
+      "name": "Target",
+      "type": "object"
+    },
+    {
+      "filled_by": {
+        "sense": "heard"
+      },
+      "id": "m2",
+      "name": "Noise",
+      "type": "position"
+    },
+    {
+      "id": "m3",
+      "name": "Route",
+      "per_npc": true,
+      "type": "object"
+    }
+  ],
+  "nodes": {
+    "alarm": {
+      "kind": "send_event",
+      "limits": {
+        "cooldown": 30.0,
+        "ignore_failure": true
+      },
+      "settings": {
+        "name": "raise_alarm"
+      }
+    },
+    "chase": {
+      "kind": "move_to",
+      "limits": {
+        "time_limit": 12.0
+      },
+      "name": "Chase",
+      "settings": {
+        "speed": "run",
+        "to": {
+          "memory": "m1"
+        },
+        "within": 1.6
+      }
+    },
+    "fight": {
+      "children": [
+        "alarm",
+        "chase",
+        "swing"
+      ],
+      "conditions": [
+        {
+          "is": "set",
+          "on_change": "both",
+          "value": "m1"
+        }
+      ],
+      "kind": "sequence",
+      "name": "Fight"
+    },
+    "forget": {
+      "kind": "clear_value",
+      "settings": {
+        "value": "m2"
+      }
+    },
+    "go": {
+      "kind": "move_to",
+      "settings": {
+        "speed": "walk",
+        "to": {
+          "memory": "m2"
+        },
+        "within": 1
+      }
+    },
+    "idle": {
+      "kind": "wait",
+      "settings": {
+        "seconds": 2,
+        "vary": 0.5
+      }
+    },
+    "look": {
+      "kind": "wait",
+      "settings": {
+        "seconds": 3,
+        "vary": 1
+      }
+    },
+    "patrol": {
+      "kind": "follow_route",
+      "name": "Patrol",
+      "settings": {
+        "route": {
+          "memory": "m3"
+        },
+        "speed": "walk"
+      }
+    },
+    "search": {
+      "children": [
+        "go",
+        "look",
+        "forget"
+      ],
+      "conditions": [
+        {
+          "is": "set",
+          "on_change": "take_over",
+          "value": "m2"
+        }
+      ],
+      "kind": "sequence",
+      "name": "Look into it"
+    },
+    "swing": {
+      "kind": "graph",
+      "limits": {
+        "cooldown": 1.2
+      },
+      "params": {
+        "p1": 25
+      },
+      "task": "t1"
+    },
+    "top": {
+      "children": [
+        "fight",
+        "search",
+        "patrol",
+        "idle"
+      ],
+      "kind": "selector"
+    }
+  },
+  "root": "top",
+  "tasks": [
+    {
+      "graph": {
+        "comments": [],
+        "connections": [
+          {
+            "connection_type": "Execution",
+            "source_node": "input",
+            "source_pin": "start",
+            "target_node": "up",
+            "target_pin": "exec"
+          },
+          {
+            "connection_type": "Execution",
+            "source_node": "up",
+            "source_pin": "exec_out",
+            "target_node": "wait",
+            "target_pin": "exec"
+          },
+          {
+            "connection_type": "Execution",
+            "source_node": "wait",
+            "source_pin": "Completed",
+            "target_node": "hit",
+            "target_pin": "exec"
+          },
+          {
+            "connection_type": "Execution",
+            "source_node": "hit",
+            "source_pin": "exec_out",
+            "target_node": "finish",
+            "target_pin": "exec"
+          },
+          {
+            "connection_type": "Execution",
+            "source_node": "input",
+            "source_pin": "stopped_early",
+            "target_node": "down",
+            "target_pin": "exec"
+          },
+          {
+            "connection_type": "Data",
+            "source_node": "input",
+            "source_pin": "param_p1",
+            "target_node": "hit",
+            "target_pin": "value"
+          }
+        ],
+        "metadata": {
+          "created_at": "",
+          "description": "",
+          "modified_at": "",
+          "name": "Swing Baton",
+          "version": "1.0.0"
+        },
+        "nodes": {
+          "down": {
+            "id": "down",
+            "inputs": [
+              {
+                "id": "exec",
+                "pin": {
+                  "data_type": "Exec",
+                  "id": "exec",
+                  "name": "",
+                  "pin_type": "Input"
+                }
+              },
+              {
+                "id": "value",
+                "pin": {
+                  "data_type": {
+                    "Data": {
+                      "type_string": "bool"
+                    }
+                  },
+                  "id": "value",
+                  "name": "Raised",
+                  "pin_type": "Input"
+                }
+              }
+            ],
+            "node_type": "set_Raised",
+            "outputs": [
+              {
+                "id": "exec_out",
+                "pin": {
+                  "data_type": "Exec",
+                  "id": "exec_out",
+                  "name": "",
+                  "pin_type": "Output"
+                }
+              }
+            ],
+            "position": {
+              "x": 300.0,
+              "y": 220.0
+            },
+            "properties": {
+              "value": false
+            }
+          },
+          "finish": {
+            "id": "finish",
+            "inputs": [
+              {
+                "id": "exec",
+                "pin": {
+                  "data_type": "Exec",
+                  "id": "exec",
+                  "name": "",
+                  "pin_type": "Input"
+                }
+              },
+              {
+                "id": "succeeded",
+                "pin": {
+                  "data_type": {
+                    "Data": {
+                      "type_string": "bool"
+                    }
+                  },
+                  "id": "succeeded",
+                  "name": "Succeeded",
+                  "pin_type": "Input"
+                }
+              }
+            ],
+            "node_type": "npc_finish_task",
+            "outputs": [],
+            "position": {
+              "x": 1040.0,
+              "y": 0.0
+            },
+            "properties": {
+              "succeeded": true
+            }
+          },
+          "hit": {
+            "id": "hit",
+            "inputs": [
+              {
+                "id": "exec",
+                "pin": {
+                  "data_type": "Exec",
+                  "id": "exec",
+                  "name": "",
+                  "pin_type": "Input"
+                }
+              },
+              {
+                "id": "value",
+                "pin": {
+                  "data_type": {
+                    "Data": {
+                      "type_string": "f64"
+                    }
+                  },
+                  "id": "value",
+                  "name": "Dealt",
+                  "pin_type": "Input"
+                }
+              }
+            ],
+            "node_type": "set_Dealt",
+            "outputs": [
+              {
+                "id": "exec_out",
+                "pin": {
+                  "data_type": "Exec",
+                  "id": "exec_out",
+                  "name": "",
+                  "pin_type": "Output"
+                }
+              }
+            ],
+            "position": {
+              "x": 800.0,
+              "y": 0.0
+            },
+            "properties": {}
+          },
+          "input": {
+            "id": "input",
+            "inputs": [],
+            "node_type": "npc_task_input",
+            "outputs": [
+              {
+                "id": "start",
+                "pin": {
+                  "data_type": "Exec",
+                  "id": "start",
+                  "name": "Start",
+                  "pin_type": "Output"
+                }
+              },
+              {
+                "id": "stopped_early",
+                "pin": {
+                  "data_type": "Exec",
+                  "id": "stopped_early",
+                  "name": "Stopped Early",
+                  "pin_type": "Output"
+                }
+              },
+              {
+                "id": "npc",
+                "pin": {
+                  "data_type": {
+                    "Data": {
+                      "type_string": "Entity"
+                    }
+                  },
+                  "id": "npc",
+                  "name": "NPC",
+                  "pin_type": "Output"
+                }
+              },
+              {
+                "id": "param_p1",
+                "pin": {
+                  "data_type": {
+                    "Data": {
+                      "type_string": "f64"
+                    }
+                  },
+                  "id": "param_p1",
+                  "name": "Damage",
+                  "pin_type": "Output"
+                }
+              }
+            ],
+            "position": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "properties": {}
+          },
+          "up": {
+            "id": "up",
+            "inputs": [
+              {
+                "id": "exec",
+                "pin": {
+                  "data_type": "Exec",
+                  "id": "exec",
+                  "name": "",
+                  "pin_type": "Input"
+                }
+              },
+              {
+                "id": "value",
+                "pin": {
+                  "data_type": {
+                    "Data": {
+                      "type_string": "bool"
+                    }
+                  },
+                  "id": "value",
+                  "name": "Raised",
+                  "pin_type": "Input"
+                }
+              }
+            ],
+            "node_type": "set_Raised",
+            "outputs": [
+              {
+                "id": "exec_out",
+                "pin": {
+                  "data_type": "Exec",
+                  "id": "exec_out",
+                  "name": "",
+                  "pin_type": "Output"
+                }
+              }
+            ],
+            "position": {
+              "x": 300.0,
+              "y": 0.0
+            },
+            "properties": {
+              "value": true
+            }
+          },
+          "wait": {
+            "id": "wait",
+            "inputs": [
+              {
+                "id": "exec",
+                "pin": {
+                  "data_type": "Exec",
+                  "id": "exec",
+                  "name": "exec",
+                  "pin_type": "Input"
+                }
+              },
+              {
+                "id": "milliseconds",
+                "pin": {
+                  "data_type": {
+                    "Data": {
+                      "type_string": "i64"
+                    }
+                  },
+                  "id": "milliseconds",
+                  "name": "milliseconds",
+                  "pin_type": "Input"
+                }
+              }
+            ],
+            "node_type": "delay",
+            "outputs": [
+              {
+                "id": "Completed",
+                "pin": {
+                  "data_type": "Exec",
+                  "id": "Completed",
+                  "name": "Completed",
+                  "pin_type": "Output"
+                }
+              }
+            ],
+            "position": {
+              "x": 560.0,
+              "y": 0.0
+            },
+            "properties": {
+              "milliseconds": 450
+            }
+          }
+        }
+      },
+      "id": "t1",
+      "kind": "task",
+      "name": "Swing Baton",
+      "params": [
+        {
+          "default": 10.0,
+          "id": "p1",
+          "name": "Damage",
+          "type": "number"
+        }
+      ],
+      "variables": [
+        {
+          "id": "v1",
+          "name": "Dealt",
+          "type": "number"
+        },
+        {
+          "id": "v2",
+          "name": "Raised",
+          "type": "yes_no"
+        }
+      ]
+    }
+  ],
+  "version": 1
+}

@@ -1,0 +1,22 @@
+//! Behaviors: the tree an NPC runs, what it remembers and the task graphs
+//! that belong to it.
+//!
+//! - [`document`]: the `.behavior` file;
+//! - [`kinds`]: what a card can be;
+//! - [`edit`]: changing a behavior and showing it, for the editor;
+//! - [`names`]: what a task graph and the game that runs it agree on;
+//! - [`tree`]: a file as every NPC that runs it shares it;
+//! - [`runner`]: one NPC running it;
+//! - `task_graph` (feature `compile`): a task's graph as the Blueprint
+//!   compiler takes it, and `task_edit`, changing it.
+
+pub mod document;
+pub mod edit;
+pub mod kinds;
+pub mod names;
+pub mod runner;
+#[cfg(feature = "compile")]
+pub mod task_edit;
+#[cfg(feature = "compile")]
+pub mod task_graph;
+pub mod tree;

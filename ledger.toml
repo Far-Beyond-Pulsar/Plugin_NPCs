@@ -1,0 +1,95 @@
+# The NPC plugin's rows of the SceneDB closure ledger. A plugin owns the rows of
+# what it ships; `cargo test -p scene_inventory` in a Pulsar-Native checkout
+# recomputes every fact column, checks the human columns, and fails on a
+# missing, stale or misplaced row. The columns are described in Pulsar-Native's
+# crates/core/scene_inventory/ledger.toml.
+
+# ── Exposed component classes ───────────────────────────────────
+
+[[class]]
+name = "AiControllerComponent"
+category = "NPCs"
+world_registered = true
+own_gpu_columns = false
+owner = "npcs_component::controller"
+disposition = "non-render: which behavior its object runs and its own memory values; read by the npcs.behaviors script phase, whose state (Brain) is a component on the same entity"
+target_contract = "10-actor-plugin-and-schedule-boundaries.md"
+test = "Pulsar-Native plugins/installed/tests/npcs_behaviors.rs a_guard_patrols_chases_what_it_is_told_of_and_goes_back"
+status = "verified"
+
+[[class]]
+name = "NavAgentComponent"
+category = "NPCs"
+world_registered = true
+own_gpu_columns = false
+owner = "npcs_component::agent"
+disposition = "non-render: how its object walks; read each tick by the pulsar.npcs agents system, whose state (Going) is a component on the same entity. It moves the object's transform, or asks its CharacterComponent to walk"
+target_contract = "10-actor-plugin-and-schedule-boundaries.md"
+test = "Pulsar-Native plugins/installed/tests/npcs.rs agents_walk_where_they_are_sent_and_say_how_it_ended"
+status = "verified"
+
+[[class]]
+name = "NavAreaComponent"
+category = "NPCs"
+world_registered = true
+own_gpu_columns = false
+owner = "npcs_component::components"
+disposition = "non-render: a box cut out of the navmesh tiles it touches, or that says what ground they are; followed each frame by navigation::follow"
+target_contract = "10-actor-plugin-and-schedule-boundaries.md"
+test = "Pulsar-Native plugins/installed/tests/npcs.rs a_navmesh_follows_the_level_and_ships_with_it"
+status = "verified"
+
+[[class]]
+name = "NavLinkComponent"
+category = "NPCs"
+world_registered = true
+own_gpu_columns = false
+owner = "npcs_component::components"
+disposition = "non-render: a way across a gap, joined to the navmesh by navigation::follow"
+target_contract = "10-actor-plugin-and-schedule-boundaries.md"
+test = "Pulsar-Native plugins/installed/tests/npcs.rs a_navmesh_follows_the_level_and_ships_with_it"
+status = "verified"
+
+[[class]]
+name = "NavmeshComponent"
+category = "NPCs"
+world_registered = true
+own_gpu_columns = false
+owner = "npcs_component::components"
+disposition = "non-render: the box of the level whose tiles are built (editor) or read from its file (game) into the world's Navigation"
+target_contract = "10-actor-plugin-and-schedule-boundaries.md"
+test = "Pulsar-Native plugins/installed/tests/npcs.rs a_navmesh_follows_the_level_and_ships_with_it"
+status = "verified"
+
+[[class]]
+name = "NoticeableComponent"
+category = "NPCs"
+world_registered = true
+own_gpu_columns = false
+owner = "npcs_component::senses"
+disposition = "non-render: what the senses of others notice of its object; read by senses::look"
+target_contract = "10-actor-plugin-and-schedule-boundaries.md"
+test = "Pulsar-Native plugins/installed/tests/npcs.rs an_npc_sees_hears_and_forgets"
+status = "verified"
+
+[[class]]
+name = "PatrolRouteComponent"
+category = "NPCs"
+world_registered = true
+own_gpu_columns = false
+owner = "npcs_component::route"
+disposition = "non-render: the points of a patrol, read by the Follow Route task"
+target_contract = "10-actor-plugin-and-schedule-boundaries.md"
+test = "Pulsar-Native plugins/installed/tests/npcs_behaviors.rs a_guard_patrols_chases_what_it_is_told_of_and_goes_back"
+status = "verified"
+
+[[class]]
+name = "SensesComponent"
+category = "NPCs"
+world_registered = true
+own_gpu_columns = false
+owner = "npcs_component::senses"
+disposition = "non-render: how far its object sees and hears; read by senses::look, whose state (Noticed) is a component on the same entity"
+target_contract = "10-actor-plugin-and-schedule-boundaries.md"
+test = "Pulsar-Native plugins/installed/tests/npcs.rs an_npc_sees_hears_and_forgets"
+status = "verified"

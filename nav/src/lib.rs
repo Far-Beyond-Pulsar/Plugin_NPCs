@@ -1,0 +1,26 @@
+//! Navigation: where a body can walk, and how it gets from here to there.
+//!
+//! - [`body`]: who walks, and the grid their tiles are built on;
+//! - [`build`]: solid triangles into a [`tile::Tile`], one tile at a time;
+//! - [`mesh`]: the tiles that are loaded, joined at their borders;
+//! - [`path`]: searches across them;
+//! - [`walk`]: moving along them, and following a path;
+//! - [`avoid`]: keeping out of each other's way;
+//! - [`file`]: the `.navmesh` a level ships with.
+//!
+//! Positions are world metres in `f64`, +Y up. A tile keeps its own in cells,
+//! so a tile a thousand kilometres out is as exact as one at the origin.
+
+pub mod avoid;
+pub mod body;
+pub mod build;
+pub mod file;
+pub mod mesh;
+pub mod path;
+pub mod tile;
+pub mod walk;
+
+pub use body::{Body, Grid};
+pub use mesh::{Navmesh, Place};
+pub use path::{Path, PathProblem, Search};
+pub use tile::{Tile, TileKey};

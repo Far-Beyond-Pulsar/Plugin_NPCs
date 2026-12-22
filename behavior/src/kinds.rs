@@ -1,0 +1,277 @@
+//! What a card can be, and the settings it has: one table for the
+//! interpreter, the checks and the editor.
+
+use serde_json::{Value, json};
+
+use crate::document::ValueType;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    /// Decides which of its branches run.
+    Order,
+    /// Does something.
+    Task,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Holds {
+    /// One of these, or a memory value that holds one.
+    Any(&'static [ValueType]),
+    Choice(&'static [&'static str]),
+    /// A memory value to write.
+    Memory,
+    /// A project file with this ending.
+    Asset(&'static str),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Field {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub holds: Holds,
+    /// JSON; empty for a field that has to be filled in.
+    pub default: &'static str,
+    pub help: &'static str,
+}
+
+impl Field {
+    pub fn default_value(&self) -> Option<Value> {
+        serde_json::from_str(self.default).ok()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Kind {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub group: Group,
+    pub help: &'static str,
+    /// What a card says it does, with its settings in it by id.
+    pub line: &'static str,
+    pub fields: &'static [Field],
+}
+
+const NUMBER: Holds = Holds::Any(&[ValueType::Number, ValueType::Integer]);
+const PLACE: Holds = Holds::Any(&[ValueType::Object, ValueType::Position]);
+const ANYTHING: Holds = Holds::Any(&[
+    ValueType::Number,
+    ValueType::Integer,
+    ValueType::YesNo,
+    ValueType::Text,
+    ValueType::Object,
+    ValueType::Position,
+]);
+
+const fn field(
+    id: &'static str,
+    title: &'static str,
+    holds: Holds,
+    default: &'static str,
+    help: &'static str,
+) -> Field {
+    Field {
+        id,
+        title,
+        holds,
+        default,
+        help,
+    }
+}
+
+/// The card that runs a task graph of this behavior; its fields are the
+/// task's parameters.
+pub const GRAPH: &str = "graph";
+pub const RUN_BEHAVIOR: &str = "run_behavior";
+
+pub const KINDS: &[Kind] = &[
+    Kind {
+        id: "selector",
+        title: "Selector",
+        group: Group::Order,
+        help: "Tries its branches from the top and runs the first that can.",
+        line: "",
+        fields: &[],
+    },
+    Kind {
+        id: "sequence",
+        title: "Sequence",
+        group: Group::Order,
+        help: "Runs its steps in order and stops when one fails.",
+        line: "",
+        fields: &[],
+    },
+    Kind {
+        id: "together",
+        title: "Together",
+        group: Group::Order,
+        help: "Runs its branches at the same time.",
+        line: "until {until} ended",
+        fields: &[field(
+            "until",
+            "Ends when",
+            Holds::Choice(&["all", "first"]),
+            "\"all\"",
+            "All branches have ended, or the first one.",
+        )],
+    },
+    Kind {
+        id: "pick_one",
+        title: "Pick One",
+        group: Group::Order,
+        help: "Runs one of its branches, chosen at random by weight.",
+        line: "",
+        fields: &[],
+    },
+    Kind {
+        id: "move_to",
+        title: "Move To",
+        group: Group::Task,
+        help: "Walks to a place, or to an object and after it when it moves.",
+        line: "to {to}, within {within} m, {speed}",
+        fields: &[
+            field("to", "To", PLACE, "", "An object or a position."),
+            field(
+                "within",
+                "Within",
+                NUMBER,
+                "0.5",
+                "How near counts as there, metres.",
+            ),
+            field(
+                "speed",
+                "Speed",
+                Holds::Choice(&["walk", "run"]),
+                "\"walk\"",
+                "The speeds are the agent's.",
+            ),
+        ],
+    },
+    Kind {
+        id: "follow_route",
+        title: "Follow Route",
+        group: Group::Task,
+        help: "Walks the points of a patrol route, waiting at each as the route says.",
+        line: "along {route}, {speed}",
+        fields: &[
+            field(
+                "route",
+                "Route",
+                Holds::Any(&[ValueType::Object]),
+                "",
+                "An object with a Patrol Route.",
+            ),
+            field(
+                "speed",
+                "Speed",
+                Holds::Choice(&["walk", "run"]),
+                "\"walk\"",
+                "The speeds are the agent's.",
+            ),
+        ],
+    },
+    Kind {
+        id: "look_at",
+        title: "Look At",
+        group: Group::Task,
+        help: "Turns to face a place.",
+        line: "at {at}",
+        fields: &[field("at", "At", PLACE, "", "An object or a position.")],
+    },
+    Kind {
+        id: "wait",
+        title: "Wait",
+        group: Group::Task,
+        help: "Does nothing for a while.",
+        line: "{seconds} s, give or take {vary}",
+        fields: &[
+            field("seconds", "Seconds", NUMBER, "2.0", ""),
+            field(
+                "vary",
+                "Give or take",
+                NUMBER,
+                "0.0",
+                "Seconds more or less, at random.",
+            ),
+        ],
+    },
+    Kind {
+        id: "play_montage",
+        title: "Play Montage",
+        group: Group::Task,
+        help: "Plays a montage on the character and waits for its end.",
+        line: "{montage}",
+        fields: &[field("montage", "Montage", Holds::Asset("montage"), "", "")],
+    },
+    Kind {
+        id: "set_value",
+        title: "Set Value",
+        group: Group::Task,
+        help: "Writes a memory value.",
+        line: "{value} to {to}",
+        fields: &[
+            field("value", "Value", Holds::Memory, "", ""),
+            field("to", "To", ANYTHING, "", ""),
+        ],
+    },
+    Kind {
+        id: "clear_value",
+        title: "Clear Value",
+        group: Group::Task,
+        help: "Forgets a memory value.",
+        line: "{value}",
+        fields: &[field("value", "Value", Holds::Memory, "", "")],
+    },
+    Kind {
+        id: "send_event",
+        title: "Send Event",
+        group: Group::Task,
+        help: "Raises Behavior Event on the NPC, for its Blueprint.",
+        line: "{name}",
+        fields: &[field(
+            "name",
+            "Name",
+            Holds::Any(&[ValueType::Text]),
+            "",
+            "",
+        )],
+    },
+    Kind {
+        id: RUN_BEHAVIOR,
+        title: "Run Behavior",
+        group: Group::Task,
+        help: "Runs another behavior, with a memory of its own.",
+        line: "{behavior}",
+        fields: &[field(
+            "behavior",
+            "Behavior",
+            Holds::Asset("behavior"),
+            "",
+            "",
+        )],
+    },
+];
+
+pub fn kind(id: &str) -> Option<&'static Kind> {
+    KINDS.iter().find(|kind| kind.id == id)
+}
+
+/// A new card's settings: every field that has a default.
+pub fn defaults(kind: &Kind) -> Value {
+    kind.fields
+        .iter()
+        .filter_map(|field| Some((field.id.to_owned(), field.default_value()?)))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+/// What a value of this type is before anything sets it.
+pub fn blank(value_type: ValueType) -> Value {
+    match value_type {
+        ValueType::Number => json!(0.0),
+        ValueType::Integer => json!(0),
+        ValueType::YesNo => json!(false),
+        ValueType::Text => json!(""),
+        ValueType::Object => Value::Null,
+        ValueType::Position => json!([0.0, 0.0, 0.0]),
+    }
+}

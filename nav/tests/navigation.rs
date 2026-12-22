@@ -1,0 +1,602 @@
+//! Levels built, joined, searched and saved.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use glam::{DVec2, DVec3, Vec3};
+use npcs_nav::build::{self, Area, AreaKind, Solid};
+use npcs_nav::file::{self, Built, BuiltTile, FileError, Reader};
+use npcs_nav::mesh::Crossing;
+use npcs_nav::path::Costs;
+use npcs_nav::{Body, Grid, Navmesh, Path, PathProblem, Search, TileKey};
+
+fn at(x: f64, y: f64, z: f64) -> DVec3 {
+    DVec3::new(x, y, z)
+}
+
+fn cube(low: DVec3, high: DVec3) -> Solid {
+    let size = (high - low).as_vec3();
+    let vertices = (0..8)
+        .map(|i| {
+            Vec3::new(
+                if i & 1 > 0 { size.x } else { 0.0 },
+                if i & 2 > 0 { size.y } else { 0.0 },
+                if i & 4 > 0 { size.z } else { 0.0 },
+            )
+        })
+        .collect();
+    let sides: [[u32; 4]; 6] = [
+        [2, 6, 7, 3],
+        [0, 1, 5, 4],
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+    ];
+    Solid {
+        origin: low,
+        vertices,
+        triangles: sides
+            .iter()
+            .flat_map(|&[a, b, c, d]| [[a, b, c], [a, c, d]])
+            .collect(),
+        filled: true,
+    }
+}
+
+struct Level {
+    body: Body,
+    solids: Vec<Solid>,
+    areas: Vec<Area>,
+    offset: DVec3,
+}
+
+impl Level {
+    /// A floor from the corner to `x`, `z`, and boxes on it.
+    fn new(x: f64, z: f64, boxes: &[(DVec3, DVec3)]) -> Self {
+        let mut solids = vec![cube(at(0.0, -1.0, 0.0), at(x, 0.0, z))];
+        solids.extend(boxes.iter().map(|(low, high)| cube(*low, *high)));
+        Self {
+            body: Body::default(),
+            solids,
+            areas: Vec::new(),
+            offset: DVec3::ZERO,
+        }
+    }
+
+    fn grid(&self) -> Grid {
+        Grid::of(&self.body, 1.0)
+    }
+
+    fn keys(&self) -> Vec<TileKey> {
+        let (low, high) = self.solids[0].bounds().unwrap();
+        build::tiles_touching(&self.grid(), low, high).collect()
+    }
+
+    fn mesh(&self) -> Navmesh {
+        let mut mesh = Navmesh::new(self.grid());
+        for key in self.keys() {
+            let tile = build::tile(
+                &self.body,
+                &self.grid(),
+                key,
+                &self.solids,
+                &self.areas,
+                &[],
+            )
+            .unwrap();
+            mesh.set_tile(key, tile.map(Arc::new));
+        }
+        mesh
+    }
+}
+
+fn search(mesh: &Navmesh, from: DVec3, to: DVec3) -> Result<Path, PathProblem> {
+    Search::new(mesh, from, to, 0.5, 1.0, Costs::default())?.finish(mesh)
+}
+
+/// No part of the walk comes closer to `boxes` than a cell short of the radius.
+fn clear_of(path: &Path, boxes: &[(DVec3, DVec3)], distance: f64) {
+    for pair in path.points.windows(2) {
+        for i in 0..=100 {
+            let p = pair[0].point.lerp(pair[1].point, f64::from(i) / 100.0);
+            for (low, high) in boxes {
+                let away = DVec2::new(p.x, p.z).distance(DVec2::new(
+                    p.x.clamp(low.x, high.x),
+                    p.z.clamp(low.z, high.z),
+                ));
+                assert!(away > distance, "{p} is {away} from {low}..{high}");
+            }
+        }
+    }
+}
+
+#[test]
+fn open_ground_is_a_straight_line_across_tiles() {
+    let mesh = Level::new(40.0, 30.0, &[]).mesh();
+    let path = search(&mesh, at(2.0, 0.0, 2.0), at(38.0, 0.0, 27.0)).unwrap();
+    assert!(!path.partial);
+    assert_eq!(path.points.len(), 2, "{path:?}");
+    assert!((path.length - 36.0f64.hypot(25.0)).abs() < 0.1);
+}
+
+#[test]
+fn a_wall_is_walked_around_at_a_bodys_width() {
+    let walls = [(at(18.0, 0.0, 0.0), at(19.0, 3.0, 25.0))];
+    let mesh = Level::new(40.0, 30.0, &walls).mesh();
+    let path = search(&mesh, at(5.0, 0.0, 5.0), at(35.0, 0.0, 5.0)).unwrap();
+    assert!(!path.partial);
+    clear_of(&path, &walls, 0.29);
+    // Around the far corners, no further than the grid's coarseness.
+    let ideal = 2.0 * 13.0f64.hypot(20.45) + 1.0;
+    assert!(
+        path.length > ideal - 1.0 && path.length < ideal * 1.05,
+        "{} for {ideal}",
+        path.length
+    );
+}
+
+#[test]
+fn stairs_lead_up_and_a_ledge_does_not() {
+    let mut level = Level::new(30.0, 20.0, &[(at(10.0, 2.8, 5.0), at(16.0, 3.0, 11.0))]);
+    let up = at(13.0, 3.0, 8.0);
+    let path = search(&level.mesh(), at(2.0, 0.0, 2.0), up).unwrap();
+    assert!(path.partial, "nothing leads up yet");
+    for i in 0..15 {
+        let i = f64::from(i);
+        level.solids.push(cube(
+            at(16.0 + (14.0 - i) * 0.3, 0.0, 6.0),
+            at(16.3 + (14.0 - i) * 0.3, 0.2 * (i + 1.0), 9.0),
+        ));
+    }
+    let mesh = level.mesh();
+    let path = search(&mesh, at(2.0, 0.0, 2.0), up).unwrap();
+    assert!(!path.partial, "{path:?}");
+    assert!((path.points.last().unwrap().point.y - 3.0).abs() < 0.2);
+    // And the floor under the platform is another place.
+    let below = search(&mesh, at(2.0, 0.0, 2.0), at(13.0, 0.0, 8.0)).unwrap();
+    assert!(!below.partial && below.length < path.length);
+}
+
+#[test]
+fn a_dear_ground_is_walked_around_and_a_forbidden_one_never_entered() {
+    let mut level = Level::new(40.0, 20.0, &[]);
+    let mud = |low: DVec2, high: DVec2| Area {
+        outline: vec![
+            low,
+            DVec2::new(high.x, low.y),
+            high,
+            DVec2::new(low.x, high.y),
+        ],
+        low: -1.0,
+        high: 1.0,
+        kind: AreaKind::Ground(1),
+    };
+    level
+        .areas
+        .push(mud(DVec2::new(15.0, 0.0), DVec2::new(25.0, 14.0)));
+    let mesh = level.mesh();
+    let go = |cost: f32| {
+        Search::new(
+            &mesh,
+            at(5.0, 0.0, 5.0),
+            at(35.0, 0.0, 5.0),
+            0.5,
+            1.0,
+            Costs(vec![1.0, cost]),
+        )
+        .unwrap()
+        .finish(&mesh)
+        .unwrap()
+    };
+    assert!((go(1.0).length - 30.0).abs() < 0.2);
+    assert!(
+        (go(1.1).length - 30.0).abs() < 0.2,
+        "a little dearer is not worth the way round"
+    );
+    let round = go(f32::INFINITY);
+    assert!(!round.partial && round.length > 33.0, "{round:?}");
+    clear_of(&round, &[(at(15.2, 0.0, 0.0), at(24.8, 0.0, 13.8))], 0.0);
+    assert!((go(4.0).length - round.length).abs() < 1.0);
+}
+
+#[test]
+fn a_crossing_bridges_a_gap_one_way() {
+    let mut level = Level::new(12.0, 20.0, &[]);
+    level
+        .solids
+        .push(cube(at(15.0, -1.0, 0.0), at(27.0, 0.0, 20.0)));
+    let mut mesh = Navmesh::new(level.grid());
+    for x in 0..3 {
+        for z in 0..3 {
+            let key = TileKey { x, z };
+            mesh.set_tile(
+                key,
+                build::tile(&level.body, &level.grid(), key, &level.solids, &[], &[])
+                    .unwrap()
+                    .map(Arc::new),
+            );
+        }
+    }
+    let (left, right) = (at(3.0, 0.0, 3.0), at(24.0, 0.0, 3.0));
+    assert!(search(&mesh, left, right).unwrap().partial);
+    mesh.set_crossings(vec![Crossing {
+        id: 7,
+        from: at(11.4, 0.0, 10.0),
+        to: at(15.6, 0.0, 10.0),
+        both_ways: false,
+        cost: 5.0,
+    }]);
+    let path = search(&mesh, left, right).unwrap();
+    assert!(!path.partial);
+    let jump = path
+        .points
+        .iter()
+        .position(|p| p.crossing == Some(7))
+        .unwrap();
+    assert!(
+        (path.points[jump].point.x - 11.4).abs() < 0.3
+            && (path.points[jump + 1].point.x - 15.6).abs() < 0.3
+    );
+    assert!(search(&mesh, right, left).unwrap().partial, "one way");
+    // A tile that is built again keeps its crossing.
+    let key = TileKey::at(&level.grid(), at(11.4, 0.0, 10.0));
+    let tile = mesh.tile(key).cloned();
+    mesh.set_tile(key, tile);
+    assert!(!search(&mesh, left, right).unwrap().partial);
+}
+
+#[test]
+fn a_moved_block_closes_a_doorway_and_opens_it_again() {
+    let walls = [
+        (at(18.0, 0.0, 0.0), at(19.0, 3.0, 13.0)),
+        (at(18.0, 0.0, 16.0), at(19.0, 3.0, 30.0)),
+    ];
+    let level = Level::new(40.0, 30.0, &walls);
+    let (mut mesh, grid) = (level.mesh(), level.grid());
+    let (from, to) = (at(5.0, 0.0, 14.0), at(35.0, 0.0, 14.0));
+    assert!(!search(&mesh, from, to).unwrap().partial);
+    let door = Area {
+        outline: vec![
+            DVec2::new(18.2, 12.9),
+            DVec2::new(18.8, 12.9),
+            DVec2::new(18.8, 16.1),
+            DVec2::new(18.2, 16.1),
+        ],
+        low: 0.0,
+        high: 2.0,
+        kind: AreaKind::Blocked,
+    };
+    let touched: Vec<_> =
+        build::tiles_touching(&grid, at(18.2, 0.0, 12.9), at(18.8, 2.0, 16.1)).collect();
+    let base: HashMap<TileKey, _> = mesh
+        .tiles()
+        .map(|(key, tile)| (key, tile.clone()))
+        .collect();
+    let whole = |key| base.get(&key).map(|tile| &**tile);
+    for key in &touched {
+        mesh.set_tile(
+            *key,
+            build::cut(&grid, *key, whole, std::slice::from_ref(&door))
+                .unwrap()
+                .map(Arc::new),
+        );
+    }
+    assert!(search(&mesh, from, to).unwrap().partial, "the door is shut");
+    for key in &touched {
+        mesh.set_tile(
+            *key,
+            build::cut(&grid, *key, whole, &[]).unwrap().map(Arc::new),
+        );
+    }
+    let open = search(&mesh, from, to).unwrap();
+    assert!(!open.partial);
+    clear_of(&open, &walls, 0.1);
+}
+
+#[test]
+fn far_from_the_origin_is_the_same() {
+    let walls = [(at(18.0, 0.0, 0.0), at(19.0, 3.0, 25.0))];
+    let near = Level::new(40.0, 30.0, &walls);
+    let grid = near.grid();
+    // A whole number of tiles away, about 4000 km.
+    let away = DVec3::new(
+        grid.tile_size() * 450_000.0,
+        0.0,
+        grid.tile_size() * -450_000.0,
+    );
+    let mut far = Level::new(40.0, 30.0, &walls);
+    far.offset = away;
+    far.solids.iter_mut().for_each(|solid| solid.origin += away);
+    let there = search(
+        &far.mesh(),
+        away + at(5.0, 0.0, 5.0),
+        away + at(35.0, 0.0, 5.0),
+    )
+    .unwrap();
+    let here = search(&near.mesh(), at(5.0, 0.0, 5.0), at(35.0, 0.0, 5.0)).unwrap();
+    assert_eq!(here.points.len(), there.points.len());
+    assert!((here.length - there.length).abs() < 0.01);
+}
+
+#[test]
+fn problems_say_which_end() {
+    let mesh = Level::new(20.0, 20.0, &[]).mesh();
+    assert_eq!(
+        search(&mesh, at(-9.0, 0.0, 5.0), at(5.0, 0.0, 5.0)),
+        Err(PathProblem::StartOffMesh)
+    );
+    assert_eq!(
+        search(&mesh, at(5.0, 0.0, 5.0), at(5.0, 9.0, 5.0)),
+        Err(PathProblem::GoalOffMesh)
+    );
+}
+
+#[test]
+fn a_file_gives_back_what_was_built_and_survives_damage() {
+    let level = Level::new(30.0, 20.0, &[(at(5.0, 0.0, 5.0), at(8.0, 2.0, 9.0))]);
+    let tiles: Vec<BuiltTile> = level
+        .keys()
+        .into_iter()
+        .map(|key| BuiltTile {
+            key,
+            stamp: 9,
+            tile: build::tile(&level.body, &level.grid(), key, &level.solids, &[], &[]).unwrap(),
+        })
+        .collect();
+    let built = vec![Built {
+        name: "Person".into(),
+        body: level.body,
+        detail: 1.0,
+        tiles,
+    }];
+    let bytes = file::write(&built);
+    let reader = Reader::open(&bytes).unwrap();
+    assert_eq!(reader.bodies().next(), Some(("Person", level.body, 1.0)));
+    for (i, tile) in built[0].tiles.iter().enumerate() {
+        assert_eq!(reader.tiles(0).nth(i), Some((tile.key, 9)));
+        assert_eq!(reader.tile(0, i).unwrap(), tile.tile);
+    }
+    assert_eq!(Reader::open(b"PNGx").err(), Some(FileError::NotANavmesh));
+    // Any byte wrong, or the end missing: an error or a sound tile, no panic.
+    for i in (0..bytes.len()).step_by(7) {
+        let mut damaged = bytes.clone();
+        damaged[i] ^= 0xa5;
+        for bytes in [&damaged[..], &bytes[..i]] {
+            if let Ok(reader) = Reader::open(bytes) {
+                for tile in 0..reader.tiles(0).count().min(built[0].tiles.len()) {
+                    if let Ok(Some(tile)) = reader.tile(0, tile) {
+                        assert!(tile.is_sound());
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Random boxes: every path found must be walkable, and whoever is
+/// connected one way is connected back.
+#[test]
+fn random_levels_give_clear_paths_both_ways() {
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut random = |low: f64, high: f64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        low + (high - low) * ((seed >> 11) as f64 / (1u64 << 53) as f64)
+    };
+    let mut found = 0;
+    for _ in 0..12 {
+        let boxes: Vec<_> = (0..45)
+            .map(|_| {
+                let low = at(random(0.0, 38.0), 0.0, random(0.0, 38.0));
+                (low, low + at(random(0.3, 7.0), 3.0, random(0.3, 7.0)))
+            })
+            .collect();
+        let mesh = Level::new(40.0, 40.0, &boxes).mesh();
+        for _ in 0..25 {
+            let (from, to) = (
+                at(random(0.5, 39.5), 0.0, random(0.5, 39.5)),
+                at(random(0.5, 39.5), 0.0, random(0.5, 39.5)),
+            );
+            let (Ok(there), Ok(back)) = (search(&mesh, from, to), search(&mesh, to, from)) else {
+                continue;
+            };
+            assert_eq!(there.partial, back.partial, "{from} {to}");
+            clear_of(&there, &boxes, 0.2);
+            if !there.partial {
+                found += 1;
+                let straight = there.points[0]
+                    .point
+                    .distance(there.points.last().unwrap().point);
+                assert!(there.length >= straight - 0.01);
+                assert!(
+                    (there.length - back.length).abs() < 0.35 * there.length + 0.5,
+                    "{} {}",
+                    there.length,
+                    back.length
+                );
+            }
+        }
+    }
+    assert!(found > 50, "only {found} paths");
+}
+
+#[test]
+fn only_the_ground_inside_the_boxes_is_walkable() {
+    let level = Level::new(40.0, 20.0, &[]);
+    let boxes = [
+        (at(-1.0, -1.0, -1.0), at(12.0, 3.0, 30.0)),
+        (at(11.0, -1.0, -1.0), at(20.0, 3.0, 10.0)),
+    ];
+    let mut mesh = Navmesh::new(level.grid());
+    for key in level.keys() {
+        let tile =
+            build::tile(&level.body, &level.grid(), key, &level.solids, &[], &boxes).unwrap();
+        mesh.set_tile(key, tile.map(Arc::new));
+    }
+    assert!(
+        !search(&mesh, at(3.0, 0.0, 15.0), at(18.0, 0.0, 5.0))
+            .unwrap()
+            .partial
+    );
+    assert_eq!(
+        search(&mesh, at(3.0, 0.0, 15.0), at(18.0, 0.0, 15.0)),
+        Err(PathProblem::GoalOffMesh)
+    );
+}
+
+#[test]
+fn a_move_stays_on_the_ground_and_slides_along_its_rim() {
+    let wall = [(at(10.0, 0.0, 0.0), at(10.5, 3.0, 14.0))];
+    let mesh = Level::new(20.0, 20.0, &wall).mesh();
+    let here = mesh.nearest(at(5.0, 0.0, 5.0), 1.0, 1.0).unwrap();
+    let open = mesh.walk(here, at(8.0, 0.0, 17.0));
+    assert!(
+        !open.blocked && open.place.point.distance(at(8.0, 0.0, 17.0)) < 0.2,
+        "{open:?}"
+    );
+    // Into the wall at an angle: along it.
+    let along = mesh.walk(here, at(15.0, 0.0, 9.0));
+    assert!(
+        along.blocked && (9.3..9.7).contains(&along.place.point.x) && along.place.point.z > 6.5,
+        "{along:?}"
+    );
+    assert!(!mesh.is_straight(here, at(15.0, 0.0, 9.0)));
+    assert!(mesh.is_straight(here, at(5.0, 0.0, 17.0)));
+    // Many short moves end where one long one does, and never off the mesh.
+    let mut one = here;
+    for _ in 0..200 {
+        one = mesh
+            .walk(one, one.point + DVec3::new(0.05, 0.0, 0.04))
+            .place;
+        assert!(mesh.nearest(one.point, 0.01, 0.5).is_some(), "{one:?}");
+    }
+    assert!(
+        (9.3..9.7).contains(&one.point.x) && one.point.z > 12.0,
+        "{one:?}"
+    );
+}
+
+/// Two crowds of 25 swap sides through one doorway.
+#[test]
+fn fifty_cross_in_a_doorway_without_jamming() {
+    use npcs_nav::avoid::Mover;
+    use npcs_nav::walk::{Onward, Route};
+    let door = 2.4;
+    let walls = [
+        (at(14.75, 0.0, 0.0), at(15.25, 3.0, 10.0 - door / 2.0)),
+        (at(14.75, 0.0, 10.0 + door / 2.0), at(15.25, 3.0, 20.0)),
+    ];
+    let mesh = Level::new(30.0, 20.0, &walls).mesh();
+    let flat = |p: DVec3| glam::DVec2::new(p.x, p.z);
+    let (frame, speed, radius) = (0.05, 1.6, 0.35);
+    struct One {
+        place: npcs_nav::Place,
+        route: Route,
+        goal: DVec3,
+        velocity: glam::DVec2,
+        slow: f64,
+        there: bool,
+    }
+    let mut all: Vec<One> = (0..50)
+        .map(|i| {
+            let (row, column) = (f64::from(i % 25 / 5), f64::from(i % 5));
+            let spot = |left: bool| {
+                at(
+                    if left {
+                        3.0 + column * 1.6
+                    } else {
+                        27.0 - column * 1.6
+                    },
+                    0.0,
+                    5.0 + row * 2.5,
+                )
+            };
+            let (from, goal) = (spot(i < 25), spot(i >= 25));
+            let place = mesh.nearest(from, 1.0, 1.0).unwrap();
+            let route = Route::new(search(&mesh, from, goal).unwrap());
+            One {
+                place,
+                route,
+                goal,
+                velocity: glam::DVec2::ZERO,
+                slow: 0.0,
+                there: false,
+            }
+        })
+        .collect();
+    let mut took = None;
+    let mut closest = f64::MAX;
+    for step in 0..2400 {
+        let movers: Vec<Mover> = all
+            .iter()
+            .map(|one| Mover {
+                position: flat(one.place.point),
+                velocity: one.velocity,
+                radius,
+                gives_way: true,
+            })
+            .collect();
+        for (i, one) in all.iter_mut().enumerate() {
+            if one.route.is_lost(&mesh, one.place) {
+                one.route = Route::new(search(&mesh, one.place.point, one.goal).unwrap());
+            }
+            let wanted = match one.route.onward(&mesh, one.place, 0.3) {
+                Onward::Walk { to, .. } => {
+                    (flat(to) - movers[i].position).normalize_or_zero() * speed
+                }
+                _ => {
+                    one.there = true;
+                    glam::DVec2::ZERO
+                }
+            };
+            let velocity = npcs_nav::avoid::patient(
+                &movers[i],
+                wanted,
+                speed,
+                one.slow,
+                movers
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| *j != i)
+                    .map(|(_, m)| *m),
+                frame,
+            );
+            let moved = mesh.walk(
+                one.place,
+                one.place.point + DVec3::new(velocity.x, 0.0, velocity.y) * frame,
+            );
+            one.velocity = (flat(moved.place.point) - movers[i].position) / frame;
+            one.place = moved.place;
+            one.slow = npcs_nav::avoid::patience(one.slow, one.velocity, wanted, frame);
+        }
+        for i in 0..all.len() {
+            for j in 0..i {
+                closest = closest.min(all[i].place.point.distance(all[j].place.point));
+            }
+        }
+        if all.iter().all(|one| one.there) {
+            took = Some(f64::from(step) * frame);
+            break;
+        }
+    }
+    let there = all.iter().filter(|one| one.there).count();
+    println!("{there} there, took {took:?} s, closest {closest:.2} m");
+    assert!(
+        took.is_some_and(|seconds| seconds < 90.0),
+        "{there} of 50 there: {took:?}"
+    );
+}
+
+#[test]
+fn without_a_way_the_path_ends_as_near_as_the_ground_leads() {
+    // Cut in two by a wall from side to side.
+    let mesh = Level::new(40.0, 30.0, &[(at(18.0, 0.0, 0.0), at(19.0, 3.0, 30.0))]).mesh();
+    let path = search(&mesh, at(3.0, 0.0, 4.0), at(35.0, 0.0, 22.0)).unwrap();
+    let end = path.points.last().unwrap().point;
+    assert!(
+        path.partial && end.x > 17.0 && (end.z - 22.0).abs() < 0.5,
+        "{end}"
+    );
+}

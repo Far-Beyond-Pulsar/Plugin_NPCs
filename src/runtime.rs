@@ -1,0 +1,99 @@
+//! What the NPC plugin registers for a game (and the editor): every runtime
+//! contribution, grouped by the engine seam it plugs into.
+
+use engine_backend::scene::game_hooks::{
+    AssetChangedRegistration, ScriptPhaseRegistration, TickPhaseRegistration,
+};
+use engine_backend::scene::{ClassSpec, ComponentsBuilder};
+use npcs_component::{
+    AiControllerComponent, NavAgentComponent, NavAreaComponent, NavLinkComponent, NavmeshComponent,
+    NoticeableComponent, PatrolRouteComponent, SensesComponent, agent, controller, navigation,
+    senses,
+};
+use pulsar_world_registry::systems::COMPONENTS;
+use pulsar_world_registry::{Presentation, System};
+
+/// Agents walk: after scripts of the last frame sent them, before characters
+/// and physics take their step.
+const AGENTS: System = System::new("pulsar.npcs.agents", |ctx| {
+    agent::drive(ctx.world, ctx.delta_seconds)
+})
+.after(&[COMPONENTS])
+.before(&["pulsar.character.move", "pulsar.physics.step"]);
+
+pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
+    // ── Component classes ───────────────────────────────────────────────────
+
+    p.components()
+        .class::<NavmeshComponent>(ClassSpec::default())
+        .class::<NavAreaComponent>(ClassSpec::default())
+        .class::<NavLinkComponent>(ClassSpec::default())
+        .class::<NavAgentComponent>(ClassSpec {
+            systems: &[AGENTS],
+            ..ClassSpec::default()
+        })
+        .class::<PatrolRouteComponent>(ClassSpec::default())
+        .class::<SensesComponent>(ClassSpec::default())
+        .class::<NoticeableComponent>(ClassSpec::default())
+        .class::<AiControllerComponent>(ClassSpec {
+            requires: &[
+                agent::NAV_AGENT_CLASS_NAME,
+                senses::SENSES_CLASS_NAME,
+                senses::NOTICEABLE_CLASS_NAME,
+            ],
+            presentation: Presentation::Facade,
+            ..ClassSpec::default()
+        });
+
+    // ── The game's tick ─────────────────────────────────────────────────────
+
+    // Read the level's tiles and follow its areas and links, before anything
+    // asks for a path.
+    p.add(TickPhaseRegistration {
+        origin: p.origin(),
+        name: "npcs.navigation",
+        before_systems: Some(|world, _delta_seconds| {
+            if let Some(navigation) = navigation::follow(world) {
+                navigation.write().playing = true;
+            }
+        }),
+        after_scripts: None,
+    });
+
+    // NPCs decide where scripts run: a task graph starts in the frame it is
+    // chosen, and a condition graph answers at once.
+    p.add(ScriptPhaseRegistration {
+        origin: p.origin(),
+        name: "npcs.behaviors",
+        run: controller::think,
+    });
+    p.add(AssetChangedRegistration {
+        origin: p.origin(),
+        name: "npcs.behavior_file",
+        on_changed: controller::file_changed,
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    /// Every registration of the plugin names this root, so it resolves to
+    /// the plugin's id.
+    #[test]
+    fn every_registration_resolves_to_the_plugin() {
+        let ours: Vec<_> = pulsar_plugins::contributions()
+            .into_iter()
+            .filter(|summary| summary.origin == pulsar_plugins::origin!())
+            .collect();
+        assert!(
+            ours.iter()
+                .any(|summary| summary.category == "component.class")
+        );
+        for summary in &ours {
+            assert_eq!(
+                pulsar_plugins::plugin_of(summary.origin).map(|plugin| plugin.id.as_str()),
+                Some("pulsar.npcs"),
+                "{summary:?}"
+            );
+        }
+    }
+}

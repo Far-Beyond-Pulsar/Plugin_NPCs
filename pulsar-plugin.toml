@@ -1,0 +1,29 @@
+# The `pulsar.npcs` plugin's descriptor. A project enables or disables it in
+# its Pulsar.toml (`[plugins]`); disabled, its kind is absent (see
+# crates/core/pulsar_plugins). Its root crate carries this file
+# (`pulsar_plugins::installed!`).
+id = "pulsar.npcs"
+name = "NPCs"
+description = "Characters that act on their own: navmeshes and paths, behavior trees, tasks and senses"
+enabled_by_default = true
+provides = [
+    { id = "pulsar.npcs.classes", kind = "class", members = ["NavmeshComponent", "NavAreaComponent", "NavLinkComponent", "NavAgentComponent", "AiControllerComponent", "PatrolRouteComponent", "SensesComponent", "NoticeableComponent"], version = 1 },
+]
+# The colliders a navmesh is built from, by class name: the plugin links none
+# of physics' crates. Without physics a navmesh has nothing to stand on.
+requires = [
+    { id = "pulsar.physics.classes", optional = true },
+    # Rays, for what an NPC sees.
+    { id = "pulsar.physics.api", optional = true },
+    # An agent asks a character to walk, when its object has one.
+    { id = "pulsar.character.classes", optional = true },
+    # Task graphs are edited and compiled as Blueprints; a game carries modules.
+    { id = "pulsar.blueprints.api", optional = true },
+    # Play Montage.
+    { id = "pulsar.animation.classes", optional = true },
+]
+
+# The plugin's root crate (the package in this directory): the one place it
+# registers everything it contributes. A game links it without its `editor`
+# feature; the editor links it with.
+root = "npcs_plugin"

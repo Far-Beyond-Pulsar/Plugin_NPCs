@@ -1,0 +1,67 @@
+# Plugin_NPCs
+
+Characters that act on their own: navmeshes and paths, behavior trees, tasks and senses.
+
+![The behavior editor with a guard's behavior open: fight a target, look into a noise, patrol, wait](docs/behavior-editor.png)
+
+`pulsar.npcs` ("NPCs") is a plugin of
+[Pulsar-Native](https://github.com/Far-Beyond-Pulsar/Pulsar-Native), which vendors this repository as a git submodule
+at `plugins/vendor/npcs`. The design, and what is built of it, is in its `.agents/NPCS_PLAN.md`.
+
+A task is a graph inside the behavior, with parameters each card fills in:
+
+![The Swing Baton task: a Task Input node with a Damage parameter, a wait, and Finish Task](docs/task-graph.png)
+
+## What it adds
+
+- **Behaviors** (`.behavior`): a tree of what an NPC does, read from the top and arranged by the editor. Conditions sit
+  on the cards, and an NPC's memory is part of the file.
+- **Tasks**: a behavior's own tasks are Blueprint graphs inside it. A Task Input node gives a graph its parameters, and
+  every card that uses the task fills them in.
+- **Navmesh**: built in the editor from a level's colliders and kept up to date as they move. The level editor's
+  Navigation mode shows it, tests paths, blocks areas and links gaps.
+- **Senses**: sight, hearing and damage taken, by team, which can fill an NPC's memory.
+
+| Component | What |
+|---|---|
+| `AiControllerComponent` | Runs a behavior on its object |
+| `NavAgentComponent` | Walks its object along the navmesh. Works without a behavior |
+| `SensesComponent` | Sees, hears and notices damage |
+| `NoticeableComponent` | Can be seen and heard, and is on a side |
+| `PatrolRouteComponent` | The points of a patrol |
+| `NavmeshComponent` | Makes a box of the level walkable |
+| `NavAreaComponent` | Blocks part of the navmesh, or says what kind of ground it is |
+| `NavLinkComponent` | A way across a gap: a jump, a ladder, a door |
+
+## Crates
+
+| Crate | Path | What |
+|---|---|---|
+| `npcs_nav` | `nav/` | Walkable tiles built from solid geometry, paths across them, the `.navmesh` file. No engine crate |
+| `npcs_behavior` | `behavior/` | The `.behavior` file, what a tree decides, and its task graphs |
+| `npcs_component` | `component/` | The components, movement, senses, running behaviors, and (feature `build`) the navmesh builder |
+| `npcs_editor` | `editor/` | The behavior editor and the level editor's Navigation mode |
+| `npcs_plugin` | `.` | The root crate: every registration (`editor` feature for the editor's) |
+| `npcs-examples` | `examples/` | The behavior editor in a window of its own |
+
+## Building and testing
+
+The crates are members of Pulsar-Native's workspace and build only inside a checkout of it:
+
+```bash
+git clone --recursive https://github.com/Far-Beyond-Pulsar/Pulsar-Native
+cd Pulsar-Native
+cargo test -p npcs_nav -p npcs_behavior --features npcs_behavior/compile
+cargo test --release -p installed_plugins --test npcs --test npcs_behaviors --test npcs_package
+```
+
+The behavior editor on its own, on `examples/guard.behavior` or a file you name:
+
+```bash
+cargo build --release -p npcs-examples -p profiling_impl -p scenedb_impl -p pulsar_workspace_hack --features scenedb_impl/gpu
+cargo run --release -p npcs-examples --bin behavior_editor_standalone
+```
+
+## License
+
+See [LICENSE](LICENSE).
