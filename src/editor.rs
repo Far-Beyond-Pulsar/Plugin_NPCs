@@ -61,7 +61,7 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     p.add(SaveHook {
         origin: p.origin(),
         id: "npcs.navmesh",
-        before_save: |scene| {
+        before_save: |scene, _level| {
             build::save(&mut scene.write().world);
         },
     });
