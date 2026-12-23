@@ -1,6 +1,7 @@
 //! The player is noticed without anyone having set it up.
 
 use pulsar_scene_model::attachments;
+use pulsar_scene_model::piloted::Piloted;
 use pulsar_scenedb::{ChangeCursor, ChangeRead, Entity, World};
 use pulsar_world_registry::{attach_value, component_id_for_class};
 
@@ -41,7 +42,10 @@ impl Players {
         let objects = played
             .into_iter()
             .filter_map(|instance| attachments::owner_of(world, instance));
-        let mut objects: Vec<Entity> = objects.collect();
+        // Those on other machines play what the server gave them.
+        let far = world.query::<&Piloted>().map(|(object, _)| object);
+        let far = far.filter(|object| !self.objects.contains(object));
+        let mut objects: Vec<Entity> = objects.chain(far).collect();
         objects.sort_unstable_by_key(|object| object.bits());
         objects.dedup();
         self.objects.retain(|&object| world.is_alive(object));

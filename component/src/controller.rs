@@ -29,6 +29,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
+use crate::agent::show_to_players;
 use crate::behaviors::{Behaviors, Outcome};
 use crate::senses;
 use crate::tasks::{self, Game, Tasks};
@@ -310,6 +311,7 @@ fn with_brain(
     };
     change(&mut brain);
     world.insert(instance, brain);
+    show_to_players(world, instance);
     Ok(())
 }
 

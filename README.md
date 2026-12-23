@@ -36,7 +36,8 @@ A task is a graph inside the behavior, with parameters each card fills in:
 - **Crowds**: thousands walk at once and keep out of each other's way. Corridors and doors full of people clear, steered by
   a small network trained for it; nothing has to be set up.
 - **Senses**: sight, hearing and damage taken, by team, which can fill an NPC's memory. Walls and hills hide what is behind
-  them until they are dug away, and muffle noises. Players are noticed without setting anything up. Thousands look and listen for a millisecond or two a frame.
+  them until they are dug away, and muffle noises. Players are noticed without setting anything up. In a multiplayer game players
+  see every NPC near them, a group's too, without setting anything up. Thousands look and listen for a millisecond or two a frame.
 
 | Component | What |
 |---|---|

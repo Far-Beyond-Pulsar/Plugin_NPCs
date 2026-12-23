@@ -14,7 +14,7 @@ use npcs_nav::avoid::{Mover, patience};
 use npcs_nav::crowd::{Ask, Crowd, One};
 use npcs_nav::walk::{Onward, Route, WALL};
 use npcs_nav::{Navmesh, PathProblem, Place, Search};
-use pulsar_class::replication::has_authority;
+use pulsar_class::replication::{Replicated, has_authority};
 use pulsar_events::gamma::{DynValue, EventDescriptor, FieldType};
 use pulsar_scene_model::attachments::{self, ComponentAttachments, ComponentMeta, ComponentOwner};
 use pulsar_scene_model::hierarchy_transform::{
@@ -277,6 +277,14 @@ pub fn move_to(world: &mut World, instance: Entity, goal: Goal) -> Result<(), St
     travel(world, instance, goal, Trip::default())
 }
 
+/// Have the players near the NPC whose component `instance` is see it in a
+/// multiplayer game, without a component that says so.
+pub(crate) fn show_to_players(world: &mut World, instance: Entity) {
+    if let Some(npc) = attachments::owner_of(world, instance) {
+        world.insert(npc, Replicated);
+    }
+}
+
 pub fn travel(world: &mut World, instance: Entity, goal: Goal, trip: Trip) -> Result<(), String> {
     if world.get::<NavAgentComponent>(instance).is_none() {
         return Err(format!("{NAV_AGENT_CLASS_NAME} is missing"));
@@ -296,6 +304,7 @@ pub fn travel(world: &mut World, instance: Entity, goal: Goal, trip: Trip) -> Re
     };
     if world.get::<OnItsWay>(instance).is_none() {
         world.insert(instance, OnItsWay::default());
+        show_to_players(world, instance);
     }
     if let Some(going) = world.get::<OnItsWay>(instance) {
         start(&mut going.0.borrow_mut());

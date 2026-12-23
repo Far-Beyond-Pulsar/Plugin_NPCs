@@ -2,7 +2,8 @@
 
 use engine_class_derive::{engine_class, world_component};
 use glam::DVec3;
-use pulsar_class::replication::has_authority;
+use pulsar_class::copied_child_id;
+use pulsar_class::replication::{CopyOf, has_authority};
 use pulsar_class::world as classes;
 use pulsar_scene_model::attachments;
 use pulsar_scene_model::hierarchy_transform::set_world_transform;
@@ -128,7 +129,7 @@ fn place(
 /// Another `npc` at `at`, facing some way of its own.
 fn copy(world: &mut World, npc: Entity, at: DVec3, seed: &mut u64) -> Result<Entity, String> {
     let parent = world.parent_of(npc);
-    let copy = copy_object(world, npc, parent)?;
+    let copy = copy_object(world, npc, parent, None)?;
     let Some(mut pose) = pulsar_scene_model::hierarchy_transform::world_transform_of(world, copy)
     else {
         return Err("it is not in the level".into());
@@ -136,23 +137,33 @@ fn copy(world: &mut World, npc: Entity, at: DVec3, seed: &mut u64) -> Result<Ent
     pose.position = at.to_array();
     pose.rotation[1] = (random(seed) * 360.0) as f32;
     set_world_transform(world, copy, pose);
+    // Players' machines have the level too, and make it from that.
+    let source = world.get::<StableId>(npc).map(|id| id.0.clone());
+    if let Some(source) = source {
+        world.insert(copy, CopyOf(source));
+    }
     Ok(copy)
 }
 
-/// A copy of `source` and what is in it, under `parent`.
+/// A copy of `source` and what is in it, under `parent`. `whole`: the id of the
+/// copy this is a part of.
 fn copy_object(
     world: &mut World,
     source: Entity,
     parent: Option<Entity>,
+    whole: Option<&str>,
 ) -> Result<Entity, String> {
     let name = world.get::<Name>(source).map(|name| name.0.clone());
-    let id = world.get::<StableId>(source).map(|id| id.0.clone());
+    let id = world.get::<StableId>(source).map(|id| match whole {
+        Some(whole) => copied_child_id(whole, &id.0),
+        None => free_id(world, &id.0),
+    });
     let transform = world
         .get::<Transform>(source)
         .ok_or("it has no place")?
         .load();
     let spawn = SpawnObject {
-        stable_id: id.map(|id| free_id(world, &id)),
+        stable_id: id.clone(),
         name: name.unwrap_or_default(),
         parent,
         transform,
@@ -188,7 +199,7 @@ fn copy_object(
     }
     for child in world.children_of(Some(source)) {
         if !(is_of_class && classes::is_generated_child(world, child)) {
-            copy_object(world, child, Some(copy))?;
+            copy_object(world, child, Some(copy), whole.or(id.as_deref()))?;
         }
     }
     Ok(copy)
