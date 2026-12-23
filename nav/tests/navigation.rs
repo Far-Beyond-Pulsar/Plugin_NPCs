@@ -501,26 +501,42 @@ fn a_move_stays_on_the_ground_and_slides_along_its_rim() {
 
 /// Two crowds of 25 swap sides through one doorway.
 #[test]
+fn the_rim_is_found_over_the_borders_of_tiles_and_polygons() {
+    let mesh = Level::new(40.0, 40.0, &[(at(20.0, 0.0, 20.0), at(22.0, 3.0, 22.0))]).mesh();
+    let from = |x: f64, z: f64| {
+        let place = mesh.nearest(at(x, 0.0, z), 0.5, 1.0).unwrap();
+        mesh.rim(place, 3.0)
+    };
+    // The ground ends a radius before the wall, give or take a cell.
+    let west = from(18.0, 21.0).unwrap();
+    assert!((west.x + 1.65).abs() < 0.25 && west.y.abs() < 0.1, "{west}");
+    let edge = from(30.0, 2.0).unwrap();
+    assert!((edge.y - 1.65).abs() < 0.25 && edge.x.abs() < 0.1, "{edge}");
+    assert_eq!(from(10.0, 10.0), None);
+}
+
+#[test]
 fn fifty_cross_in_a_doorway_without_jamming() {
     use npcs_nav::avoid::Mover;
-    use npcs_nav::walk::{Onward, Route};
+    use npcs_nav::crowd::{Ask, Crowd, One};
+    use npcs_nav::walk::{Onward, Route, WALL};
     let door = 2.4;
     let walls = [
         (at(14.75, 0.0, 0.0), at(15.25, 3.0, 10.0 - door / 2.0)),
         (at(14.75, 0.0, 10.0 + door / 2.0), at(15.25, 3.0, 20.0)),
     ];
     let mesh = Level::new(30.0, 20.0, &walls).mesh();
-    let flat = |p: DVec3| glam::DVec2::new(p.x, p.z);
+    let flat = |p: DVec3| DVec2::new(p.x, p.z);
     let (frame, speed, radius) = (0.05, 1.6, 0.35);
-    struct One {
+    struct Walker {
         place: npcs_nav::Place,
         route: Route,
         goal: DVec3,
-        velocity: glam::DVec2,
+        velocity: DVec2,
         slow: f64,
         there: bool,
     }
-    let mut all: Vec<One> = (0..50)
+    let mut all: Vec<Walker> = (0..50)
         .map(|i| {
             let (row, column) = (f64::from(i % 25 / 5), f64::from(i % 5));
             let spot = |left: bool| {
@@ -537,11 +553,11 @@ fn fifty_cross_in_a_doorway_without_jamming() {
             let (from, goal) = (spot(i < 25), spot(i >= 25));
             let place = mesh.nearest(from, 1.0, 1.0).unwrap();
             let route = Route::new(search(&mesh, from, goal).unwrap());
-            One {
+            Walker {
                 place,
                 route,
                 goal,
-                velocity: glam::DVec2::ZERO,
+                velocity: DVec2::ZERO,
                 slow: 0.0,
                 there: false,
             }
@@ -550,47 +566,52 @@ fn fifty_cross_in_a_doorway_without_jamming() {
     let mut took = None;
     let mut closest = f64::MAX;
     for step in 0..2400 {
-        let movers: Vec<Mover> = all
-            .iter()
-            .map(|one| Mover {
+        let seen = |one: &Walker| One {
+            mover: Mover {
                 position: flat(one.place.point),
                 velocity: one.velocity,
                 radius,
                 gives_way: true,
-            })
-            .collect();
+            },
+            floor: one.place.point.y,
+            height: 1.8,
+        };
+        let crowd = Crowd::new(all.iter().map(seen).collect());
+        let mut asks = Vec::new();
         for (i, one) in all.iter_mut().enumerate() {
-            if one.route.is_lost(&mesh, one.place) {
+            if one.route.is_lost() {
                 one.route = Route::new(search(&mesh, one.place.point, one.goal).unwrap());
             }
             let wanted = match one.route.onward(&mesh, one.place, 0.3) {
-                Onward::Walk { to, .. } => {
-                    (flat(to) - movers[i].position).normalize_or_zero() * speed
-                }
+                Onward::Walk { to, .. } => (flat(to - one.place.point)).normalize_or_zero() * speed,
                 _ => {
                     one.there = true;
-                    glam::DVec2::ZERO
+                    DVec2::ZERO
                 }
             };
-            let velocity = npcs_nav::avoid::patient(
-                &movers[i],
+            asks.push(Ask {
+                who: i,
+                near: crowd.near(i, speed),
                 wanted,
                 speed,
-                one.slow,
-                movers
-                    .iter()
-                    .enumerate()
-                    .filter(|(j, _)| *j != i)
-                    .map(|(_, m)| *m),
-                frame,
-            );
+                slow: one.slow,
+            });
+        }
+        let wall = |ask: &Ask| {
+            let from = mesh.rim(all[ask.who].place, WALL)?;
+            Some(from + from.normalize_or_zero() * radius)
+        };
+        let mut chosen = vec![DVec2::ZERO; all.len()];
+        crowd.steer(&asks, frame, wall, &mut chosen);
+        for ((one, velocity), ask) in all.iter_mut().zip(chosen).zip(asks) {
+            let before = one.place.point;
             let moved = mesh.walk(
                 one.place,
                 one.place.point + DVec3::new(velocity.x, 0.0, velocity.y) * frame,
             );
-            one.velocity = (flat(moved.place.point) - movers[i].position) / frame;
+            one.velocity = flat(moved.place.point - before) / frame;
             one.place = moved.place;
-            one.slow = npcs_nav::avoid::patience(one.slow, one.velocity, wanted, frame);
+            one.slow = npcs_nav::avoid::patience(one.slow, one.velocity, ask.wanted, frame);
         }
         for i in 0..all.len() {
             for j in 0..i {
@@ -605,9 +626,10 @@ fn fifty_cross_in_a_doorway_without_jamming() {
     let there = all.iter().filter(|one| one.there).count();
     println!("{there} there, took {took:?} s, closest {closest:.2} m");
     assert!(
-        took.is_some_and(|seconds| seconds < 90.0),
+        took.is_some_and(|seconds| seconds < 45.0),
         "{there} of 50 there: {took:?}"
     );
+    assert!(closest > radius, "walked through each other: {closest} m");
 }
 
 #[test]

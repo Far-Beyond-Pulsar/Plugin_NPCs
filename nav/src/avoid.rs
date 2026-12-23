@@ -8,6 +8,8 @@
 
 use glam::DVec2;
 
+use crate::crowd::MOST;
+
 /// Someone to keep clear of, or the one keeping clear.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Mover {
@@ -20,7 +22,7 @@ pub struct Mover {
 }
 
 /// Everything left of `point` along `direction` is allowed.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Limit {
     point: DVec2,
     direction: DVec2,
@@ -36,19 +38,20 @@ impl Limit {
 const AHEAD: f64 = 1.5;
 
 /// The velocity nearest `wanted`, no faster than `speed`, that keeps `me`
-/// clear of `others`. `frame` is how long it will be held, seconds.
+/// clear of the first [`MOST`] of `others`. `frame` is how long it will be held, seconds.
 pub fn avoid(me: &Mover, wanted: DVec2, speed: f64, others: &[Mover], frame: f64) -> DVec2 {
-    let limits: Vec<Limit> = others
-        .iter()
-        .map(|other| limit(me, other, frame.max(1e-3)))
-        .collect();
+    let mut limits = [Limit::default(); MOST];
+    for (limits, other) in limits.iter_mut().zip(others) {
+        *limits = limit(me, other, frame.max(1e-3));
+    }
+    let limits = &limits[..others.len().min(MOST)];
     let mut velocity = wanted.clamp_length_max(speed);
     for (index, limit) in limits.iter().enumerate() {
         if limit.broken_by(velocity) > 0.0 {
             match on_limit(&limits[..index], *limit, speed, wanted, false) {
                 Some(better) => velocity = better,
                 // Too crowded to keep clear of all: break each a little.
-                None => return least_bad(&limits, index, speed, velocity),
+                None => return least_bad(limits, index, speed, velocity),
             }
         }
     }
@@ -67,8 +70,7 @@ pub fn patience(slow: f64, velocity: DVec2, wanted: DVec2, frame: f64) -> f64 {
     }
 }
 
-/// [`avoid`] among `others`, whoever they are and however far. Keeps to the right,
-/// and whoever is stuck squeezes through: two crowds that meet in a doorway
+/// [`avoid`] among `others`, nearest first. Keeps to the right, and whoever is stuck squeezes through: two crowds that meet in a doorway
 /// would otherwise hold each other there for good.
 pub fn patient(
     me: &Mover,
@@ -79,24 +81,16 @@ pub fn patient(
     frame: f64,
 ) -> DVec2 {
     let squeeze = 1.0 - 0.5 * (slow / 2.0).min(1.0);
-    let mut near: Vec<(f64, Mover)> = others
-        .into_iter()
-        .map(|other| {
-            (
-                other.position.distance_squared(me.position),
-                Mover {
-                    radius: other.radius * squeeze,
-                    ..other
-                },
-            )
-        })
-        .filter(|(distance, other)| {
-            *distance < (me.radius + other.radius + speed * AHEAD * 2.0).powi(2)
-        })
-        .collect();
-    near.sort_by(|a, b| a.0.total_cmp(&b.0));
-    near.truncate(10);
-    let others: Vec<Mover> = near.into_iter().map(|(_, other)| other).collect();
+    let mut near = [Mover::default(); MOST];
+    let mut count = 0;
+    for (near, other) in near.iter_mut().zip(others) {
+        *near = Mover {
+            radius: other.radius * squeeze,
+            ..other
+        };
+        count += 1;
+    }
+    let others = &near[..count];
     // Someone comes the other way, close ahead: a little to the right.
     let coming = others.iter().any(|other| {
         let to = other.position - me.position;
@@ -115,7 +109,7 @@ pub fn patient(
         },
         wanted,
         speed,
-        &others,
+        others,
         frame,
     )
 }
@@ -223,24 +217,24 @@ fn least_bad(limits: &[Limit], first: usize, speed: f64, start: DVec2) -> DVec2 
         if limit.broken_by(velocity) <= worst {
             continue;
         }
-        let between: Vec<Limit> = limits[..index]
-            .iter()
-            .filter_map(|other| {
-                let turn = limit.direction.perp_dot(other.direction);
-                let point = if turn.abs() < 1e-9 {
-                    if limit.direction.dot(other.direction) > 0.0 {
-                        return None;
-                    }
-                    (limit.point + other.point) * 0.5
-                } else {
-                    limit.point
-                        + limit.direction
-                            * (other.direction.perp_dot(limit.point - other.point) / turn)
-                };
-                let direction = (other.direction - limit.direction).normalize_or_zero();
-                Some(Limit { point, direction })
-            })
-            .collect();
+        let mut between = [Limit::default(); MOST];
+        let mut count = 0;
+        for other in &limits[..index] {
+            let turn = limit.direction.perp_dot(other.direction);
+            let point = if turn.abs() < 1e-9 {
+                if limit.direction.dot(other.direction) > 0.0 {
+                    continue;
+                }
+                (limit.point + other.point) * 0.5
+            } else {
+                let along = other.direction.perp_dot(limit.point - other.point) / turn;
+                limit.point + limit.direction * along
+            };
+            let direction = (other.direction - limit.direction).normalize_or_zero();
+            between[count] = Limit { point, direction };
+            count += 1;
+        }
+        let between = &between[..count];
         let inward = DVec2::new(-limit.direction.y, limit.direction.x);
         let mut best = inward * speed;
         let mut possible = true;

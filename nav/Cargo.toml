@@ -18,5 +18,10 @@ name = "routes"
 path = "benches/routes/main.rs"
 harness = false
 
+[[bench]]
+name = "crowds"
+path = "benches/crowds/main.rs"
+harness = false
+
 [lints]
 workspace = true
