@@ -9,6 +9,7 @@
 //! - [`route`]: a patrol;
 //! - [`spots`]: good places to go;
 //! - [`types`]: the project's bodies and kinds of ground (`.navtypes`);
+//! - [`budget`]: how long all of this may take of a frame;
 //! - [`navigation`]: a level's navmeshes, found in the `World` with
 //!   [`navigation::of`] and kept matching its areas and links;
 //! - [`build`]: keeps the tiles matching the level's colliders while it is
@@ -23,6 +24,7 @@
 
 pub mod agent;
 pub mod behaviors;
+pub mod budget;
 pub mod build;
 pub mod components;
 pub mod controller;

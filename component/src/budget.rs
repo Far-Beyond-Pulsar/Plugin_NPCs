@@ -1,0 +1,118 @@
+//! How long NPCs may take of a frame: the project's one number, and what each
+//! part of them has of it.
+//!
+//! No part takes its time where there is nothing to do. One that has more to
+//! do than fits leaves the rest for the frames after, whoever waited longest
+//! first; walking cannot wait, so NPCs far from every player walk in fewer
+//! steps ([`crate::agent`]). There is a least that costs: ten thousand on their
+//! way take a little over a millisecond on four cores, however little is given.
+
+use std::time::Duration;
+
+use engine_state::settings::{
+    ConfigManager, FieldType, NS_PROJECT, NamespaceSchema, SchemaEntry, Validator, global_config,
+};
+
+/// The owner of the project's settings.
+pub const OWNER: &str = "npcs";
+/// Milliseconds of a frame that NPCs may take.
+pub const FRAME_MS: &str = "frame_ms";
+const DEFAULT_MS: f64 = 8.0;
+const LEAST_MS: f64 = 0.5;
+const MOST_MS: f64 = 16.0;
+
+/// What NPCs do in a frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Part {
+    /// Going where they go, together with [`Part::Ways`], which is found
+    /// meanwhile.
+    Walking,
+    /// Finding the ways there: half of it to begin, half to go on.
+    Ways,
+    Looking,
+    Deciding,
+    /// Changing the navmesh where the level does.
+    Ground,
+}
+
+impl Part {
+    /// Sixteenths of the frame's time.
+    fn share(self) -> u32 {
+        match self {
+            Self::Walking => 8,
+            Self::Ways => 4,
+            Self::Ground => 2,
+            Self::Looking | Self::Deciding => 3,
+        }
+    }
+
+    /// How long this may take of a frame in the open project.
+    pub fn time(self) -> Duration {
+        self.of(frame(global_config()))
+    }
+
+    fn of(self, frame: Duration) -> Duration {
+        frame * self.share() / 16
+    }
+}
+
+fn frame(config: &ConfigManager) -> Duration {
+    let set = config.get(NS_PROJECT, OWNER, FRAME_MS).ok();
+    let ms = set.and_then(|value| value.as_float().ok());
+    let ms = ms.unwrap_or(DEFAULT_MS).clamp(LEAST_MS, MOST_MS);
+    Duration::from_secs_f64(ms / 1000.0)
+}
+
+/// Register `project.npcs` (the plugin's root submits it).
+pub fn register(config: &'static ConfigManager) {
+    if let Err(error) = config.register(NS_PROJECT, OWNER, schema()) {
+        tracing::error!("the settings of NPCs were not registered: {error}");
+    }
+}
+
+fn schema() -> NamespaceSchema {
+    NamespaceSchema::new("NPCs", "What NPCs may cost").setting(
+        FRAME_MS,
+        SchemaEntry::new(
+            "The most milliseconds of a frame that NPCs may take. They take less where few are \
+             there. With more to do than fits, NPCs far from every player move in fewer, longer \
+             steps, and who waited longest looks and decides first. A frame at 60 a second has \
+             16.7 milliseconds",
+            DEFAULT_MS,
+        )
+        .label("Time for NPCs (ms per frame)")
+        .page("Performance")
+        .field_type(FieldType::Slider {
+            min: LEAST_MS,
+            max: MOST_MS,
+            step: 0.5,
+        })
+        .validator(Validator::float_range(LEAST_MS, MOST_MS)),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_parts_have_what_the_project_says_and_no_more() {
+        let config = ConfigManager::new();
+        // As before the project's settings are there.
+        assert_eq!(frame(&config), Duration::from_millis(8));
+        let owner = config.register(NS_PROJECT, OWNER, schema()).unwrap();
+        assert_eq!(frame(&config), Duration::from_millis(8));
+        owner.set(FRAME_MS, 4.0).unwrap();
+        assert_eq!(frame(&config), Duration::from_millis(4));
+        assert!(owner.set(FRAME_MS, 0.0).is_err());
+
+        // The ways are found while they walk.
+        let one_after_another = [Part::Walking, Part::Looking, Part::Deciding, Part::Ground];
+        let all: Duration = one_after_another
+            .map(|part| part.of(frame(&config)))
+            .iter()
+            .sum();
+        assert_eq!(all, Duration::from_millis(4));
+        assert!(Part::Ways.of(frame(&config)) < Part::Walking.of(frame(&config)));
+    }
+}

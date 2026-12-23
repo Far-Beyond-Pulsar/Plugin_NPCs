@@ -1,11 +1,13 @@
 //! Which agents move this frame.
 //!
 //! Where there are few, all of them. Of very many, one that is far from every
-//! player moves in fewer steps, each too small to see from there. Those whose
-//! turn it is not are only known by what is written here, which is a small part
-//! of what an agent is.
+//! player moves in fewer steps, each too small to see from there; when they take
+//! longer than the project allows, in fewer still. Those whose turn it is not
+//! are only known by what is written here, which is a small part of what an
+//! agent is.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use glam::DVec3;
 use npcs_nav::crowd::One;
@@ -23,6 +25,10 @@ const UNSEEN_FROM_AFAR: f64 = 0.004;
 /// Seconds between two steps at most, and those of one that stands.
 const LONGEST: f64 = 0.25;
 const STANDING: f64 = 0.1;
+/// Who is nearer to a player than this never waits longer for the time it
+/// takes, and how many times as long others may.
+const NEAR: f64 = 15.0;
+const SLOWEST: f64 = 16.0;
 
 /// What is known of an agent between its turns.
 pub(super) struct Slot {
@@ -71,6 +77,9 @@ pub(super) struct Turns {
     pub stale: bool,
     viewers: Vec<DVec3>,
     has_screen: bool,
+    /// How much longer than they have to those who are far wait, less one, for
+    /// everyone to be done in time.
+    behind: f64,
 }
 
 impl Turns {
@@ -120,7 +129,23 @@ impl Turns {
         } else {
             UNSEEN_FROM_AFAR
         };
+        let far = far + (far - NEAR).max(0.0) * self.behind;
         (far * unseen / speed.max(0.1)).min(LONGEST)
+    }
+
+    /// A frame of everyone took so long of the `time` there is for it. Those who
+    /// are far wait longer from now on when that was too much, and less again
+    /// when there is time to spare.
+    pub fn took(&mut self, took: Duration, time: Duration) {
+        let slower = 1.0 + self.behind;
+        let slower = if took > time {
+            slower * 1.05
+        } else if took < time * 3 / 4 {
+            slower / 1.02
+        } else {
+            slower
+        };
+        self.behind = slower.clamp(1.0, SLOWEST) - 1.0;
     }
 
     pub fn set(&mut self, who: usize, one: One, doing: Doing, pause: f64) {
@@ -168,6 +193,29 @@ mod tests {
         let mut few = many(vec![DVec3::ZERO]);
         few.slots.truncate(FEW - 1);
         assert_eq!(few.pause(far, Some(1.5)), 0.0);
+    }
+
+    #[test]
+    fn when_they_take_too_long_who_is_far_waits_longer_and_who_is_near_does_not() {
+        let mut turns = many(vec![DVec3::ZERO]);
+        let pause = |turns: &Turns, x: f64| turns.pause(DVec3::new(x, 0.0, 0.0), Some(1.5));
+        let before = [10.0, 40.0, 80.0].map(|x| pause(&turns, x));
+        let time = Duration::from_millis(4);
+        for _ in 0..60 {
+            turns.took(time * 2, time);
+        }
+        let after = [10.0, 40.0, 80.0].map(|x| pause(&turns, x));
+        assert_eq!(before[0], after[0]);
+        assert!(after[1] > before[1] * 2.0, "{before:?} {after:?}");
+        assert!(after[2] > after[1] || after[2] == LONGEST);
+        // Just in time: as it is. Time to spare: as before, after a while.
+        let behind = turns.behind;
+        turns.took(time * 9 / 10, time);
+        assert_eq!(turns.behind, behind);
+        for _ in 0..200 {
+            turns.took(time / 2, time);
+        }
+        assert_eq!([10.0, 40.0, 80.0].map(|x| pause(&turns, x)), before);
     }
 
     #[test]

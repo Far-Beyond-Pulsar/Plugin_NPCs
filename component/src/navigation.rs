@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use glam::{DMat4, DVec2, DVec3};
 use npcs_nav::build::{self, Area, AreaKind};
@@ -22,11 +22,10 @@ use pulsar_scene_model::attachments::{self, ComponentOwner};
 use pulsar_scene_model::hierarchy_transform::world_matrix_of;
 use pulsar_scenedb::{Entity, World};
 
+use crate::budget::Part;
 use crate::components::{NavAreaComponent, NavAreaShape, NavLinkComponent, NavmeshComponent};
 use crate::types::NavTypes;
 
-/// How long a frame may spend cutting tiles.
-const CUT_BUDGET: Duration = Duration::from_millis(1);
 /// Tiles read from a file that one frame puts in place.
 const PLACED_PER_FRAME: usize = 256;
 
@@ -481,7 +480,7 @@ impl Navigation {
     /// Cut areas into the tiles that need it, for as long as a frame allows.
     fn cut(&mut self) {
         profiling::profile_scope!("NPCs::CutTiles");
-        let started = Instant::now();
+        let (started, time) = (Instant::now(), Part::Ground.time());
         for body in &mut self.bodies {
             while let Some(key) = body.dirty.pop_first() {
                 let built = body.built.get(&key).and_then(|built| built.tile.clone());
@@ -510,7 +509,7 @@ impl Navigation {
                     }
                 };
                 body.mesh.set_tile(key, tile);
-                if started.elapsed() >= CUT_BUDGET {
+                if started.elapsed() >= time {
                     return;
                 }
             }

@@ -18,7 +18,7 @@ fn a_client_neither_moves_nor_makes_npcs() {
         let mut game = Game::new(32.0, &[]);
         game.field.load();
         if is_client {
-            mirror_server(&mut game.world);
+            mirror_server(&mut game.world, 1);
             (0..30).for_each(|_| game.frame());
         } else {
             game.settle();

@@ -10,6 +10,7 @@ use npcs_component::{
     NoticeableComponent, NpcGroupComponent, PatrolRouteComponent, SensesComponent, agent,
     build as navmesh, controller, group, senses,
 };
+use pulsar_settings::project::ProjectSettingsRegistration;
 use pulsar_world_registry::systems::COMPONENTS;
 use pulsar_world_registry::{Presentation, System};
 
@@ -45,6 +46,15 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
             presentation: Presentation::Facade,
             ..ClassSpec::default()
         });
+
+    // ── Settings ────────────────────────────────────────────────────────────
+
+    // How long NPCs may take of a frame, in the open project.
+    p.add(ProjectSettingsRegistration {
+        origin: p.origin(),
+        name: "npcs.settings",
+        register: npcs_component::budget::register,
+    });
 
     // ── The game's tick ─────────────────────────────────────────────────────
 

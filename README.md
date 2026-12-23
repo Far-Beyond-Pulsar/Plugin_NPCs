@@ -38,6 +38,8 @@ A task is a graph inside the behavior, with parameters each card fills in:
 - **Senses**: sight, hearing and damage taken, by team, which can fill an NPC's memory. Walls and hills hide what is behind
   them until they are dug away, and muffle noises. Players are noticed without setting anything up. In a multiplayer game players
   see every NPC near them, a group's too, without setting anything up. Thousands look and listen for a millisecond or two a frame.
+- **One number for what they cost**: *Project Settings > NPCs > Time for NPCs* is the most milliseconds of a frame they
+  take. With more to do than fits, those far from every player move in fewer, longer steps first.
 
 | Component | What |
 |---|---|

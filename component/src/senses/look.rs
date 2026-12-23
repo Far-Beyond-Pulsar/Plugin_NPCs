@@ -5,7 +5,7 @@
 //! those who waited longest go first and nobody is left out.
 
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use atomic_refcell::AtomicRefMut;
 use glam::{DVec2, DVec3};
@@ -23,12 +23,11 @@ use super::player::{self, PLAYER_TEAM, Players};
 use super::{
     HEARD, Known, LOST, Mind, NoticeableComponent, Noticed, SENSED, SensesComponent, place,
 };
+use crate::budget::Part;
 use crate::navigation;
 
 /// Seconds between two looks of one NPC.
 const LOOK_EVERY: f64 = 0.15;
-/// What a frame may spend on looks.
-const BUDGET: Duration = Duration::from_micros(1500);
 /// Lookers between two looks at the clock, and those one core takes at once.
 const BATCH: usize = 256;
 const TOGETHER: usize = 32;
@@ -267,7 +266,7 @@ fn everyone(
         physics: physics_api::world::of(world),
         ground: navigation.as_ref().and_then(|now| now.screens()),
     };
-    let started = Instant::now();
+    let (started, time) = (Instant::now(), Part::Looking.time());
     let mut events = Vec::new();
     for batch in due.chunks_mut(BATCH) {
         let chunks = batch.par_chunks_mut(TOGETHER);
@@ -281,7 +280,7 @@ fn everyone(
             })
             .collect();
         events.extend(done.into_iter().flatten());
-        if started.elapsed() > BUDGET {
+        if started.elapsed() > time {
             break;
         }
     }

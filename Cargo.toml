@@ -31,6 +31,8 @@ npcs_component = { workspace = true }
 # The engine seams the plugin registers into.
 engine_backend = { path = "../../../crates/core/engine_backend", default-features = false }
 pulsar_world_registry = { workspace = true }
+# How long NPCs may take of a frame: the project's.
+pulsar_settings = { workspace = true }
 # The keys of a running game, and whether it is a project's.
 pulsar_events = { workspace = true }
 pulsar_content = { workspace = true }
@@ -44,6 +46,7 @@ ui_level_editor = { workspace = true, optional = true }
 plugin_manager = { workspace = true, optional = true }
 
 [dev-dependencies]
+engine_state = { workspace = true }
 pulsar_class = { workspace = true }
 pulsar_scene_model = { workspace = true }
 pulsar_scenedb = { workspace = true }

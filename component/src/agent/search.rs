@@ -3,7 +3,7 @@
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use glam::DVec3;
 use npcs_nav::mesh::PolygonId;
@@ -13,11 +13,10 @@ use pulsar_scenedb::World;
 use rayon::iter::{ParallelBridge, ParallelIterator};
 
 use super::{FOLLOW, Goal, Going, Status, Walker, position};
+use crate::budget::Part;
 use crate::navigation::Navigation;
 
-/// How long beginning the searches of a frame may take, and going on with them,
-/// and how many polygons one looks at before another has its turn.
-const SEARCH_BUDGET: Duration = Duration::from_millis(1);
+/// How many polygons a search looks at before another has its turn.
 const SEARCH_AT_ONCE: usize = 1024;
 /// Seconds between looking for a better way while the level or the target
 /// moves.
@@ -119,14 +118,14 @@ pub(super) fn search(
 /// Do `work` on every core with the first of `all`, as many as a frame has
 /// time for, and at least with one. The answers come in no order.
 fn in_time<T: Send, R: Send>(all: Vec<T>, work: impl Fn(T) -> Option<R> + Sync + Send) -> Vec<R> {
-    let started = Instant::now();
+    let (started, time) = (Instant::now(), Part::Ways.time() / 2);
     let mut all = all.into_iter();
     let first = all.next().and_then(&work);
     if all.len() == 0 {
         return first.into_iter().collect();
     }
     let mut done: Vec<R> = all
-        .take_while(|_| started.elapsed() < SEARCH_BUDGET)
+        .take_while(|_| started.elapsed() < time)
         .par_bridge()
         .filter_map(work)
         .collect();

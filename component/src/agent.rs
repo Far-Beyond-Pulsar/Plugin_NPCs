@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use atomic_refcell::{AtomicRefCell, AtomicRefMut};
 use engine_class_derive::{engine_class, world_component};
@@ -31,6 +32,7 @@ use rayon::iter::{IndexedParallelIterator, IntoParallelRefMutIterator, ParallelI
 use rayon::slice::ParallelSliceMut;
 use serde_json::json;
 
+use crate::budget::Part;
 use crate::components::NAV_LINK_CLASS_NAME;
 use crate::navigation::{self, Navigation, REACH};
 use search::{LOOK_AGAIN, Shared, search};
@@ -425,6 +427,7 @@ pub fn drive(world: &mut World, seconds: f32) {
 
 /// A frame of everyone on every core.
 fn go_on(world: &World, navigation: &Navigation, seconds: f32) -> Vec<Done> {
+    let started = Instant::now();
     let together = &mut *navigation.together.lock();
     let (turns, shared) = (&mut together.turns, &mut together.shared);
     turns.follow(world);
@@ -448,6 +451,7 @@ fn go_on(world: &World, navigation: &Navigation, seconds: f32) -> Vec<Done> {
     for (who, one, doing, pause) in done.iter().flat_map(|done| &done.turns) {
         turns.set(*who, *one, *doing, *pause);
     }
+    turns.took(started.elapsed(), Part::Walking.time());
     done
 }
 

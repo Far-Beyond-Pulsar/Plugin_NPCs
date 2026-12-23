@@ -4,10 +4,12 @@ mod game;
 
 use std::time::{Duration, Instant};
 
+use engine_state::settings::{NS_PROJECT, global_config};
 use game::{FRAME, Game};
 use glam::DVec3;
 use npcs_plugin::npcs_component::NavAgentComponent;
 use npcs_plugin::npcs_component::agent::{self, Goal, Status};
+use npcs_plugin::npcs_component::budget;
 use pulsar_scenedb::{AssetViewer, Entity};
 
 /// From 0 to 1, the same every time.
@@ -170,6 +172,25 @@ fn ten_thousand() {
         "all have a way after {frames} frames, {:?}",
         started.elapsed()
     );
+    budget::register(global_config());
+    // As they are where nobody looks, then with someone in the middle.
+    measure(&mut game, "all of them");
+    game.world.set_asset_viewer(AssetViewer {
+        eye: [0.0, 2.0, 0.0],
+        forward: [0.0, 0.0, -1.0],
+        tan_half_fov: [1.0, 1.0],
+    });
+    for ms in [16.0, 4.0, 1.0] {
+        let settings = global_config().owner_handle(NS_PROJECT, budget::OWNER);
+        settings.unwrap().set(budget::FRAME_MS, ms).unwrap();
+        for _ in 0..120 {
+            agent::drive(&mut game.world, FRAME);
+        }
+        measure(&mut game, &format!("with {ms} ms for NPCs"));
+    }
+}
+
+fn measure(game: &mut Game, what: &str) {
     let mut took: Vec<Duration> = (0..120)
         .map(|_| {
             let started = Instant::now();
@@ -178,5 +199,5 @@ fn ten_thousand() {
         })
         .collect();
     took.sort();
-    println!("a frame: median {:?}, most {:?}", took[60], took[119]);
+    println!("{what}: median {:?}, most {:?}", took[60], took[119]);
 }

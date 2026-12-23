@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use engine_backend::scene::game_hooks::ScriptHost;
 use engine_class_derive::{engine_class, world_component};
@@ -31,14 +31,12 @@ use serde_json::Value as Json;
 
 use crate::agent::show_to_players;
 use crate::behaviors::{Behaviors, Outcome};
+use crate::budget::Part;
 use crate::senses;
 use crate::tasks::{self, Game, Tasks};
 
 pub const AI_CONTROLLER_CLASS_NAME: &str = "AiControllerComponent";
 
-/// What deciding may take of a frame. When more has happened than that is
-/// enough for, those who waited longest go first.
-const BUDGET: Duration = Duration::from_micros(1500);
 /// How many decide between two looks at the clock.
 const AT_LEAST: usize = 16;
 /// How many are asked in one go whether they have something to decide.
@@ -420,9 +418,9 @@ pub fn think(world: &mut World, scripts: &mut dyn ScriptHost, seconds: f32) {
         }
     }
     let list = who_is_due(world, &now);
-    let started = Instant::now();
+    let (started, time) = (Instant::now(), Part::Deciding.time());
     for (index, due) in list.into_iter().enumerate() {
-        if index % AT_LEAST == 0 && index > 0 && started.elapsed() > BUDGET {
+        if index % AT_LEAST == 0 && index > 0 && started.elapsed() > time {
             break;
         }
         let Some(mut held) = world.get_mut::<Brain>(due.instance) else {
