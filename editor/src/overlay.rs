@@ -1,18 +1,22 @@
 //! The navmesh and the path being tried, drawn on the level while the
-//! Navigation mode is open.
+//! Navigation mode is open; and how far a selected NPC senses and where a
+//! selected route leads, drawn always.
 
+use engine_backend::scene::Selected;
 use engine_backend::subsystems::render::EditorLines;
 use glam::DVec3;
 use helio::WorldVertex;
 use npcs_component::components::NavLinkComponent;
 use npcs_component::navigation::{self, Navigation};
 use npcs_component::probe::Tool;
+use npcs_component::show::{self, Line, line, ring};
 use npcs_component::types::NavTypes;
 use npcs_nav::tile::{NO_POLYGON, PLAIN_GROUND};
 use pulsar_scenedb::World;
 
-/// Vertices of each kind drawn at most; what is nearest is drawn first.
-const LINES: usize = 40_000;
+/// Lines, and vertices of triangles, drawn at most; what is nearest is drawn
+/// first.
+const LINES: usize = 20_000;
 const TRIANGLES: usize = 48_000;
 /// The surface floats this far above the ground, to be seen on it.
 const LIFT: f64 = 0.04;
@@ -68,7 +72,7 @@ impl EditorLines for NavigationOverlay {
             self.triangles = Some(triangles);
         }
         self.drawn = Some(state);
-        Some(lines)
+        Some(vertices(&lines))
     }
 
     fn poll_triangles(&mut self, _world: &World) -> Option<Vec<WorldVertex>> {
@@ -76,13 +80,38 @@ impl EditorLines for NavigationOverlay {
     }
 }
 
-fn line(lines: &mut Vec<WorldVertex>, from: DVec3, to: DVec3, color: [f32; 4]) {
-    lines.extend([WorldVertex::new(from, color), WorldVertex::new(to, color)]);
+/// What the selected objects are set to sense, and their patrols.
+#[derive(Default)]
+pub struct SelectedOverlay {
+    drawn: Vec<Line>,
+}
+
+impl EditorLines for SelectedOverlay {
+    fn poll(&mut self, world: &World) -> Option<Vec<WorldVertex>> {
+        let mut lines = Vec::new();
+        for (object, _) in world.query::<&Selected>() {
+            show::settings(world, object, &mut lines);
+            show::route(world, object, &mut lines);
+        }
+        if lines == self.drawn {
+            return None;
+        }
+        self.drawn = lines;
+        Some(vertices(&self.drawn))
+    }
+}
+
+fn vertices(lines: &[Line]) -> Vec<WorldVertex> {
+    let ends = lines
+        .iter()
+        .flat_map(|line| [(line.from, line.color), (line.to, line.color)]);
+    ends.map(|(at, color)| WorldVertex::new(at, color))
+        .collect()
 }
 
 fn draw_ground(
     now: &Navigation,
-    lines: &mut Vec<WorldVertex>,
+    lines: &mut Vec<Line>,
     mut triangles: Option<&mut Vec<WorldVertex>>,
 ) {
     let Some(body) = now.body(&now.probe.body) else {
@@ -153,7 +182,7 @@ fn draw_ground(
     }
 }
 
-fn draw_probe(now: &Navigation, lines: &mut Vec<WorldVertex>) {
+fn draw_probe(now: &Navigation, lines: &mut Vec<Line>) {
     let probe = &now.probe;
     let no_way = matches!(&probe.route, Some(Err(_)));
     for end in [probe.from, probe.to].into_iter().flatten() {
@@ -198,7 +227,7 @@ fn draw_probe(now: &Navigation, lines: &mut Vec<WorldVertex>) {
     }
 }
 
-fn draw_links(world: &World, lines: &mut Vec<WorldVertex>) {
+fn draw_links(world: &World, lines: &mut Vec<Line>) {
     use engine_backend::scene::{attachments, hierarchy_transform::world_matrix_of};
     for (_, owner, link) in attachments::enabled_components::<NavLinkComponent>(world) {
         let Some(matrix) = world_matrix_of(world, owner) else {
@@ -217,7 +246,7 @@ fn draw_links(world: &World, lines: &mut Vec<WorldVertex>) {
     }
 }
 
-fn arrow(lines: &mut Vec<WorldVertex>, from: DVec3, to: DVec3) {
+fn arrow(lines: &mut Vec<Line>, from: DVec3, to: DVec3) {
     let along = (from - to).with_y(0.0).normalize_or_zero() * 0.5;
     let across = along.cross(DVec3::Y) * 0.5;
     let tip = to + DVec3::Y * LIFT;
@@ -225,7 +254,7 @@ fn arrow(lines: &mut Vec<WorldVertex>, from: DVec3, to: DVec3) {
     line(lines, tip, tip + along - across, LINK);
 }
 
-fn arc(lines: &mut Vec<WorldVertex>, from: DVec3, to: DVec3, color: [f32; 4]) {
+fn arc(lines: &mut Vec<Line>, from: DVec3, to: DVec3, color: [f32; 4]) {
     let rise = 0.4 + from.distance(to) * 0.15;
     let at = |i: u32| {
         let along = f64::from(i) / 16.0;
@@ -234,15 +263,7 @@ fn arc(lines: &mut Vec<WorldVertex>, from: DVec3, to: DVec3, color: [f32; 4]) {
     (0..16).for_each(|i| line(lines, at(i), at(i + 1), color));
 }
 
-fn ring(lines: &mut Vec<WorldVertex>, middle: DVec3, radius: f64, color: [f32; 4]) {
-    let at = |i: u32| {
-        let (sin, cos) = (f64::from(i) / 24.0 * std::f64::consts::TAU).sin_cos();
-        middle + DVec3::new(cos * radius, 0.0, sin * radius)
-    };
-    (0..24).for_each(|i| line(lines, at(i), at(i + 1), color));
-}
-
-fn draw_box(lines: &mut Vec<WorldVertex>, low: DVec3, high: DVec3, color: [f32; 4]) {
+fn draw_box(lines: &mut Vec<Line>, low: DVec3, high: DVec3, color: [f32; 4]) {
     let corner = |i: usize| {
         DVec3::new(
             [low.x, high.x][i & 1],
@@ -296,6 +317,6 @@ mod tests {
     fn a_box_has_twelve_edges() {
         let mut lines = Vec::new();
         draw_box(&mut lines, DVec3::ZERO, DVec3::ONE, BOX);
-        assert_eq!(lines.len(), 24);
+        assert_eq!(lines.len(), 12);
     }
 }

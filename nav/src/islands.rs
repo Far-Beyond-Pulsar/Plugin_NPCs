@@ -162,6 +162,12 @@ impl Navmesh {
         parts.islands.get(usize::from(*part)).copied()
     }
 
+    /// Whether there is ground, or a crossing, all the way from one to the
+    /// other. While the ground is still being joined up it says there is.
+    pub fn is_joined(&self, from: Place, to: Place) -> bool {
+        !self.is_settled() || self.island(from.polygon) == self.island(to.polygon)
+    }
+
     /// The place closest to `goal` on the island of `start`, when `goal` is
     /// on another.
     pub(crate) fn instead_of(&self, goal: Place, start: Place) -> Option<Place> {

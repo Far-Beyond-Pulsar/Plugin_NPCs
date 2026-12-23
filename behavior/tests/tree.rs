@@ -157,9 +157,13 @@ fn a_cooldown_ends_and_the_branch_takes_over_again() {
             "n3": say("wait"),
         }
     }));
+    assert!(npc.runner.is_due(0.0), "it has not begun");
     assert_eq!(npc.go(0.1), ["+hit"]);
+    assert!(!npc.runner.is_due(60.0), "nothing to decide");
     // Done: from the top again, where it is still cooling down.
     assert_eq!(npc.end("hit", true), ["+wait"]);
+    let due = [1.5, 1.9, 2.1].map(|seconds| npc.runner.is_due(seconds));
+    assert_eq!(due, [false, false, true]);
     assert_eq!(npc.go(1.5), Vec::<String>::new());
     assert_eq!(npc.go(0.6), ["-wait", "+hit"]);
 }

@@ -15,14 +15,22 @@ pulsar_world_registry::asset_path_type! {
     pub NavmeshPath, empty = "Not saved yet", extensions = ["navmesh"]
 }
 
-/// Makes a box of the level walkable, around its object. The editor builds it
-/// from the colliders inside and keeps it up to date.
+/// Makes the level walkable, all of it or a box around its object. The editor
+/// builds it from the colliders inside and keeps it up to date.
 #[engine_class(category = "NPCs", clone, debug, serialize, deserialize)]
 #[serde(default)]
 pub struct NavmeshComponent {
+    /// The box is as large as the level: around all that has a collider, and
+    /// over terrain that has none, around each NPC. The editor sets `size` and
+    /// `middle` by it.
+    #[property]
+    pub fits_level: bool,
     /// Metres along X, Y and Z. The box does not turn with its object.
     #[property(min = 0.0, max = 1000000.0, step = 0.5)]
     pub size: [f32; 3],
+    /// Where the middle of the box is from its object, metres.
+    #[property(step = 0.5)]
+    pub middle: [f32; 3],
     /// Who it is built for: names from the project's navigation types,
     /// separated by commas. Empty: everyone.
     #[property]
@@ -40,7 +48,9 @@ pub struct NavmeshComponent {
 impl Default for NavmeshComponent {
     fn default() -> Self {
         Self {
+            fits_level: false,
             size: [50.0, 10.0, 50.0],
+            middle: [0.0; 3],
             bodies: String::new(),
             detail: 1.0,
             tiles_asset: NavmeshPath::default(),
@@ -52,6 +62,14 @@ impl Default for NavmeshComponent {
 impl NavmeshComponent {}
 
 impl NavmeshComponent {
+    /// One that is as large as its level.
+    pub fn of_level() -> Self {
+        Self {
+            fits_level: true,
+            ..Self::default()
+        }
+    }
+
     pub fn is_for(&self, body: &str) -> bool {
         self.bodies.trim().is_empty()
             || self

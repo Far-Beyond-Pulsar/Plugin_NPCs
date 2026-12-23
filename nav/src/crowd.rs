@@ -59,6 +59,8 @@ pub struct Ask {
     pub speed: f64,
     /// See [`crate::avoid::patience`].
     pub slow: f64,
+    /// Seconds it keeps to what it is told.
+    pub hold: f64,
 }
 
 #[derive(Default)]
@@ -116,12 +118,11 @@ impl Crowd {
         company > 0 && (company >= COMPANY || ask.slow > SLOW)
     }
 
-    /// The velocities for those who ask, held for `frame` seconds. `wall` is
-    /// asked for the way from the nearest wall to someone in a crowd.
+    /// The velocities for those who ask. `wall` is asked for the way from the
+    /// nearest wall to someone in a crowd.
     pub fn steer(
         &self,
         asks: &[Ask],
-        frame: f64,
         wall: impl Fn(&Ask) -> Option<DVec2>,
         velocities: &mut [DVec2],
     ) {
@@ -132,23 +133,23 @@ impl Crowd {
                 tight[waiting] = index;
                 waiting += 1;
                 if waiting == WIDE {
-                    self.think(asks, &tight, frame, &wall, velocities);
+                    self.think(asks, &tight, &wall, velocities);
                     waiting = 0;
                 }
             } else {
-                velocities[index] = self.reckon(ask, frame);
+                velocities[index] = self.reckon(ask);
             }
         }
         if waiting > 0 {
-            self.think(asks, &tight[..waiting], frame, &wall, velocities);
+            self.think(asks, &tight[..waiting], &wall, velocities);
         }
     }
 
     /// By the formula.
-    fn reckon(&self, ask: &Ask, frame: f64) -> DVec2 {
+    fn reckon(&self, ask: &Ask) -> DVec2 {
         let me = &self.all[ask.who].mover;
         let others = ask.near.iter().map(|(who, _)| self.all[who].mover);
-        patient(me, ask.wanted, ask.speed, ask.slow, others, frame)
+        patient(me, ask.wanted, ask.speed, ask.slow, others, ask.hold)
     }
 
     /// By the network, up to [`WIDE`] at once.
@@ -156,7 +157,6 @@ impl Crowd {
         &self,
         asks: &[Ask],
         who: &[usize],
-        frame: f64,
         wall: &impl Fn(&Ask) -> Option<DVec2>,
         velocities: &mut [DVec2],
     ) {
@@ -172,7 +172,7 @@ impl Crowd {
         for (velocity, &index) in steer::steer(&around).into_iter().zip(who) {
             let ask = &asks[index];
             let me = &self.all[ask.who].mover;
-            let change = (velocity - me.velocity).clamp_length_max(HASTE * frame);
+            let change = (velocity - me.velocity).clamp_length_max(HASTE * ask.hold);
             // Those who touch are pushed apart.
             let mut push = DVec2::ZERO;
             for (who, away) in ask.near.iter() {
@@ -182,7 +182,7 @@ impl Crowd {
                     push += (me.position - other.position) / away.max(1e-3) * over;
                 }
             }
-            velocities[index] = me.velocity + change + push * (0.4 / frame).min(8.0);
+            velocities[index] = me.velocity + change + push * (0.4 / ask.hold).min(8.0);
         }
     }
 }
@@ -272,6 +272,7 @@ mod tests {
                 wanted: DVec2::X,
                 speed: 1.4,
                 slow,
+                hold: 0.05,
             })
         };
         assert!(!is_tight(&all, 0.0), "two are close, one is not");

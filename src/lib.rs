@@ -4,11 +4,14 @@
 //! The plugin's other crates hold the code: `npcs_nav` (tiles, paths and the
 //! `.navmesh` file, no engine crate), `npcs_behavior` (the `.behavior` file
 //! and its task graphs) and `npcs_component` (the components and a level's
-//! navigation). This file and the two modules below are the whole list of
+//! navigation). This file and the modules below are the whole list of
 //! what the plugin brings:
 //!
 //! - [`runtime`]: what a game links. The component classes and the tick that
 //!   keeps a level's navigation up to date.
+//! - [`files`]: the behaviors that come with it.
+//! - `watch` (with the `gpu` feature): what NPCs think, shown in a running
+//!   game.
 //! - `editor` (with the `editor` feature): what the editor adds. The builder
 //!   that keeps navmeshes matching the level, and saving their tiles.
 //!
@@ -22,7 +25,10 @@ pulsar_plugins::installed!("pulsar-plugin.toml", build);
 
 pub use npcs_component;
 
+pub mod files;
 pub mod runtime;
+#[cfg(feature = "gpu")]
+mod watch;
 
 #[cfg(feature = "editor")]
 pub mod editor;
@@ -37,7 +43,10 @@ pub fn build(p: &mut pulsar_plugins::PluginBuilder) {
         format: pulsar_plugins::IconFormat::Png,
         bytes: include_bytes!("../icon.png"),
     });
+    p.add(files::provider(p.origin()));
     runtime::build(p);
+    #[cfg(feature = "gpu")]
+    watch::build(p);
     #[cfg(feature = "editor")]
     editor::build(p);
 }
