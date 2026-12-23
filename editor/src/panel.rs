@@ -18,7 +18,7 @@ use ui_level_editor::commands::{SceneCommand, TypedComponent, execute_command};
 use ui_level_editor::extend::{add_object, spawn_frame_pump};
 use ui_level_editor::scene_edit::{ObjectType, Transform};
 
-use crate::mode::{hint, with_probe};
+use crate::mode::{hint, show_new_navmesh, with_probe};
 
 type SharedState = Arc<parking_lot::RwLock<LevelEditorState>>;
 
@@ -74,6 +74,7 @@ impl NavigationPanel {
     pub fn new(state: SharedState, window: &mut Window, cx: &mut Context<Self>) -> Self {
         spawn_frame_pump(&cx.entity(), window, |this, _, cx| {
             this.finish_drag();
+            show_new_navmesh(&this.state.read());
             let shown = Shown::read(&this.state.read());
             if shown != this.shown {
                 this.shown = shown;

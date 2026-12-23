@@ -3,6 +3,7 @@
 //! thread; the panel and the lines drawn on the level read it.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use glam::DVec3;
 use npcs_nav::build::Solid;
@@ -41,6 +42,12 @@ pub struct Probe {
     pub building: bool,
     /// Bumped by every change of what is shown.
     pub changes: u64,
+    /// The mesh's revision and `changes` as last drawn on the level; `None`
+    /// while nothing is.
+    pub drawn: Option<(u64, u64)>,
+    /// When the builder has to run next though nothing else changes: an edit
+    /// settles, or a mesh that was still loading is looked at again.
+    pub(crate) wake: Option<Instant>,
     pub(crate) solids: Vec<(Arc<Solid>, DVec3, DVec3)>,
     moves_from: bool,
     released: bool,
@@ -117,6 +124,33 @@ impl Probe {
 }
 
 impl Navigation {
+    /// The mesh's revision and the probe's, by which what is shown is known
+    /// to be new.
+    pub fn shown(&self) -> (u64, u64) {
+        let revision = self
+            .body(&self.probe.body)
+            .map_or(0, |body| body.mesh.revision());
+        (revision, self.probe.changes)
+    }
+
+    /// Whether the scene has to be stepped though nothing in it changed. The
+    /// editor steps a scene only when it changes, and tiles are built, and
+    /// paths looked for, a while after.
+    pub fn needs_steps(&self) -> bool {
+        let probe = &self.probe;
+        let unseen = if probe.on {
+            probe.drawn != Some(self.shown())
+        } else {
+            probe.drawn.is_some()
+        };
+        unseen
+            || probe.building
+            || probe.waiting > 0
+            || probe.released
+            || probe.wake.is_some_and(|at| at <= Instant::now())
+            || self.is_settling()
+    }
+
     /// Once a frame: look for the way again when an end or the ground
     /// changed, and hand over a drag that ended.
     pub(crate) fn try_again(&mut self) {
@@ -127,18 +161,19 @@ impl Navigation {
         if !self.probe.on {
             return;
         }
-        let revision = self
-            .body(&self.probe.body)
-            .map_or(0, |body| body.mesh.revision());
-        let now = (revision, self.probe.changes);
-        if self.probe.tried == Some(now) {
+        if self.probe.tried == Some(self.shown()) {
             return;
         }
-        self.probe.tried = Some(now);
-        self.probe.route = match (self.probe.from, self.probe.to) {
+        let route = match (self.probe.from, self.probe.to) {
             (Some(from), Some(to)) => Some(self.route(&self.probe.body, from, to)),
             _ => None,
         };
+        // The lines were drawn before this step, without the new route.
+        if route.is_some() || self.probe.route.is_some() {
+            self.probe.changes += 1;
+        }
+        self.probe.route = route;
+        self.probe.tried = Some(self.shown());
     }
 }
 

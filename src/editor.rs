@@ -9,7 +9,7 @@ use npcs_editor::NavigationMode;
 use npcs_editor::behavior::{BehaviorProvider, PROVIDER, graphs};
 use npcs_editor::overlay::NavigationOverlay;
 use plugin_manager::PluginEditorProvider;
-use pulsar_world_registry::SceneSubsystemRegistration;
+use pulsar_world_registry::{ScenePayloadRegistration, SceneSubsystemRegistration};
 use ui_level_editor::extend::{CreateEntry, SaveHook, ToolModeRegistration};
 
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
@@ -18,6 +18,16 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         origin: p.origin(),
         name: NavmeshBuilder::NAME,
         install: |scene| scene.register_subsystem(NavmeshBuilder::default()),
+    });
+
+    // It works on after an edit, when nothing else changes. Nothing is handed
+    // to the renderer: this is how content asks a host for more steps.
+    p.add(ScenePayloadRegistration {
+        origin: p.origin(),
+        key: NavmeshBuilder::NAME,
+        publish: |_, _| None,
+        settling: build::needs_steps,
+        temporal: false,
     });
 
     // The Navigation mode and what it draws on the level.

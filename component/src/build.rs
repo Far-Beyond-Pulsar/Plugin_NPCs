@@ -77,6 +77,12 @@ struct Running {
     results: Mutex<Receiver<(For, TileKey, Built)>>,
 }
 
+/// Whether `world`'s navmeshes, or the path being tried, need more steps:
+/// asked every frame, idle ones too.
+pub fn needs_steps(world: &World) -> bool {
+    navigation::of(world).is_some_and(|navigation| navigation.read().needs_steps())
+}
+
 /// The scene subsystem. One per scene.
 #[derive(Default)]
 pub struct NavmeshBuilder {
@@ -155,6 +161,12 @@ impl NavmeshBuilder {
         let mut now = navigation.write();
         now.probe.waiting = self.dirty.len();
         now.probe.building = self.running.is_some();
+        now.probe.wake = if now.playing {
+            None
+        } else {
+            let again = self.look_again.map(|(at, _)| at);
+            self.due.into_iter().chain(again).min()
+        };
         now.try_again();
     }
 
