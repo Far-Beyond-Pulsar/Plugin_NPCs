@@ -18,6 +18,7 @@ use pulsar_scene_model::attachments::{self, ComponentAttachments, ComponentMeta,
 use pulsar_scene_model::hierarchy_transform::{
     local_for_entity, world_matrix_of, world_transform_of, write_transforms,
 };
+use pulsar_scene_model::motion::Course;
 use pulsar_scene_model::{Parent, Transform, TransformValue};
 use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::pulsar_script_vm::{EventDecl, EventField, Type};
@@ -49,6 +50,8 @@ const LOOK_AROUND: f32 = 0.5;
 /// Seconds an agent keeps to what it chose, on its way and among others:
 /// people do not react faster, and it is most of what an agent costs.
 const REACT: f64 = 0.05;
+/// Seconds of its way that an agent tells its animation.
+const TOLD: f64 = 4.0;
 /// Agents that one core takes at a time.
 const TOGETHER: usize = 256;
 
@@ -69,6 +72,10 @@ pub struct NavAgentComponent {
     pub run_speed: f32,
     #[property]
     pub running: bool,
+    /// How fast it gets to its speed, to a stop and to another direction,
+    /// metres per second squared. A character does at its own rate.
+    #[property(min = 0.1, max = 1000.0, step = 0.5)]
+    pub acceleration: f32,
     /// How near counts as there, metres.
     #[property(min = 0.05, max = 100.0, step = 0.05)]
     pub stop_within: f32,
@@ -88,6 +95,7 @@ impl Default for NavAgentComponent {
             walk_speed: 1.6,
             run_speed: 4.5,
             running: false,
+            acceleration: 20.0,
             stop_within: 0.3,
             avoids_others: true,
             turn_rate: 540.0,
@@ -96,7 +104,16 @@ impl Default for NavAgentComponent {
 }
 
 #[world_component]
-impl NavAgentComponent {}
+impl NavAgentComponent {
+    fn speed(&self, runs: bool) -> f32 {
+        let speed = if runs {
+            self.run_speed
+        } else {
+            self.walk_speed
+        };
+        speed.max(0.0)
+    }
+}
 
 #[pulsar_scenedb::component_methods]
 impl NavAgentComponent {
@@ -225,6 +242,8 @@ struct Going {
     wanted: DVec2,
     chosen: DVec2,
     kept: f64,
+    /// The velocity it was last moved with, on its way to the chosen one.
+    pace: DVec2,
     crossing: Option<Crossing>,
     /// Stands where its way led, or with others who do.
     stands: bool,
@@ -378,6 +397,7 @@ pub fn drive(world: &mut World, seconds: f32) {
             queue_component_event(world, on, name, fields);
         }
     }
+    say_courses(world);
 }
 
 /// A frame of everyone on every core.
@@ -401,6 +421,43 @@ fn go_on(world: &World, navigation: &Navigation, seconds: f32) -> Vec<Done> {
             step(world, navigation, &everyone, first, walkers, seconds)
         })
         .collect()
+}
+
+/// Tell those who want to know of an object that an agent moves where it goes,
+/// its animation first of all.
+fn say_courses(world: &mut World) {
+    let of = |object: Entity| {
+        let attached = &world.get::<ComponentAttachments>(object)?.0;
+        attached.iter().find_map(|&instance| {
+            let agent = world.get::<NavAgentComponent>(instance)?;
+            let going = world.get::<OnItsWay>(instance)?.0.borrow();
+            let route = going.route.as_ref()?;
+            if !attachments::is_enabled(world, instance) {
+                return None;
+            }
+            let speed = agent.speed(going.trip.running.unwrap_or(agent.running));
+            // As far as it gets in that time, and the point after.
+            let mut left = f64::from(speed) * TOLD;
+            let mut at = going.before?;
+            let near = |to: &DVec3| {
+                let is_near = left > 0.0;
+                left -= std::mem::replace(&mut at, *to).distance(*to);
+                is_near
+            };
+            let up = DVec3::Y * going.lift;
+            let way: Vec<_> = route.ahead().map(|to| to + up).take_while(near).collect();
+            Some((way, speed, agent.acceleration))
+        })
+    };
+    let told: Vec<_> = world
+        .query::<&Course>()
+        .filter_map(|(object, _)| Some((object, of(object)?)))
+        .collect();
+    for (object, (way, speed, acceleration)) in told {
+        if let Some(mut course) = world.get_mut::<Course>(object) {
+            course.say(way, speed, acceleration, None);
+        }
+    }
 }
 
 fn give_up(world: &mut World, why: &str) {
@@ -457,11 +514,7 @@ impl<'w> Walker<'w> {
         if going.before.is_none() || going.kept == 0.0 {
             going.is_character = has_class(world, owner, CHARACTER);
         }
-        let speed = if going.trip.running.unwrap_or(agent.running) {
-            agent.run_speed
-        } else {
-            agent.walk_speed
-        };
+        let speed = agent.speed(going.trip.running.unwrap_or(agent.running));
         let close = going.trip.stop_within.unwrap_or(agent.stop_within);
         let body = navigation.body_index(&agent.body);
         let size = body.map(|body| navigation.bodies[body].body);
@@ -481,7 +534,7 @@ impl<'w> Walker<'w> {
             owner,
             agent,
             body,
-            speed: speed.max(0.0).into(),
+            speed: speed.into(),
             close: close.max(0.05).into(),
             going,
             pose,
@@ -814,7 +867,9 @@ fn aim(
         match route.onward(mesh, here, close) {
             Onward::Walk { to, left } => {
                 // In time to stand still there, when it is the last point.
-                let slowing = (left / 0.3).clamp(0.3, speed.max(0.3)).min(speed);
+                let brakes = (1.4 * f64::from(walker.agent.acceleration.max(0.1)) * left).sqrt();
+                let slowing = (left / 0.3).min(brakes).clamp(0.3, speed.max(0.3));
+                let slowing = slowing.min(speed);
                 wanted = flat(to - here.point).normalize_or_zero() * slowing;
                 // Around a goal others already stand on.
                 let near = left < walker.radius * 3.0 + close;
@@ -866,21 +921,26 @@ fn step_on(
     let going = &mut *walker.going;
     let mut velocity = going.chosen;
     going.slow = patience(going.slow, going.velocity, wanted, seconds);
-    going.stuck = if going.slow >= 2.0 {
-        going.stuck + seconds as f32
-    } else {
+    going.stuck = if going.slow < 2.0 {
         0.0
+    } else if everyone.is_in_a_crowd(index) {
+        going.stuck + seconds as f32 * (GIVE_UP / GIVE_UP_IN_A_CROWD)
+    } else {
+        going.stuck + seconds as f32
     };
-    if going.goal.is_some()
-        && going.stuck > GIVE_UP
-        && (going.stuck > GIVE_UP_IN_A_CROWD || !everyone.is_in_a_crowd(index))
-    {
+    if going.goal.is_some() && going.stuck > GIVE_UP {
         going.end(Status::Failed("something is in the way".into()));
         velocity = DVec2::ZERO;
+    }
+    if !going.is_character {
+        let most = f64::from(walker.agent.acceleration.max(0.1)) * seconds;
+        velocity = going.pace + (velocity - going.pace).clamp_length_max(most);
     }
     // Never over the rim, whoever pushes.
     let to = here.point + DVec3::new(velocity.x, 0.0, velocity.y) * seconds;
     let moved = mesh.walk(here, to).place;
+    // As fast as that took it: along a wall there is less of it left.
+    going.pace = flat(moved.point - here.point) / seconds;
     if going.is_character {
         return Act::Walk {
             velocity: flat(moved.point - here.point) / seconds,
