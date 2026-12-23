@@ -2,6 +2,7 @@
 //!
 //! - [`body`]: who walks, and the grid their tiles are built on;
 //! - [`build`]: solid triangles into a [`tile::Tile`], one tile at a time;
+//! - [`columns`]: ground that is told in columns, for `build` too;
 //! - [`mesh`]: the tiles that are loaded, joined at their borders;
 //! - [`path`]: searches across them;
 //! - [`walk`]: moving along them, and following a path;
@@ -14,6 +15,7 @@
 pub mod avoid;
 pub mod body;
 pub mod build;
+pub mod columns;
 pub mod file;
 pub mod mesh;
 pub mod path;
@@ -21,6 +23,7 @@ pub mod tile;
 pub mod walk;
 
 pub use body::{Body, Grid};
+pub use columns::Columns;
 pub use mesh::{Navmesh, Place};
 pub use path::{Path, PathProblem, Search};
 pub use tile::{Tile, TileKey};

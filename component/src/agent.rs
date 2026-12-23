@@ -35,6 +35,8 @@ const SEARCH_AT_ONCE: usize = 512;
 /// Seconds between looking for a better way while the level or the target
 /// moves.
 const LOOK_AGAIN: f32 = 0.5;
+/// The same once the way being walked is gone: the ground under it was dug.
+const LOOK_AGAIN_LOST: f32 = 0.05;
 /// How far a followed object moves before the way to it is looked for again.
 const FOLLOW: f64 = 0.5;
 /// Seconds of getting nowhere before giving up.
@@ -614,11 +616,30 @@ fn speed_of(agent: &NavAgentComponent) -> f64 {
     )
 }
 
+/// Whether it is going somewhere and has no way there.
+fn is_lost(navigation: &Navigation, walker: &Walker) -> bool {
+    let going = &walker.going;
+    let (Some(_), Some(body)) = (going.goal, navigation.body(&walker.agent.body)) else {
+        return false;
+    };
+    match (&going.route, going.place) {
+        (None, _) => true,
+        (Some(route), Some(place)) => route.is_lost(&body.mesh, place),
+        (Some(_), None) => false,
+    }
+}
+
 /// Begin the searches that are due and go on with those under way.
 fn search(world: &World, navigation: &Navigation, walkers: &mut [Walker], seconds: f32) {
     profiling::profile_scope!("NPCs::Paths");
     let mut left = SEARCH_PER_FRAME;
-    for walker in walkers {
+    // Those whose way is gone come first: the others walk on meanwhile.
+    let mut walkers: Vec<(bool, &mut Walker)> = walkers
+        .iter_mut()
+        .map(|walker| (is_lost(navigation, walker), walker))
+        .collect();
+    walkers.sort_by_key(|(lost, _)| !lost);
+    for (lost, walker) in walkers {
         let going = &mut walker.going;
         going.since += seconds;
         let (Some(goal), None) = (going.goal, &going.crossing) else {
@@ -637,19 +658,20 @@ fn search(world: &World, navigation: &Navigation, walkers: &mut [Walker], second
             going.search = None;
             continue;
         };
-        let lost = match (&going.route, going.place) {
-            (None, _) => true,
-            (Some(route), Some(place)) => route.is_lost(&body.mesh, place),
-            (Some(_), None) => false,
-        };
         let moved = target.distance(going.aim) > FOLLOW;
         let changed = going.revision != body.mesh.revision();
+        let wait = if lost && changed {
+            LOOK_AGAIN_LOST
+        } else {
+            LOOK_AGAIN
+        };
         // A level still being read has not all its ground yet.
-        let due = going.since >= LOOK_AGAIN && !navigation.is_settling();
+        let due = going.since >= wait && !navigation.is_reading();
         if going.search.is_none() && due && (lost || moved || changed) {
             (going.since, going.aim, going.revision) = (0.0, target, body.mesh.revision());
             match navigation.search(&walker.agent.body, walker.position, target) {
                 Ok(search) => going.search = Some(search),
+                Err(_) if navigation.is_arriving() => continue,
                 Err(problem) => {
                     going.end(Status::Failed(problem.to_string()));
                     continue;
@@ -689,7 +711,7 @@ fn step(
     let speed = speed_of(&walker.agent);
     let going = &mut walker.going;
     let Some(body) = navigation.body(&walker.agent.body) else {
-        if going.goal.is_some() && !navigation.is_settling() {
+        if going.goal.is_some() && !navigation.is_arriving() {
             going.end(Status::Failed(format!(
                 "the level has no navmesh for `{}`",
                 walker.agent.body
@@ -719,7 +741,7 @@ fn step(
         };
     }
     let Some(here) = going.place else {
-        if going.goal.is_some() && !navigation.is_settling() && going.since >= LOOK_AGAIN {
+        if going.goal.is_some() && !navigation.is_arriving() && going.since >= LOOK_AGAIN {
             going.end(Status::Failed(PathProblem::StartOffMesh.to_string()));
         }
         return report(walker, events, Act::Nothing);

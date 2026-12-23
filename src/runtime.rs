@@ -7,8 +7,8 @@ use engine_backend::scene::game_hooks::{
 use engine_backend::scene::{ClassSpec, ComponentsBuilder};
 use npcs_component::{
     AiControllerComponent, NavAgentComponent, NavAreaComponent, NavLinkComponent, NavmeshComponent,
-    NoticeableComponent, PatrolRouteComponent, SensesComponent, agent, controller, navigation,
-    senses,
+    NoticeableComponent, PatrolRouteComponent, SensesComponent, agent, build as navmesh,
+    controller, senses,
 };
 use pulsar_world_registry::systems::COMPONENTS;
 use pulsar_world_registry::{Presentation, System};
@@ -47,16 +47,12 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
 
     // ── The game's tick ─────────────────────────────────────────────────────
 
-    // Read the level's tiles and follow its areas and links, before anything
-    // asks for a path.
+    // Read the level's tiles, follow its areas and links and the ground where
+    // it is dug, before anything asks for a path.
     p.add(TickPhaseRegistration {
         origin: p.origin(),
         name: "npcs.navigation",
-        before_systems: Some(|world, _delta_seconds| {
-            if let Some(navigation) = navigation::follow(world) {
-                navigation.write().playing = true;
-            }
-        }),
+        before_systems: Some(|world, _delta_seconds| navmesh::play(world)),
         after_scripts: None,
     });
 
