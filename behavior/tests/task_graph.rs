@@ -166,6 +166,7 @@ fn module(task: &TaskGraph) -> Module {
             name: v.name.clone(),
             type_name: v.type_name.into(),
             default: v.default.clone(),
+            ..VariableSource::default()
         })
         .collect();
     compile(
