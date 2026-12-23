@@ -23,6 +23,7 @@ use npcs_nav::file::{self, BuiltTile};
 use npcs_nav::sight::Screen;
 use npcs_nav::{Body, Columns, Grid, TileKey};
 use parking_lot::{Mutex, RwLock};
+use pulsar_class::replication::has_authority;
 use pulsar_scene_model::attachments::{self, ComponentOwner};
 use pulsar_scene_model::components::{Parent, Transform};
 use pulsar_scene_model::hierarchy_transform::{MAX_DEPTH, world_matrix_of};
@@ -913,8 +914,12 @@ fn make(
 struct Playing(Arc<Mutex<NavmeshBuilder>>);
 
 /// A game's frame: read the level's tiles, follow its areas and links, and
-/// the ground where it changes.
+/// the ground where it changes. A multiplayer client needs none of it: its
+/// server walks the NPCs.
 pub fn play(world: &mut World) {
+    if !has_authority(world) {
+        return;
+    }
     let Some(navigation) = navigation::follow(world) else {
         return;
     };

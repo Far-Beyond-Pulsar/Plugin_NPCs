@@ -14,6 +14,7 @@ use npcs_nav::avoid::{Mover, patience};
 use npcs_nav::crowd::{Ask, Crowd, One};
 use npcs_nav::walk::{Onward, Route, WALL};
 use npcs_nav::{Navmesh, PathProblem, Place, Search};
+use pulsar_class::replication::has_authority;
 use pulsar_events::gamma::{DynValue, EventDescriptor, FieldType};
 use pulsar_scene_model::attachments::{self, ComponentAttachments, ComponentMeta, ComponentOwner};
 use pulsar_scene_model::hierarchy_transform::{
@@ -394,7 +395,7 @@ enum Step {
 /// characters move.
 pub fn drive(world: &mut World, seconds: f32) {
     profiling::profile_scope!("NPCs::Agents");
-    if seconds <= 0.0 {
+    if seconds <= 0.0 || !has_authority(world) {
         return;
     }
     let Some(navigation) = navigation::of(world) else {

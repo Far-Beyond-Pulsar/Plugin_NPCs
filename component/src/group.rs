@@ -2,6 +2,7 @@
 
 use engine_class_derive::{engine_class, world_component};
 use glam::DVec3;
+use pulsar_class::replication::has_authority;
 use pulsar_class::world as classes;
 use pulsar_scene_model::attachments;
 use pulsar_scene_model::hierarchy_transform::set_world_transform;
@@ -49,6 +50,9 @@ impl NpcGroupComponent {}
 /// Copy those there are too few of. `count` says how many are left to make,
 /// so a game saved half way goes on, and one saved later makes no more.
 pub fn gather(world: &mut World) {
+    if !has_authority(world) {
+        return;
+    }
     let short: Vec<(Entity, Entity, NpcGroupComponent)> =
         attachments::enabled_components::<NpcGroupComponent>(world)
             .filter(|(_, _, group)| group.count > 1)

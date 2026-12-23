@@ -17,6 +17,7 @@ use npcs_behavior::document::ValueType;
 use npcs_behavior::runner::Runner;
 use npcs_behavior::tree::{Tree, Value};
 use parking_lot::Mutex;
+use pulsar_class::replication::has_authority;
 use pulsar_events::gamma::{EventDescriptor, FieldType};
 use pulsar_reflection::{ReflectError, ReflectResult};
 use pulsar_scene_model::attachments::ComponentOwner;
@@ -387,6 +388,9 @@ pub fn file_changed(world: &mut World, path: &Path) -> usize {
 /// Let the NPCs decide to whom something happened. Call it once a frame, where
 /// scripts run.
 pub fn think(world: &mut World, scripts: &mut dyn ScriptHost, seconds: f32) {
+    if !has_authority(world) {
+        return;
+    }
     senses::look(world, seconds);
     profiling::profile_scope!("NPCs::Behaviors");
     let Some((home, _)) = world.query::<&AiControllerComponent>().next() else {
