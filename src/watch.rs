@@ -1,8 +1,8 @@
 //! F9 in a running game shows what the NPCs near the camera think: their way,
 //! what they see and hear, and the branch of their behavior.
 //!
-//! In a game run from its project only: whoever plays a shipped one has not
-//! asked for it.
+//! In a game started from the editor or run from its project only: whoever
+//! plays a shipped one has not asked for it.
 
 use std::any::Any;
 use std::sync::Mutex;
@@ -35,7 +35,7 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
             let Some(key) = pulsar_events::keycodes::info_for_name(KEY) else {
                 return;
             };
-            if pulsar_content::current().is_some_and(|content| content.is_packaged()) {
+            if pulsar_content::is_shipped() {
                 return;
             }
             let listens = hub.bus().subscribe(move |event: &KeyDown| {

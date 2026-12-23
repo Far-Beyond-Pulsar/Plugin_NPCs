@@ -19,7 +19,7 @@ A task is a graph inside the behavior, with parameters each card fills in:
 - **Ready-made behaviors**: `Wander`, `Patrol`, `Guard`, `Chase` and `Flee`, in `plugins/NPCs/behaviors/`. Use one as it is, or
   copy it into the project and change it.
 - **Watching**: F9 while playing draws, over the nearest NPCs, the way each goes, what it sees and hears, and which part of its
-  behavior runs. The editor shows the same for what is selected. A packaged game does not.
+  behavior runs. The editor shows the same for what is selected. Build & Run has it too; the game players get does not.
 - **Behaviors** (`.behavior`): a tree of what an NPC does, read from the top and arranged by the editor. Conditions sit
   on the cards, and an NPC's memory is part of the file.
 - **Good spots**: *Wander*, *Take Cover*, *Get Away* and *Get A View* choose a place that can be reached and go there.
