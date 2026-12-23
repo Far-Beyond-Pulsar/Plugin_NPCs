@@ -240,8 +240,8 @@ impl NavmeshBuilder {
         if self.scanned {
             self.start(navigation, playing);
         }
-        self.ready |= self.is_idle() && self.unknown.is_empty();
         let mut now = navigation.write();
+        self.ready |= self.is_idle() && self.unknown.is_empty() && !now.is_settling();
         now.preparing = !self.ready;
         now.probe.waiting = self.waiting();
         now.probe.building = self.running.is_some() || self.digging.is_some();
