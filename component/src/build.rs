@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use glam::{DMat4, DVec3, Vec3};
 use npcs_nav::build::{self, BuildError, Solid};
 use npcs_nav::file::{self, BuiltTile};
+use npcs_nav::sight::Screen;
 use npcs_nav::{Body, Columns, Grid, TileKey};
 use parking_lot::{Mutex, RwLock};
 use pulsar_scene_model::attachments::{self, ComponentOwner};
@@ -94,6 +95,8 @@ struct Done {
     kind: For,
     key: TileKey,
     made: Made,
+    /// What its ground hides: read for the first body.
+    screen: Option<Arc<Screen>>,
 }
 
 enum Made {
@@ -644,24 +647,31 @@ impl NavmeshBuilder {
                         self.unknown.remove(&tile);
                     }
                 }
-                newest && matches!(done.made, Made::New(_))
+                newest && !matches!(done.made, Made::Loading)
             });
-            self.built += arrived.len() as u64;
+            let new = arrived
+                .iter()
+                .filter(|done| matches!(done.made, Made::New(_)));
+            self.built += new.count() as u64;
             if !arrived.is_empty() {
                 let mut now = navigation.write();
                 for Done {
                     kind: (name, body, detail),
                     key,
                     made,
+                    screen,
                     ..
                 } in arrived
                 {
-                    let Made::New(built) = made else { continue };
                     let index = now
                         .bodies
                         .iter()
                         .position(|b| b.name == name && b.body == body && b.detail == detail);
-                    if let Some(index) = index {
+                    let Some(index) = index else { continue };
+                    if index == 0 {
+                        now.set_screen(&Grid::of(&body, detail), key, screen);
+                    }
+                    if let Made::New(built) = made {
                         now.set_built(index, key, built);
                     }
                 }
@@ -746,7 +756,8 @@ fn make_all(
                 return false;
             }
             let kind = &bodies[work.body];
-            let made = make(work, kind, ground);
+            let mut screen = None;
+            let made = make(work, kind, ground, &mut screen);
             if let Err(error) = &made {
                 tell(error.to_string());
             }
@@ -761,14 +772,20 @@ fn make_all(
                         tile: None,
                     })
                 }),
+                screen,
             });
             failed
         })
         .count()
 }
 
-/// The tile as it is now.
-fn make(work: &Work, kind: &For, ground: Option<&Reader>) -> Result<Made, BuildError> {
+/// The tile as it is now, and what the ground in it hides.
+fn make(
+    work: &Work,
+    kind: &For,
+    ground: Option<&Reader>,
+    screen: &mut Option<Arc<Screen>>,
+) -> Result<Made, BuildError> {
     let (_, body, detail) = kind;
     let grid = Grid::of(body, *detail);
     let mut stamp = work.stamp;
@@ -780,6 +797,9 @@ fn make(work: &Work, kind: &For, ground: Option<&Reader>) -> Result<Made, BuildE
         // Beside the ground a tile is what it is without any.
         if !read.is_empty() {
             stamp = with_ground(stamp, &read);
+            if work.body == 0 {
+                *screen = Screen::of(&read, &grid).map(Arc::new);
+            }
             columns = Some(read);
         }
     }

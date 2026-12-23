@@ -15,6 +15,7 @@ use glam::{DMat4, DVec2, DVec3};
 use npcs_nav::build::{self, Area, AreaKind};
 use npcs_nav::file::Reader;
 use npcs_nav::mesh::Crossing;
+use npcs_nav::sight::{Screen, Screens};
 use npcs_nav::{Body, Grid, Navmesh, Path as Route, PathProblem, Search, Tile, TileKey};
 use parking_lot::{Mutex, RwLock};
 use pulsar_scene_model::attachments::{self, ComponentOwner};
@@ -84,6 +85,8 @@ type BuiltTiles = Vec<(String, Body, f32, Vec<(TileKey, Built)>)>;
 pub struct Navigation {
     pub types: NavTypes,
     pub bodies: Vec<ForBody>,
+    /// What the ground hides, on the grid of the first body.
+    screens: Option<Screens>,
     pub(crate) places: HashMap<Entity, Place>,
     areas: HashMap<Entity, Cut>,
     /// The file each navmesh component's tiles were read from.
@@ -112,6 +115,7 @@ impl Navigation {
         Self {
             types,
             bodies: Vec::new(),
+            screens: None,
             places: HashMap::new(),
             areas: HashMap::new(),
             files: HashMap::new(),
@@ -184,7 +188,26 @@ impl Navigation {
         mark(&mut body.dirty, key);
     }
 
+    /// What the ground hides, once some is there.
+    pub fn screens(&self) -> Option<&Screens> {
+        self.screens.as_ref()
+    }
+
+    /// Take the ground of a tile of the first body.
+    pub(crate) fn set_screen(&mut self, grid: &Grid, key: TileKey, screen: Option<Arc<Screen>>) {
+        let known = self.screens.take().filter(|known| known.grid() == grid);
+        let screens = self
+            .screens
+            .insert(known.unwrap_or_else(|| Screens::new(*grid)));
+        screens.set(key, screen);
+    }
+
     pub(crate) fn drop_built(&mut self, body: usize, key: TileKey) {
+        if body == 0
+            && let Some(screens) = &mut self.screens
+        {
+            screens.set(key, None);
+        }
         let body = &mut self.bodies[body];
         if body.built.remove(&key).is_some() {
             mark(&mut body.dirty, key);
@@ -277,18 +300,16 @@ impl Navigation {
 
     /// The bodies the navmesh components ask for, at the finest detail asked.
     fn set_places(&mut self, places: HashMap<Entity, Place>) {
-        for (gone, place) in &self.places {
+        for (gone, place) in &std::mem::take(&mut self.places) {
             if !places.contains_key(gone) {
                 self.files.remove(gone);
                 self.loading.remove(gone);
                 // A level that left takes its tiles along.
-                for body in &mut self.bodies {
-                    let grid = *body.mesh.grid();
+                for index in 0..self.bodies.len() {
+                    let grid = *self.bodies[index].mesh.grid();
                     for key in build::tiles_touching(&grid, place.low, place.high) {
-                        if !places.values().any(|other| touches(&grid, other, key))
-                            && body.built.remove(&key).is_some()
-                        {
-                            mark(&mut body.dirty, key);
+                        if !places.values().any(|other| touches(&grid, other, key)) {
+                            self.drop_built(index, key);
                         }
                     }
                 }

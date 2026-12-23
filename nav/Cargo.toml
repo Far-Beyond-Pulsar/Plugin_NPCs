@@ -23,5 +23,10 @@ name = "crowds"
 path = "benches/crowds/main.rs"
 harness = false
 
+[[bench]]
+name = "sight"
+path = "benches/sight/main.rs"
+harness = false
+
 [lints]
 workspace = true
