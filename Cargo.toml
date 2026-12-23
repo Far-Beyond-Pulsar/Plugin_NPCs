@@ -23,7 +23,7 @@ pulsar_plugins = { workspace = true }
 # The plugin's crates.
 npcs_component = { workspace = true }
 # The engine seams the plugin registers into.
-engine_backend = { path = "../../../crates/core/engine_backend", default-features = false, features = ["render"] }
+engine_backend = { path = "../../../crates/core/engine_backend", default-features = false }
 pulsar_world_registry = { workspace = true }
 # The editor's extension points.
 npcs_editor = { workspace = true, optional = true }

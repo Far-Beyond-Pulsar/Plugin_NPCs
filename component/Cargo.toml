@@ -25,8 +25,8 @@ pulsar_events = { workspace = true }
 pulsar_scene_model = { workspace = true }
 engine_state = { workspace = true }
 engine_fs = { workspace = true }
-# The triangles a level shows (`content_triangles`); the game's slim feature set.
-engine_backend = { path = "../../../../crates/core/engine_backend", default-features = false, features = ["render"] }
+# The triangles a level shows (`content_triangles`), without the renderer.
+engine_backend = { path = "../../../../crates/core/engine_backend", default-features = false }
 editor_task_queue = { workspace = true, optional = true }
 ui_common = { workspace = true, optional = true }
 gpui-ce = { workspace = true, optional = true }
