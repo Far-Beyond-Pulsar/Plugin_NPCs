@@ -194,6 +194,15 @@ impl Route {
             .is_some_and(|point| !mesh.is_straight(here, point.point))
     }
 
+    /// Whether ground it crosses was built again since it was found, or a
+    /// crossing is gone.
+    pub fn is_stale(&self, mesh: &Navmesh) -> bool {
+        let points = &self.path.points;
+        let mut crossings = points.iter().filter_map(|point| point.crossing);
+        !self.path.over.iter().all(|&polygon| mesh.is_valid(polygon))
+            || !crossings.all(|id| mesh.has_crossing(id))
+    }
+
     pub fn ahead(&self) -> impl Iterator<Item = DVec3> + '_ {
         self.path
             .points

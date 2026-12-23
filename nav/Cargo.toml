@@ -13,5 +13,10 @@ rerecast = { version = "=1.0.0", default-features = false, features = ["std"] }
 # Tiles are compressed one by one.
 lz4_flex = { version = "0.11", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
 
+[[bench]]
+name = "routes"
+path = "benches/routes/main.rs"
+harness = false
+
 [lints]
 workspace = true

@@ -225,3 +225,45 @@ fn a_trench_cuts_the_way_and_digging_on_never_stops_it_being_followed() {
         game.longest
     );
 }
+
+#[test]
+fn a_crowd_sent_to_one_place_is_on_its_way_at_once() {
+    let mut game = Game::new();
+    game.field.load();
+    game.settle();
+    // A trench with one way around it.
+    for bite in -32..=20 {
+        game.field.dig(DVec3::new(0.0, 0.0, f64::from(bite)), 2.0);
+    }
+    while game.route(WEST, EAST).is_none_or(|length| length < 58.0) {
+        game.frame();
+    }
+    let crowd: Vec<_> = (0..400)
+        .map(|i| {
+            let at = WEST + DVec3::new(f64::from(i % 20), 0.0, f64::from(i / 20) - 20.0) * 0.8;
+            game.object(at, NavAgentComponent::default()).1
+        })
+        .collect();
+    for &agent in &crowd {
+        agent::move_to(&mut game.world, agent, Goal::Point(EAST)).unwrap();
+    }
+    game.longest = Duration::ZERO;
+    let mut frames = 0;
+    let waiting = |game: &Game, agent: &&Entity| agent::ahead(&game.world, **agent).is_empty();
+    while crowd.iter().any(|agent| waiting(&game, &agent)) {
+        game.frame();
+        frames += 1;
+        assert!(frames < 120, "some wait");
+    }
+    println!(
+        "400 on their way after {frames} frames, the longest {:?}",
+        game.longest
+    );
+    for &agent in &crowd {
+        assert_eq!(agent::status(&game.world, agent), Status::Moving);
+        assert!(
+            agent::ahead(&game.world, agent).len() > 1,
+            "around the trench"
+        );
+    }
+}

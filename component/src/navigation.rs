@@ -118,12 +118,18 @@ impl Navigation {
     }
 
     pub fn body(&self, name: &str) -> Option<&ForBody> {
-        if name.trim().is_empty() {
-            return self.bodies.first();
-        }
+        self.bodies.get(self.body_index(name)?)
+    }
+
+    pub(crate) fn body_index(&self, name: &str) -> Option<usize> {
+        let name = name.trim();
         self.bodies
             .iter()
-            .find(|body| body.name.eq_ignore_ascii_case(name.trim()))
+            .position(|body| name.is_empty() || body.name.eq_ignore_ascii_case(name))
+    }
+
+    pub(crate) fn mesh(&self, body: usize) -> Option<&Navmesh> {
+        Some(&self.bodies.get(body)?.mesh)
     }
 
     /// The cheapest way for `body` from here to there.
@@ -134,14 +140,7 @@ impl Navigation {
 
     pub fn search(&self, body: &str, from: DVec3, to: DVec3) -> Result<Search, PathProblem> {
         let body = self.body(body).ok_or(PathProblem::StartOffMesh)?;
-        Search::new(
-            &body.mesh,
-            from,
-            to,
-            REACH,
-            f64::from(body.body.height),
-            self.types.costs(),
-        )
+        Search::new(&body.mesh, from, to, REACH, f64::from(body.body.height))
     }
 
     /// Changes when the level's navmeshes, areas or links do.
@@ -304,14 +303,18 @@ impl Navigation {
                 .iter()
                 .position(|b| b.name == kind.name && b.body == kind.body() && b.detail == detail);
             bodies.push(match at {
-                Some(at) => self.bodies.swap_remove(at),
+                Some(at) => {
+                    let mut body = self.bodies.swap_remove(at);
+                    body.mesh.set_costs(&self.types.costs());
+                    body
+                }
                 None => {
                     fresh = true;
                     ForBody {
                         name: kind.name.clone(),
                         body: kind.body(),
                         detail,
-                        mesh: Navmesh::new(Grid::of(&kind.body(), detail)),
+                        mesh: Navmesh::new(Grid::of(&kind.body(), detail), self.types.costs()),
                         built: HashMap::new(),
                         dirty: BTreeSet::new(),
                     }
@@ -481,6 +484,7 @@ impl Navigation {
                     return;
                 }
             }
+            body.mesh.settle();
         }
         self.read |= self.loading.is_empty();
     }
