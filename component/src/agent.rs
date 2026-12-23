@@ -4,13 +4,16 @@
 //! agents out of each other's way and moves them: a character by asking it to
 //! walk, anything else by moving its object over the ground.
 
+use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use engine_class_derive::{engine_class, world_component};
 use glam::{DVec2, DVec3, Vec3};
 use npcs_nav::avoid::{Mover, patience, patient};
+use npcs_nav::mesh::PolygonId;
 use npcs_nav::walk::{Onward, Route};
-use npcs_nav::{Navmesh, PathProblem, Place, Search};
+use npcs_nav::{Navmesh, PathProblem, Place, Search, Ways};
 use pulsar_events::gamma::{DynValue, EventDescriptor, FieldType};
 use pulsar_scene_model::attachments::{self, ComponentMeta, ComponentOwner};
 use pulsar_scene_model::hierarchy_transform::{
@@ -21,6 +24,7 @@ use pulsar_world_registry::pulsar_script_vm::{EventDecl, EventField, Type};
 use pulsar_world_registry::{
     ComponentEventRegistration, queue_component_event, set_component_property,
 };
+use rayon::iter::{ParallelBridge, ParallelIterator};
 use serde_json::json;
 
 use crate::components::NAV_LINK_CLASS_NAME;
@@ -29,14 +33,18 @@ use crate::navigation::{self, Navigation, REACH};
 pub const NAV_AGENT_CLASS_NAME: &str = "NavAgentComponent";
 const CHARACTER: &str = "CharacterComponent";
 
-/// Polygons all searches together look at in one frame, and one of them.
-const SEARCH_PER_FRAME: usize = 4096;
-const SEARCH_AT_ONCE: usize = 512;
+/// How long beginning the searches of a frame may take, and going on with them,
+/// and how many polygons one looks at before another has its turn.
+const SEARCH_BUDGET: Duration = Duration::from_millis(1);
+const SEARCH_AT_ONCE: usize = 1024;
 /// Seconds between looking for a better way while the level or the target
 /// moves.
 const LOOK_AGAIN: f32 = 0.5;
-/// The same once the way being walked is gone: the ground under it was dug.
+/// The same once the way being walked is gone: the ground on it was dug.
 const LOOK_AGAIN_LOST: f32 = 0.05;
+/// The same when the ground changed, but not where the way leads: there may be
+/// a shorter one.
+const LOOK_AGAIN_ELSEWHERE: f32 = 3.0;
 /// How far a followed object moves before the way to it is looked for again.
 const FOLLOW: f64 = 0.5;
 /// Seconds of getting nowhere before giving up.
@@ -287,6 +295,17 @@ pub fn ahead(world: &World, instance: Entity) -> Vec<DVec3> {
         .unwrap_or_default()
 }
 
+/// Ways found to where several are going, by that polygon of that navmesh.
+#[derive(Default)]
+struct Shared(HashMap<(usize, PolygonId), Known>);
+
+#[derive(Default)]
+struct Known {
+    ways: Ways,
+    /// Seconds: the ground may offer a shorter one by now.
+    age: f32,
+}
+
 /// The characters that nothing here moves, players first of all.
 #[derive(Default)]
 struct Others {
@@ -329,7 +348,10 @@ pub fn drive(world: &mut World, seconds: f32) {
         return;
     }
     let movers = everyone(world, &walkers, seconds);
-    search(world, &navigation, &mut walkers, seconds);
+    let home = walkers[0].instance;
+    let mut shared = world.remove::<Shared>(home).unwrap_or_default();
+    search(world, &navigation, &mut shared, &mut walkers, seconds);
+    world.insert(home, shared);
     let mut events = Vec::new();
     let acts: Vec<Act> = (0..walkers.len())
         .map(|index| {
@@ -630,70 +652,160 @@ fn is_lost(navigation: &Navigation, walker: &Walker) -> bool {
 }
 
 /// Begin the searches that are due and go on with those under way.
-fn search(world: &World, navigation: &Navigation, walkers: &mut [Walker], seconds: f32) {
+fn search(
+    world: &World,
+    navigation: &Navigation,
+    shared: &mut Shared,
+    walkers: &mut [Walker],
+    seconds: f32,
+) {
     profiling::profile_scope!("NPCs::Paths");
-    let mut left = SEARCH_PER_FRAME;
-    // Those whose way is gone come first: the others walk on meanwhile.
-    let mut walkers: Vec<(bool, &mut Walker)> = walkers
-        .iter_mut()
-        .map(|walker| (is_lost(navigation, walker), walker))
+    shared.0.retain(|_, known| {
+        known.age += seconds;
+        known.age < LOOK_AGAIN_ELSEWHERE
+    });
+    let mut due = Vec::new();
+    for walker in walkers {
+        walker.going.since += seconds;
+        let Some(body) = navigation.body_index(&walker.agent.body) else {
+            continue;
+        };
+        let lost = is_lost(navigation, walker);
+        let to = search_due(world, navigation, walker, lost);
+        if to.is_some() || walker.going.search.is_some() {
+            due.push((lost, body, to, walker));
+        }
+    }
+    // Those whose way is gone come first: the others walk on meanwhile. Then
+    // those that wait the longest.
+    due.sort_by(|(a_lost, _, _, a), (b_lost, _, _, b)| {
+        (b_lost, b.going.since)
+            .partial_cmp(&(a_lost, a.going.since))
+            .unwrap_or(Ordering::Equal)
+    });
+    let mut searching = in_time(due, |(_, body, to, walker)| {
+        if let Some(to) = to {
+            begin_search(navigation, walker, to);
+        }
+        let goal = walker.going.search.as_ref()?.goal();
+        Some(((body, goal), &mut walker.going))
+    });
+
+    // Of those who go to one place the first looks for a way, and the others
+    // join it.
+    let mut wanted: HashMap<_, usize> = HashMap::new();
+    searching.retain(|(to, _)| {
+        let before = wanted.entry(*to).or_default();
+        *before += 1;
+        *before == 1 || shared.0.contains_key(to)
+    });
+    let (nothing, ways) = (Ways::default(), &shared.0);
+    let go_on = |(to, going): ((usize, PolygonId), &mut Going)| {
+        let mesh = navigation.mesh(to.0)?;
+        let ways = ways.get(&to).map_or(&nothing, |known| &known.ways);
+        go_on_searching(mesh, ways, going).map(|end| (to, end))
+    };
+    for (to, end) in in_time(searching, go_on) {
+        match end {
+            Some(search) if wanted[&to] > 1 => {
+                shared.0.entry(to).or_default().ways.add(&search);
+            }
+            Some(_) => {}
+            None => {
+                shared.0.remove(&to);
+            }
+        }
+    }
+}
+
+/// Do `work` on every core with the first of `all`, as many as a frame has
+/// time for, and at least with one. The answers come in no order.
+fn in_time<T: Send, R: Send>(all: Vec<T>, work: impl Fn(T) -> Option<R> + Sync + Send) -> Vec<R> {
+    let started = Instant::now();
+    let mut all = all.into_iter();
+    let first = all.next().and_then(&work);
+    if all.len() == 0 {
+        return first.into_iter().collect();
+    }
+    let mut done: Vec<R> = all
+        .take_while(|_| started.elapsed() < SEARCH_BUDGET)
+        .par_bridge()
+        .filter_map(work)
         .collect();
-    walkers.sort_by_key(|(lost, _)| !lost);
-    for (lost, walker) in walkers {
-        let going = &mut walker.going;
-        going.since += seconds;
-        let (Some(goal), None) = (going.goal, &going.crossing) else {
-            continue;
-        };
-        let Some(body) = navigation.body(&walker.agent.body) else {
-            continue;
-        };
-        let target = match goal {
-            Goal::Point(point) => Some(point),
-            Goal::Object(object) => {
-                world_matrix_of(world, object).map(|matrix| matrix.w_axis.truncate())
-            }
-        };
-        let Some(target) = target else {
-            going.search = None;
-            continue;
-        };
-        let moved = target.distance(going.aim) > FOLLOW;
-        let changed = going.revision != body.mesh.revision();
-        let wait = if lost && changed {
-            LOOK_AGAIN_LOST
-        } else {
-            LOOK_AGAIN
-        };
-        // A level still being read has not all its ground yet.
-        let due = going.since >= wait && !navigation.is_reading();
-        if going.search.is_none() && due && (lost || moved || changed) {
-            (going.since, going.aim, going.revision) = (0.0, target, body.mesh.revision());
-            match navigation.search(&walker.agent.body, walker.position, target) {
-                Ok(search) => going.search = Some(search),
-                Err(_) if navigation.is_arriving() => continue,
-                Err(problem) => {
-                    going.end(Status::Failed(problem.to_string()));
-                    continue;
-                }
-            }
+    done.extend(first);
+    done
+}
+
+/// Where to look for a way to now, if it is time to.
+fn search_due(
+    world: &World,
+    navigation: &Navigation,
+    walker: &mut Walker,
+    lost: bool,
+) -> Option<DVec3> {
+    let going = &mut walker.going;
+    let goal = going.goal.filter(|_| going.crossing.is_none())?;
+    let body = navigation.body(&walker.agent.body)?;
+    let target = match goal {
+        Goal::Point(point) => Some(point),
+        Goal::Object(object) => {
+            world_matrix_of(world, object).map(|matrix| matrix.w_axis.truncate())
         }
-        if left == 0 {
-            continue;
+    };
+    let Some(target) = target else {
+        going.search = None;
+        return None;
+    };
+    let moved = target.distance(going.aim) > FOLLOW;
+    let changed = going.revision != body.mesh.revision();
+    let route = going.route.as_ref();
+    let wait = if changed && (lost || route.is_some_and(|route| route.is_stale(&body.mesh))) {
+        LOOK_AGAIN_LOST
+    } else if lost || moved {
+        LOOK_AGAIN
+    } else if changed {
+        LOOK_AGAIN_ELSEWHERE
+    } else {
+        return None;
+    };
+    // A level still being read has not all its ground yet.
+    (going.search.is_none() && going.since >= wait && !navigation.is_reading()).then_some(target)
+}
+
+fn begin_search(navigation: &Navigation, walker: &mut Walker, to: DVec3) {
+    let going = &mut walker.going;
+    let Some(body) = navigation.body(&walker.agent.body) else {
+        return;
+    };
+    (going.since, going.aim, going.revision) = (0.0, to, body.mesh.revision());
+    match navigation.search(&walker.agent.body, walker.position, to) {
+        Ok(search) => going.search = Some(search),
+        Err(_) if navigation.is_arriving() => {}
+        Err(problem) => going.end(Status::Failed(problem.to_string())),
+    }
+}
+
+/// The search when it found a way, `None` in its place when the way it found
+/// is gone already.
+fn go_on_searching(mesh: &Navmesh, ways: &Ways, going: &mut Going) -> Option<Option<Search>> {
+    let mut search = going.search.take()?;
+    match search.step_with(mesh, ways, SEARCH_AT_ONCE) {
+        Some(Ok(path)) => {
+            going.route = Some(Route::new(path));
+            Some(Some(search))
         }
-        let Some(search) = &mut going.search else {
-            continue;
-        };
-        let now = left.min(SEARCH_AT_ONCE);
-        left -= now;
-        match search.step(&body.mesh, now) {
-            Some(Ok(path)) => {
-                going.search = None;
-                going.route = Some(Route::new(path));
-            }
-            Some(Err(PathProblem::Changed)) => (going.search, going.since) = (None, LOOK_AGAIN),
-            Some(Err(problem)) => going.end(Status::Failed(problem.to_string())),
-            None => {}
+        Some(Err(PathProblem::Changed)) => {
+            // Again at once.
+            (going.since, going.revision) = (LOOK_AGAIN, 0);
+            Some(None)
+        }
+        Some(Err(problem)) => {
+            going.end(Status::Failed(problem.to_string()));
+            None
+        }
+        None => {
+            going.search = Some(search);
+            None
         }
     }
 }

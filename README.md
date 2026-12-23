@@ -23,6 +23,8 @@ A task is a graph inside the behavior, with parameters each card fills in:
   gaps.
 - **Living ground**: while playing, the tiles over ground that is dug or built on are built again off the frame, and
   NPCs on their way find another one. It works on whatever answers the engine's `pulsar_solids`.
+- **Long routes**: an NPC is sent across the whole level like across a room. A kilometre is planned in about half a
+  millisecond, a goal nobody can reach is known before it is looked for, and NPCs who go to one place share the way.
 - **Senses**: sight, hearing and damage taken, by team, which can fill an NPC's memory.
 
 | Component | What |
@@ -55,6 +57,7 @@ The crates are members of Pulsar-Native's workspace and build only inside a chec
 git clone --recursive https://github.com/Far-Beyond-Pulsar/Pulsar-Native
 cd Pulsar-Native
 cargo test -p npcs_nav -p npcs_behavior --features npcs_behavior/compile
+cargo bench -p npcs_nav --bench routes
 cargo test -p npcs_plugin -p profiling_impl -p scenedb_impl -p pulsar_workspace_hack --features scenedb_impl/gpu --test ground
 cargo test --release -p installed_plugins --test npcs --test npcs_behaviors --test npcs_package --test npcs_voxel
 ```

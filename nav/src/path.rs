@@ -3,14 +3,16 @@
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
+use std::hash::{BuildHasherDefault, Hasher};
 
 use glam::DVec3;
 
 use crate::mesh::{Navmesh, Place, PolygonId, flat};
+use crate::ways::Ways;
 
 /// What each kind of ground costs, by its number: 1 is plain, 4 is worth a
 /// detour four times as long, infinity is never walked on.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Costs(pub Vec<f32>);
 
 impl Default for Costs {
@@ -20,7 +22,7 @@ impl Default for Costs {
 }
 
 impl Costs {
-    fn of(&self, ground: u8) -> f64 {
+    pub(crate) fn of(&self, ground: u8) -> f64 {
         f64::from(
             self.0
                 .get(usize::from(ground))
@@ -30,7 +32,7 @@ impl Costs {
         )
     }
 
-    fn least(&self) -> f64 {
+    pub(crate) fn least(&self) -> f64 {
         self.0
             .iter()
             .map(|&cost| f64::from(cost.max(0.01)))
@@ -53,6 +55,8 @@ pub struct Path {
     pub partial: bool,
     /// Metres walked; crossings are not counted.
     pub length: f64,
+    /// Ground it crosses, some of every tile.
+    pub over: Vec<PolygonId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -65,14 +69,11 @@ pub enum PathProblem {
     Changed,
 }
 
-struct Reached {
-    cost: f64,
-    at: DVec3,
-    from: Option<(PolygonId, [DVec3; 2], Option<u64>)>,
-    closed: bool,
-}
+/// A way out of a polygon: which, its two ends (where a crossing starts and
+/// lands), and the crossing it is.
+pub(crate) type Opening = (PolygonId, [DVec3; 2], Option<u64>);
 
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 struct Estimate(f64);
 
 impl Eq for Estimate {}
@@ -89,15 +90,63 @@ impl Ord for Estimate {
     }
 }
 
-/// A search that can stop and go on, so a long one is spread over frames.
+/// Hashes the few numbers a polygon is, fast. Nobody chooses them
+/// to collide.
+#[derive(Default)]
+pub(crate) struct Quick(u64);
+
+impl Hasher for Quick {
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_u64(byte.into());
+        }
+    }
+
+    fn write_u16(&mut self, number: u16) {
+        self.write_u64(number.into());
+    }
+
+    fn write_u32(&mut self, number: u32) {
+        self.write_u64(number.into());
+    }
+
+    fn write_u64(&mut self, number: u64) {
+        self.0 = (self.0.rotate_left(5) ^ number).wrapping_mul(0x517C_C1B7_2722_0A95);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 32)
+    }
+}
+
+/// How much more what is left counts than what is behind, so a long search
+/// heads for the goal. A way may be this much dearer than the cheapest; over
+/// 0.6 to 1 km of hills, woods and houses it was 0.7% longer on average and
+/// 2.5% at most, found in a tenth of the time.
+const EAGER: f64 = 0.1;
+/// From how far to how far, metres, a search grows that eager.
+const NEAR_AND_FAR: [f64; 2] = [50.0, 200.0];
+
+struct Reached {
+    cost: f64,
+    at: DVec3,
+    from: Option<Opening>,
+    closed: bool,
+}
+
+/// A search that can stop and go on, so a long one is spread over frames. It
+/// goes on when the ground changes, and only fails when its own way changed.
 pub struct Search {
     start: Place,
     goal: Place,
-    costs: Costs,
-    least: f64,
-    revision: u64,
-    reached: HashMap<PolygonId, Reached>,
+    /// There is no way to the goal asked for: this one is as near as it gets.
+    partial: bool,
+    /// What a metre still to go counts for.
+    ahead: f64,
+    reached: HashMap<PolygonId, Reached, BuildHasherDefault<Quick>>,
     open: BinaryHeap<Reverse<(Estimate, PolygonId)>>,
+    /// Where the way it found ends, or meets one that was known.
+    last: Option<PolygonId>,
 }
 
 impl Search {
@@ -109,7 +158,6 @@ impl Search {
         to: DVec3,
         reach: f64,
         rise: f64,
-        costs: Costs,
     ) -> Result<Self, PathProblem> {
         let start = mesh
             .nearest(from, reach, rise)
@@ -117,96 +165,115 @@ impl Search {
         let goal = mesh
             .nearest(to, reach, rise)
             .ok_or(PathProblem::GoalOffMesh)?;
-        Ok(Self::between(mesh, start, goal, costs))
+        Ok(Self::between(mesh, start, goal))
     }
 
-    pub fn between(mesh: &Navmesh, start: Place, goal: Place, costs: Costs) -> Self {
-        let least = costs.least();
-        let left = start.point.distance(goal.point) * least;
+    pub fn between(mesh: &Navmesh, start: Place, goal: Place) -> Self {
+        let instead = mesh.instead_of(goal, start);
+        let goal = instead.unwrap_or(goal);
+        let [near, far] = NEAR_AND_FAR;
+        let apart = start.point.distance(goal.point);
+        let eager = 1.0 + EAGER * ((apart - near) / (far - near)).clamp(0.0, 1.0);
+        let first = Reached {
+            cost: 0.0,
+            at: start.point,
+            from: None,
+            closed: false,
+        };
         Self {
             start,
             goal,
-            costs,
-            least,
-            revision: mesh.revision(),
-            reached: HashMap::from([(
-                start.polygon,
-                Reached {
-                    cost: 0.0,
-                    at: start.point,
-                    from: None,
-                    closed: false,
-                },
-            )]),
-            open: BinaryHeap::from([Reverse((Estimate(left), start.polygon))]),
+            partial: instead.is_some(),
+            ahead: mesh.costs().least() * eager,
+            reached: [(start.polygon, first)].into_iter().collect(),
+            open: BinaryHeap::from([Reverse((Estimate(0.0), start.polygon))]),
+            last: None,
         }
+    }
+
+    /// The polygon it is looking for a way to. Searches with the same one can
+    /// share their ways.
+    pub fn goal(&self) -> PolygonId {
+        self.goal.polygon
     }
 
     /// Look at up to `polygons` more; `None` while there is more to do.
     pub fn step(&mut self, mesh: &Navmesh, polygons: usize) -> Option<Result<Path, PathProblem>> {
-        if mesh.revision() != self.revision {
+        self.step_with(mesh, &Ways::default(), polygons)
+    }
+
+    /// The same, joining one of the `ways` to its goal where it meets one.
+    pub fn step_with(
+        &mut self,
+        mesh: &Navmesh,
+        ways: &Ways,
+        polygons: usize,
+    ) -> Option<Result<Path, PathProblem>> {
+        if !mesh.is_valid(self.goal.polygon) {
             return Some(Err(PathProblem::Changed));
         }
         for _ in 0..polygons {
             let Some(Reverse((_, id))) = self.open.pop() else {
-                return Some(Ok(self.line(mesh, self.closest(mesh))));
+                return Some(self.line(mesh, ways, self.closest(mesh)));
             };
-            if id == self.goal.polygon {
-                return Some(Ok(self.line(mesh, id)));
+            if id == self.goal.polygon || ways.from(id).is_some() {
+                self.last = Some(id);
+                return Some(self.line(mesh, ways, id));
             }
-            let Some(here) = self.reached.get_mut(&id).filter(|reached| !reached.closed) else {
-                continue;
-            };
-            here.closed = true;
-            let (cost, at) = (here.cost, here.at);
-            let came_from = here.from.map(|(from, ..)| from);
-            let ground = self.costs.of(mesh.ground(id).unwrap_or_default());
-            for link in mesh.links(id) {
-                let entered = self.costs.of(mesh.ground(link.to).unwrap_or_default());
-                if Some(link.to) == came_from && link.crossing.is_none() || entered.is_infinite() {
-                    continue;
-                }
-                let (next, spent) = match link.crossing {
-                    Some((_, worth)) => (
-                        link.opening[1],
-                        at.distance(link.opening[0]) * ground + f64::from(worth.max(0.0)),
-                    ),
-                    None => {
-                        let through = toward(link.opening, at, self.goal.point);
-                        (through, at.distance(through) * ground)
-                    }
-                };
-                let mut total = cost + spent;
-                let mut left = next.distance(self.goal.point) * self.least;
-                if link.to == self.goal.polygon {
-                    total += next.distance(self.goal.point) * entered;
-                    left = 0.0;
-                }
-                if self
-                    .reached
-                    .get(&link.to)
-                    .is_some_and(|known| known.closed || known.cost <= total)
-                {
-                    continue;
-                }
-                let from = Some((
-                    id,
-                    link.opening,
-                    link.crossing.map(|(crossing, _)| crossing),
-                ));
-                self.reached.insert(
-                    link.to,
-                    Reached {
-                        cost: total,
-                        at: next,
-                        from,
-                        closed: false,
-                    },
-                );
-                self.open.push(Reverse((Estimate(total + left), link.to)));
-            }
+            self.look(mesh, ways, id);
         }
         None
+    }
+
+    fn look(&mut self, mesh: &Navmesh, ways: &Ways, id: PolygonId) {
+        let Some(here) = self.reached.get_mut(&id).filter(|r| !r.closed) else {
+            return;
+        };
+        here.closed = true;
+        let (cost, at) = (here.cost, here.at);
+        let came_from = here.from.map(|(from, ..)| from);
+        let costs = mesh.costs();
+        let worth = |id| costs.of(mesh.ground(id).unwrap_or_default());
+        let ground = worth(id);
+        for link in mesh.links(id) {
+            let entered = worth(link.to);
+            if Some(link.to) == came_from && link.crossing.is_none() || entered.is_infinite() {
+                continue;
+            }
+            let (next, spent) = match link.crossing {
+                Some((_, worth)) => (
+                    link.opening[1],
+                    at.distance(link.opening[0]) * ground + f64::from(worth.max(0.0)),
+                ),
+                None => {
+                    let through = toward(link.opening, at, self.goal.point);
+                    (through, at.distance(through) * ground)
+                }
+            };
+            let mut total = cost + spent;
+            let mut left = next.distance(self.goal.point) * self.ahead;
+            if link.to == self.goal.polygon {
+                total += next.distance(self.goal.point) * entered;
+                left = 0.0;
+            } else if let Some(onward) = ways.from(link.to) {
+                left = (next.distance(onward.at) * entered + onward.left) / (1.0 + EAGER);
+            }
+            let known = self.reached.get(&link.to);
+            if known.is_some_and(|known| known.closed || known.cost <= total) {
+                continue;
+            }
+            let crossing = link.crossing.map(|(crossing, _)| crossing);
+            self.reached.insert(
+                link.to,
+                Reached {
+                    cost: total,
+                    at: next,
+                    from: Some((id, link.opening, crossing)),
+                    closed: false,
+                },
+            );
+            self.open.push(Reverse((Estimate(total + left), link.to)));
+        }
     }
 
     /// Search to the end.
@@ -224,64 +291,96 @@ impl Search {
             let point = mesh.on_polygon(id, flat(self.goal.point));
             point.map_or(f64::MAX, |point| point.distance_squared(self.goal.point))
         };
-        let reached = self.reached.keys().copied().map(|id| (away(&id), id));
+        let reached = self.reached.keys().map(|id| (away(id), *id));
         reached
-            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
             .map_or(self.start.polygon, |(_, id)| id)
     }
 
-    /// The shortest line through the polygons that lead to `last`.
-    fn line(&self, mesh: &Navmesh, last: PolygonId) -> Path {
-        let partial = last != self.goal.polygon;
-        // Without a way there, as near as the ground leads.
-        let nearest = || {
-            mesh.on_polygon(last, flat(self.goal.point))
-                .unwrap_or(self.reached[&last].at)
+    /// Where the way it found ends or joins one of `ways`, and what the whole
+    /// of it costs. `None` when that way is not among them any more.
+    pub(crate) fn end(&self, ways: &Ways) -> Option<(PolygonId, f64)> {
+        let last = self.last?;
+        let reached = self.reached.get(&last)?;
+        let left = match ways.from(last) {
+            Some(onward) => reached.at.distance(onward.at) + onward.left,
+            None if last == self.goal.polygon => 0.0,
+            None => return None,
         };
-        let end = if partial { nearest() } else { self.goal.point };
-        let mut openings = Vec::new();
-        let mut at = last;
-        while let Some((from, opening, crossing)) =
-            self.reached.get(&at).and_then(|reached| reached.from)
-        {
-            openings.push((from, opening, crossing));
-            at = from;
-        }
-        let mut points = vec![Waypoint {
-            point: self.start.point,
-            crossing: None,
-        }];
-        let mut walk = Vec::new();
-        for (from, [a, b], crossing) in openings.into_iter().rev() {
-            if let Some(id) = crossing {
-                pull(&mut points, &walk, a);
-                walk.clear();
-                if let Some(start) = points.last_mut() {
-                    start.crossing = Some(id);
-                }
-                points.push(Waypoint {
-                    point: b,
-                    crossing: None,
-                });
-                continue;
-            }
-            // Left and right as seen from inside the polygon being left.
-            let inside = mesh.centre(from).unwrap_or(a);
-            let turn = (flat(a) - flat(inside)).perp_dot(flat(b) - flat(inside));
-            walk.push(if turn > 0.0 { [b, a] } else { [a, b] });
-        }
-        pull(&mut points, &walk, end);
-        let length = points
-            .windows(2)
-            .filter(|pair| pair[0].crossing.is_none())
-            .map(|pair| pair[0].point.distance(pair[1].point))
-            .sum();
-        Path {
-            points,
-            partial,
-            length,
-        }
+        Some((last, reached.cost + left))
     }
+
+    /// The way into `polygon`: the opening, where the polygon it is in was
+    /// entered, and what is left from there when the whole way costs `whole`.
+    pub(crate) fn before(&self, polygon: PolygonId, whole: f64) -> Option<(Opening, DVec3, f64)> {
+        let out = self.reached.get(&polygon)?.from?;
+        let reached = self.reached.get(&out.0)?;
+        Some((out, reached.at, whole - reached.cost))
+    }
+
+    /// The shortest line through the polygons that lead to `last`, and on from
+    /// there.
+    fn line(&self, mesh: &Navmesh, ways: &Ways, last: PolygonId) -> Result<Path, PathProblem> {
+        let from = |id: &PolygonId| self.reached.get(id).and_then(|reached| reached.from);
+        let mut openings: Vec<Opening> =
+            std::iter::successors(from(&last), |(id, ..)| from(id)).collect();
+        openings.reverse();
+        openings.extend(ways.openings(last));
+        let there = self.last.is_some();
+        let mut over: Vec<PolygonId> = openings.iter().map(|(from, ..)| *from).collect();
+        over.push(if there { self.goal.polygon } else { last });
+        let gone = |&(_, _, crossing): &Opening| crossing.is_some_and(|id| !mesh.has_crossing(id));
+        if !over.iter().all(|&polygon| mesh.is_valid(polygon)) || openings.iter().any(gone) {
+            return Err(PathProblem::Changed);
+        }
+        over.dedup_by_key(|polygon| polygon.slot);
+        // Without a way there, as near as the ground leads.
+        let nearest = || mesh.on_polygon(last, flat(self.goal.point));
+        let end = if there {
+            self.goal.point
+        } else {
+            nearest().unwrap_or(self.reached[&last].at)
+        };
+        let points = string(mesh, self.start.point, &openings, end);
+        let walked = points.windows(2).filter(|pair| pair[0].crossing.is_none());
+        Ok(Path {
+            length: walked
+                .map(|pair| pair[0].point.distance(pair[1].point))
+                .sum(),
+            points,
+            partial: self.partial || !there,
+            over,
+        })
+    }
+}
+
+/// The shortest line from `start` through `openings` to `end`.
+fn string(mesh: &Navmesh, start: DVec3, openings: &[Opening], end: DVec3) -> Vec<Waypoint> {
+    let mut points = vec![Waypoint {
+        point: start,
+        crossing: None,
+    }];
+    let mut walk = Vec::new();
+    for &(from, [a, b], crossing) in openings {
+        if let Some(id) = crossing {
+            pull(&mut points, &walk, a);
+            walk.clear();
+            if let Some(start) = points.last_mut() {
+                start.crossing = Some(id);
+            }
+            points.push(Waypoint {
+                point: b,
+                crossing: None,
+            });
+            continue;
+        }
+        // Left and right as seen from inside the polygon being left.
+        let inside = mesh.centre(from).unwrap_or(a);
+        let turn = (flat(a) - flat(inside)).perp_dot(flat(b) - flat(inside));
+        walk.push(if turn > 0.0 { [b, a] } else { [a, b] });
+    }
+    pull(&mut points, &walk, end);
+    points
 }
 
 /// The point of an opening nearest the straight line from `at` to `goal`.

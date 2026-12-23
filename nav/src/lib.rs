@@ -4,7 +4,9 @@
 //! - [`build`]: solid triangles into a [`tile::Tile`], one tile at a time;
 //! - [`columns`]: ground that is told in columns, for `build` too;
 //! - [`mesh`]: the tiles that are loaded, joined at their borders;
+//! - `islands`: which of them hang together;
 //! - [`path`]: searches across them;
+//! - `ways`: what searches to the same goal share;
 //! - [`walk`]: moving along them, and following a path;
 //! - [`avoid`]: keeping out of each other's way;
 //! - [`file`]: the `.navmesh` a level ships with.
@@ -17,13 +19,16 @@ pub mod body;
 pub mod build;
 pub mod columns;
 pub mod file;
+mod islands;
 pub mod mesh;
 pub mod path;
 pub mod tile;
 pub mod walk;
+mod ways;
 
 pub use body::{Body, Grid};
 pub use columns::Columns;
 pub use mesh::{Navmesh, Place};
 pub use path::{Path, PathProblem, Search};
 pub use tile::{Tile, TileKey};
+pub use ways::Ways;

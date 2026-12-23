@@ -9,7 +9,7 @@ use npcs_nav::columns;
 use npcs_nav::file::{self, Built, BuiltTile, FileError, Reader};
 use npcs_nav::mesh::Crossing;
 use npcs_nav::path::Costs;
-use npcs_nav::{Body, Columns, Grid, Navmesh, Path, PathProblem, Search, TileKey};
+use npcs_nav::{Body, Columns, Grid, Navmesh, Path, PathProblem, Search, TileKey, Ways};
 
 fn at(x: f64, y: f64, z: f64) -> DVec3 {
     DVec3::new(x, y, z)
@@ -75,7 +75,11 @@ impl Level {
     }
 
     fn mesh(&self) -> Navmesh {
-        let mut mesh = Navmesh::new(self.grid());
+        self.mesh_costing(Costs::default())
+    }
+
+    fn mesh_costing(&self, costs: Costs) -> Navmesh {
+        let mut mesh = Navmesh::new(self.grid(), costs);
         for key in self.keys() {
             let tile = build::tile(
                 &self.body,
@@ -94,7 +98,7 @@ impl Level {
 }
 
 fn search(mesh: &Navmesh, from: DVec3, to: DVec3) -> Result<Path, PathProblem> {
-    Search::new(mesh, from, to, 0.5, 1.0, Costs::default())?.finish(mesh)
+    Search::new(mesh, from, to, 0.5, 1.0)?.finish(mesh)
 }
 
 /// No part of the walk comes closer to `boxes` than a cell short of the radius.
@@ -177,19 +181,9 @@ fn a_dear_ground_is_walked_around_and_a_forbidden_one_never_entered() {
     level
         .areas
         .push(mud(DVec2::new(15.0, 0.0), DVec2::new(25.0, 14.0)));
-    let mesh = level.mesh();
     let go = |cost: f32| {
-        Search::new(
-            &mesh,
-            at(5.0, 0.0, 5.0),
-            at(35.0, 0.0, 5.0),
-            0.5,
-            1.0,
-            Costs(vec![1.0, cost]),
-        )
-        .unwrap()
-        .finish(&mesh)
-        .unwrap()
+        let mesh = level.mesh_costing(Costs(vec![1.0, cost]));
+        search(&mesh, at(5.0, 0.0, 5.0), at(35.0, 0.0, 5.0)).unwrap()
     };
     assert!((go(1.0).length - 30.0).abs() < 0.2);
     assert!(
@@ -208,7 +202,7 @@ fn a_crossing_bridges_a_gap_one_way() {
     level
         .solids
         .push(cube(at(15.0, -1.0, 0.0), at(27.0, 0.0, 20.0)));
-    let mut mesh = Navmesh::new(level.grid());
+    let mut mesh = Navmesh::new(level.grid(), Costs::default());
     for x in 0..3 {
         for z in 0..3 {
             let key = TileKey { x, z };
@@ -448,7 +442,7 @@ fn only_the_ground_inside_the_boxes_is_walkable() {
         (at(-1.0, -1.0, -1.0), at(12.0, 3.0, 30.0)),
         (at(11.0, -1.0, -1.0), at(20.0, 3.0, 10.0)),
     ];
-    let mut mesh = Navmesh::new(level.grid());
+    let mut mesh = Navmesh::new(level.grid(), Costs::default());
     for key in level.keys() {
         let tile = build::tile(
             &level.body,
@@ -645,7 +639,7 @@ fn told(open: Open, boxes: &[(DVec3, DVec3)]) -> Navmesh {
         boxes.iter().map(|(low, high)| cube(*low, *high)),
     );
     let (grid, solids) = (Grid::of(&body, 1.0), solids.collect::<Vec<_>>());
-    let mut mesh = Navmesh::new(grid);
+    let mut mesh = Navmesh::new(grid, Costs::default());
     let within = [(at(0.0, -50.0, 0.0), at(30.0, 50.0, 30.0))];
     for key in build::tiles_touching(&grid, within[0].0, within[0].1) {
         let ([x, z], cell, side) = columns::wanted(&grid, key);
@@ -756,4 +750,185 @@ fn a_tunnel_is_walked_through_and_over() {
     // On top, over the tunnel, one side to the other.
     let over = search(&mesh, at(15.0, 6.0, 10.0), at(15.0, 6.0, 28.0)).unwrap();
     assert!(!over.partial && over.length < 18.5, "{over:?}");
+}
+
+/// Whether there is a way is known before it is looked for, whatever the
+/// ground does.
+#[test]
+fn islands_are_known_as_the_ground_comes_and_goes() {
+    // A gap across the level but for one bridge.
+    let gap = |bridge: bool| {
+        let mut level = Level::new(24.0, 58.0, &[]);
+        level
+            .solids
+            .push(cube(at(34.0, -1.0, 0.0), at(58.0, 0.0, 58.0)));
+        if bridge {
+            level
+                .solids
+                .push(cube(at(20.0, -1.0, 40.0), at(38.0, 0.0, 44.0)));
+        }
+        level
+    };
+    let (open, shut) = (gap(true), gap(false));
+    let keys: Vec<_> = (0..7)
+        .flat_map(|z| (0..7).map(move |x| TileKey { x, z }))
+        .collect();
+    let tile = |level: &Level, key| {
+        let everywhere = [(DVec3::splat(-1e3), DVec3::splat(1e3))];
+        let tile = build::tile(
+            &level.body,
+            &level.grid(),
+            key,
+            &level.solids,
+            None,
+            &[],
+            &everywhere,
+        );
+        tile.unwrap().map(Arc::new)
+    };
+    let mut mesh = Navmesh::new(open.grid(), Costs::default());
+    let (from, to) = (at(4.0, 0.0, 4.0), at(54.0, 0.0, 10.0));
+    // Polygons looked at until there is an answer, and the answer.
+    let look = |mesh: &Navmesh| {
+        let mut search = Search::new(mesh, from, to, 0.5, 1.0).unwrap();
+        (1..)
+            .find_map(|looked| Some((looked, search.step(mesh, 1)?.unwrap())))
+            .unwrap()
+    };
+    for level in [&open, &shut, &open, &shut] {
+        for &key in &keys {
+            mesh.set_tile(key, tile(level, key));
+        }
+        let (_, flooded) = look(&mesh);
+        mesh.settle();
+        let (looked, path) = look(&mesh);
+        assert_eq!(path.partial, std::ptr::eq(level, &shut));
+        let ends = [&path, &flooded].map(|path| path.points.last().unwrap().point);
+        assert!(ends[0].distance(ends[1]) < 0.01, "{ends:?}");
+        assert!((path.length - flooded.length).abs() < 0.5);
+        if path.partial {
+            assert!(looked < 20, "{looked} polygons");
+        }
+    }
+
+    // Closed with a crossing over it.
+    let crossing = Crossing {
+        id: 1,
+        from: at(23.0, 0.0, 20.0),
+        to: at(35.0, 0.0, 20.0),
+        both_ways: false,
+        cost: 1.0,
+    };
+    mesh.set_crossings(vec![crossing]);
+    mesh.settle();
+    assert!(!look(&mesh).1.partial);
+    // The other way there is none, though the islands are one.
+    let back = search(&mesh, to, from).unwrap();
+    assert!(back.partial && back.points.last().unwrap().point.x > 33.0);
+    mesh.set_crossings(Vec::new());
+    mesh.settle();
+    assert!(look(&mesh).1.partial);
+
+    // Ground nobody walks on is no bridge.
+    for &key in &keys {
+        mesh.set_tile(key, tile(&open, key));
+    }
+    mesh.settle();
+    assert!(!look(&mesh).1.partial);
+    mesh.set_costs(&Costs(vec![f32::INFINITY]));
+    mesh.settle();
+    assert!(look(&mesh).1.length < 10.0);
+    mesh.set_costs(&Costs::default());
+    mesh.settle();
+    assert!(!look(&mesh).1.partial);
+}
+
+/// A search goes on while the ground changes, unless its own way does.
+#[test]
+fn a_search_goes_on_while_the_ground_changes() {
+    use npcs_nav::walk::Route;
+    let level = Level::new(90.0, 90.0, &[]);
+    let mut mesh = level.mesh();
+    let (from, to) = (at(4.0, 0.0, 5.0), at(85.0, 0.0, 5.0));
+    let begin = |mesh: &Navmesh| {
+        let mut search = Search::new(mesh, from, to, 0.5, 1.0).unwrap();
+        assert!(search.step(mesh, 3).is_none());
+        search
+    };
+    let again = |mesh: &mut Navmesh, key| {
+        let tile = mesh.tile(key).cloned();
+        mesh.set_tile(key, tile);
+    };
+    let search = begin(&mesh);
+    again(&mut mesh, TileKey { x: 4, z: 8 });
+    let route = Route::new(search.finish(&mesh).unwrap());
+    assert!(!route.path.partial && !route.is_stale(&mesh));
+    again(&mut mesh, TileKey { x: 4, z: 8 });
+    assert!(!route.is_stale(&mesh), "far from its way");
+    again(&mut mesh, TileKey { x: 4, z: 0 });
+    assert!(route.is_stale(&mesh));
+    for key in [TileKey { x: 0, z: 0 }, TileKey { x: 8, z: 0 }] {
+        let search = begin(&mesh);
+        again(&mut mesh, key);
+        assert_eq!(search.finish(&mesh), Err(PathProblem::Changed));
+    }
+}
+
+/// Those who go to one place join each other's ways, and none is much longer
+/// for it.
+#[test]
+fn ways_to_one_place_are_shared() {
+    let walls = [
+        (at(20.0, 0.0, 0.0), at(21.0, 3.0, 60.0)),
+        (at(45.0, 0.0, 25.0), at(46.0, 3.0, 90.0)),
+    ];
+    let mut mesh = Level::new(90.0, 90.0, &walls).mesh();
+    let to = at(80.0, 0.0, 80.0);
+    let mut ways = Ways::default();
+    let share = |mesh: &Navmesh, ways: &mut Ways, from| {
+        let mut search = Search::new(mesh, from, to, 0.5, 1.0).unwrap();
+        let (looked, path) = (1..)
+            .find_map(|looked| Some((looked, search.step_with(mesh, ways, 1)?)))
+            .unwrap();
+        if path.is_ok() {
+            ways.add(&search);
+        }
+        path.map(|path| (looked, path))
+    };
+    let mut looked = Vec::new();
+    for from in
+        (0..8).flat_map(|z| (0..3).map(move |x| at(3.0 + f64::from(x), 0.0, 3.0 + f64::from(z))))
+    {
+        let (polygons, path) = share(&mesh, &mut ways, from).unwrap();
+        looked.push(polygons);
+        let alone = search(&mesh, from, to).unwrap();
+        assert!(!path.partial && path.points.last() == alone.points.last());
+        assert!(
+            path.length < alone.length * 1.05,
+            "{from}: {} m, alone {}",
+            path.length,
+            alone.length
+        );
+        assert!(path.over.iter().all(|&polygon| mesh.is_valid(polygon)));
+    }
+    let after: i32 = looked[1..].iter().sum();
+    assert!(after < looked[0] * 4, "{looked:?}");
+
+    // What joined ways that were let go of since is no way of its own.
+    let from = at(3.0, 0.0, 12.0);
+    let mut joined = Search::new(&mesh, from, to, 0.5, 1.0).unwrap();
+    assert!(joined.step_with(&mesh, &ways, 1).is_some());
+    let mut others = Ways::default();
+    others.add(&joined);
+    let (_, path) = share(&mesh, &mut others, from).unwrap();
+    assert_eq!(path.points, search(&mesh, from, to).unwrap().points);
+
+    // A shared way that is gone is not walked.
+    let key = TileKey::at(mesh.grid(), at(63.0, 0.0, 52.0));
+    let tile = mesh.tile(key).cloned();
+    mesh.set_tile(key, None);
+    mesh.set_tile(key, tile);
+    let found = share(&mesh, &mut ways, at(4.0, 0.0, 4.0));
+    assert_eq!(found, Err(PathProblem::Changed));
+    assert!(share(&mesh, &mut Ways::default(), at(4.0, 0.0, 4.0)).is_ok());
 }

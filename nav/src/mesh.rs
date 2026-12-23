@@ -1,21 +1,23 @@
 //! The tiles that are loaded, joined where they meet.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use glam::{DVec2, DVec3, Vec2, Vec3};
 
 use crate::body::{Grid, TILE_CELLS};
 use crate::build::first_hit;
+use crate::islands::Parts;
+use crate::path::Costs;
 use crate::tile::{NO_POLYGON, Polygon, Tile, TileKey};
 
 /// A polygon of a loaded tile. It stops being valid when its tile is
 /// replaced or unloaded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PolygonId {
-    slot: u32,
+    pub(crate) slot: u32,
     revision: u32,
-    polygon: u16,
+    pub(crate) polygon: u16,
 }
 
 /// A point on the navmesh.
@@ -46,12 +48,13 @@ pub(crate) struct Link {
     pub crossing: Option<(u64, f32)>,
 }
 
-struct Loaded {
+pub(crate) struct Loaded {
     key: TileKey,
-    tile: Arc<Tile>,
+    pub tile: Arc<Tile>,
     origin: DVec3,
     /// Ways into other tiles and crossings, by polygon.
-    links: Vec<Vec<Link>>,
+    pub links: Vec<Vec<Link>>,
+    pub parts: Parts,
 }
 
 /// How far a crossing's end may be from the ground it stands on, metres.
@@ -59,28 +62,56 @@ const CROSSING_REACH: f64 = 0.75;
 
 pub struct Navmesh {
     grid: Grid,
-    slots: Vec<(u32, Option<Loaded>)>,
+    /// What each kind of ground costs those who walk here.
+    costs: Costs,
+    pub(crate) slots: Vec<(u32, Option<Loaded>)>,
     /// Slots with nothing in them.
     free: Vec<u32>,
     index: HashMap<TileKey, u32>,
     crossings: Vec<Crossing>,
     revision: u64,
+    /// The revision the islands were found at.
+    pub(crate) settled: u64,
+    /// Slots whose links changed since.
+    pub(crate) loose: BTreeSet<u32>,
 }
 
 impl Navmesh {
-    pub fn new(grid: Grid) -> Self {
+    pub fn new(grid: Grid, costs: Costs) -> Self {
         Self {
             grid,
+            costs,
             slots: Vec::new(),
             free: Vec::new(),
             index: HashMap::new(),
             crossings: Vec::new(),
             revision: 0,
+            settled: 0,
+            loose: BTreeSet::new(),
         }
     }
 
     pub fn grid(&self) -> &Grid {
         &self.grid
+    }
+
+    /// What the ground costs from now on.
+    pub fn set_costs(&mut self, costs: &Costs) {
+        if self.costs == *costs {
+            return;
+        }
+        self.costs = costs.clone();
+        self.revision += 1;
+        for (slot, (_, loaded)) in (0..).zip(&mut self.slots) {
+            if let Some(loaded) = loaded {
+                loaded.parts = Parts::new(&loaded.tile, costs);
+                self.loose.insert(slot);
+            }
+        }
+    }
+
+    pub fn costs(&self) -> &Costs {
+        &self.costs
     }
 
     /// Changes whenever the walkable surface does.
@@ -118,12 +149,14 @@ impl Navmesh {
             self.slots.push((0, None));
         }
         let links = vec![Vec::new(); tile.polygons.len()];
+        let parts = Parts::new(&tile, &self.costs);
         let origin = tile.origin(&self.grid, key);
         self.slots[slot].1 = Some(Loaded {
             key,
             tile,
             origin,
             links,
+            parts,
         });
         self.index.insert(key, slot as u32);
         for side in 0..4 {
@@ -141,22 +174,29 @@ impl Navmesh {
         }
         self.crossings = crossings;
         self.revision += 1;
-        for links in self
-            .slots
-            .iter_mut()
-            .filter_map(|(_, l)| l.as_mut())
-            .flat_map(|l| &mut l.links)
-        {
-            links.retain(|link| link.crossing.is_none());
+        for (slot, (_, loaded)) in self.slots.iter_mut().enumerate() {
+            let links = loaded.iter_mut().flat_map(|loaded| &mut loaded.links);
+            for links in links.filter(|links| links.iter().any(|link| link.crossing.is_some())) {
+                links.retain(|link| link.crossing.is_none());
+                self.loose.insert(slot as u32);
+            }
         }
         self.connect_crossings(None);
     }
 
-    fn loaded(&self, slot: u32) -> Option<&Loaded> {
+    pub fn has_crossing(&self, id: u64) -> bool {
+        self.crossings.iter().any(|crossing| crossing.id == id)
+    }
+
+    pub(crate) fn slot(&self, key: TileKey) -> Option<u32> {
+        self.index.get(&key).copied()
+    }
+
+    pub(crate) fn loaded(&self, slot: u32) -> Option<&Loaded> {
         self.slots.get(slot as usize)?.1.as_ref()
     }
 
-    fn id(&self, slot: u32, polygon: u16) -> PolygonId {
+    pub(crate) fn id(&self, slot: u32, polygon: u16) -> PolygonId {
         PolygonId {
             slot,
             revision: self.slots[slot as usize].0,
@@ -188,8 +228,11 @@ impl Navmesh {
     }
 
     fn unlink(&mut self, key: TileKey, gone: impl Fn(&Link) -> bool) {
-        let slot = self.index.get(&key).map(|&slot| slot as usize);
-        if let Some(loaded) = slot.and_then(|slot| self.slots[slot].1.as_mut()) {
+        let Some(&slot) = self.index.get(&key) else {
+            return;
+        };
+        self.loose.insert(slot);
+        if let Some(loaded) = &mut self.slots[slot as usize].1 {
             loaded
                 .links
                 .iter_mut()
@@ -279,6 +322,7 @@ impl Navmesh {
             };
             if let Some(loaded) = &mut self.slots[from as usize].1 {
                 loaded.links[usize::from(polygon)].push(link);
+                self.loose.insert(from);
             }
         }
     }
@@ -328,6 +372,7 @@ impl Navmesh {
                 };
                 if let Some(loaded) = &mut self.slots[from.polygon.slot as usize].1 {
                     loaded.links[usize::from(from.polygon.polygon)].push(link);
+                    self.loose.insert(from.polygon.slot);
                 }
             };
             attach(from, to);
