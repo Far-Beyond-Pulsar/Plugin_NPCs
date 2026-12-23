@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use engine_backend::subsystems::render::helio_renderer::content_triangles;
+use engine_backend::scene::pick::content_triangles;
 use glam::{DMat4, DVec3, Vec3};
 use npcs_nav::build::Solid;
 use pulsar_scene_model::attachments;
