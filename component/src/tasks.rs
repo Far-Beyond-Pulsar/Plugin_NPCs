@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use engine_backend::scene::game_hooks::ScriptHost;
-use glam::DVec3;
+use glam::{DMat4, DVec3};
 use npcs_behavior::runner::{Begun, Given, Host, RunId, Task};
 use npcs_behavior::tree::{GraphRef, Value};
 use pulsar_events::gamma::DynValue;
@@ -19,6 +19,7 @@ use crate::agent::{self, Goal, NavAgentComponent, Status, Trip};
 use crate::controller::BEHAVIOR_EVENT;
 use crate::route::PatrolRouteComponent;
 use crate::scripts;
+use crate::spots::{self, Want};
 
 const ANIMATION: &str = "AnimationComponent";
 /// Degrees off that still count as facing.
@@ -51,17 +52,30 @@ enum Doing {
 #[derive(Default)]
 pub struct Tasks {
     running: BTreeMap<u64, Doing>,
+    /// Where it was when its behavior began.
+    home: Option<DMat4>,
+    /// What its choices of a place are made from.
+    seed: u64,
 }
 
 impl Tasks {
+    /// Its behavior begins here, unless one began before.
+    pub fn begin(&mut self, game: &Game) {
+        if self.home.is_none() {
+            self.home = world_matrix_of(game.world, game.owner);
+            self.seed = game.instance.bits();
+        }
+    }
+
     pub fn host<'a, 'g>(&'a mut self, game: &'a mut Game<'g>) -> Playing<'a, 'g> {
         Playing { tasks: self, game }
     }
 
     /// Go on with what goes on, and say what ended.
     pub fn ended(&mut self, game: &mut Game, seconds: f64, mut say: impl FnMut(RunId, bool)) {
+        let home = self.home;
         self.running
-            .retain(|&run, doing| match go_on(doing, game, seconds) {
+            .retain(|&run, doing| match go_on(doing, game, home, seconds) {
                 Some(ok) => {
                     if let Doing::Graph(id) = doing {
                         game.scripts.end(game.world, id);
@@ -75,7 +89,7 @@ impl Tasks {
 }
 
 /// How a task ended, if it did.
-fn go_on(doing: &mut Doing, game: &mut Game, seconds: f64) -> Option<bool> {
+fn go_on(doing: &mut Doing, game: &mut Game, home: Option<DMat4>, seconds: f64) -> Option<bool> {
     match doing {
         Doing::Move => walked(game),
         Doing::Route {
@@ -105,7 +119,7 @@ fn go_on(doing: &mut Doing, game: &mut Game, seconds: f64) -> Option<bool> {
                 return Some(true);
             };
             *at = next;
-            walk_to_point(game, *route, next, *running)
+            walk_to_point(game, *route, home, next, *running)
                 .err()
                 .map(|_| false)
         }
@@ -212,15 +226,58 @@ fn set_out(game: &mut Game, to: Goal, given: &Given) -> Result<(), Refused> {
     )
 }
 
+/// Choose a place and walk there.
+fn go_to_spot(
+    game: &mut Game,
+    given: &Given,
+    want: Want,
+    home: Option<DMat4>,
+    seed: &mut u64,
+) -> Result<(), Refused> {
+    let (_, agent) = agent_of(game).ok_or("the NPC has no Nav Agent to walk with")?;
+    let range = field(given, "range")
+        .and_then(Value::number)
+        .unwrap_or(10.0);
+    let from_home = matches!(field(given, "around"), Some(Value::Text(around)) if around == "home");
+    let around = home
+        .filter(|_| from_home)
+        .map(|home| home.w_axis.truncate())
+        .or_else(|| place_of(game.world, Goal::Object(game.owner)))
+        .ok_or("the NPC is not in the level")?;
+    let spot = spots::find(
+        game.world,
+        game.owner,
+        agent,
+        around,
+        range.max(1.0),
+        want,
+        seed,
+    )?;
+    set_out(game, Goal::Point(spot), given)
+}
+
 /// Whether a card says to run.
 fn runs(given: &Given) -> bool {
     matches!(field(given, "speed"), Some(Value::Text(speed)) if speed == "run")
 }
 
-fn walk_to_point(game: &mut Game, route: Entity, at: usize, running: bool) -> Result<(), Refused> {
+/// Where a route is: one of the NPC's own is where it began, as it takes the
+/// object it is on along.
+fn route_place(game: &Game, object: Entity, home: Option<DMat4>) -> Option<DMat4> {
+    home.filter(|_| object == game.owner)
+        .or_else(|| world_matrix_of(game.world, object))
+}
+
+fn walk_to_point(
+    game: &mut Game,
+    route: Entity,
+    home: Option<DMat4>,
+    at: usize,
+    running: bool,
+) -> Result<(), Refused> {
     let (object, points) = route_of(game.world, route).ok_or("the object has no Patrol Route")?;
     let point = points.points.get(at).ok_or("the route has no points")?;
-    let matrix = world_matrix_of(game.world, object).ok_or("the route is not in the level")?;
+    let matrix = route_place(game, object, home).ok_or("the route is not in the level")?;
     let to = matrix.transform_point3(DVec3::from_array(point.position.map(f64::from)));
     let (instance, _) = agent_of(game).ok_or("the NPC has no Nav Agent to walk with")?;
     agent::stop(game.world, instance);
@@ -236,10 +293,10 @@ fn walk_to_point(game: &mut Game, route: Entity, at: usize, running: bool) -> Re
 }
 
 /// The point of a route nearest to the NPC, where it joins it.
-fn nearest(game: &Game, route: Entity) -> Option<usize> {
+fn nearest(game: &Game, route: Entity, home: Option<DMat4>) -> Option<usize> {
     let (object, points) = route_of(game.world, route)?;
     let (matrix, here) = (
-        world_matrix_of(game.world, object)?,
+        route_place(game, object, home)?,
         place_of(game.world, Goal::Object(game.owner))?,
     );
     let away = |point: [f32; 3]| {
@@ -281,7 +338,8 @@ pub struct Playing<'a, 'g> {
 
 impl Playing<'_, '_> {
     fn begin(&mut self, run: RunId, task: &Task, given: &Given) -> Result<Option<Doing>, Refused> {
-        let game = &mut *self.game;
+        let Self { tasks, game } = self;
+        let home = tasks.home;
         let kind = match task {
             Task::Graph(graph) => {
                 let id = format!("npc:{}:{}", game.instance.bits(), run.0);
@@ -303,14 +361,14 @@ impl Playing<'_, '_> {
                 Doing::Move
             }
             "follow_route" => {
-                let Some(Value::Object(route)) = field(given, "route") else {
-                    return Err("it has no route".into());
+                let route = match field(given, "route") {
+                    Some(Value::Object(route)) => Entity::from_bits(*route),
+                    _ => game.owner,
                 };
-                let route = Entity::from_bits(*route);
-                let at =
-                    nearest(game, route).ok_or("the object has no Patrol Route with points")?;
+                let at = nearest(game, route, home)
+                    .ok_or("the object has no Patrol Route with points")?;
                 let running = runs(given);
-                walk_to_point(game, route, at, running)?;
+                walk_to_point(game, route, home, at, running)?;
                 Doing::Route {
                     route,
                     at,
@@ -318,6 +376,16 @@ impl Playing<'_, '_> {
                     wait: 0.0,
                     running,
                 }
+            }
+            "wander" | "take_cover" | "get_away" | "get_a_view" => {
+                let want = match kind {
+                    "wander" => Want::Any,
+                    "take_cover" => Want::Hidden(goal(given, "from")?),
+                    "get_away" => Want::Away(goal(given, "from")?),
+                    _ => Want::View(goal(given, "of")?),
+                };
+                go_to_spot(game, given, want, home, &mut tasks.seed)?;
+                Doing::Move
             }
             "look_at" => Doing::Look(goal(given, "at")?),
             "play_montage" => {

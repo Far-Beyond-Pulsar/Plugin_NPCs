@@ -4,14 +4,18 @@
 //! - [`agent`]: walking an object along the navmesh;
 //! - [`controller`]: running a behavior on an NPC, with its [`tasks`], the
 //!   files it is read from ([`behaviors`]) and their graphs ([`scripts`]);
+//! - [`group`]: many NPCs from one;
 //! - [`senses`]: what an NPC sees, hears and feels;
 //! - [`route`]: a patrol;
+//! - [`spots`]: good places to go;
 //! - [`types`]: the project's bodies and kinds of ground (`.navtypes`);
 //! - [`navigation`]: a level's navmeshes, found in the `World` with
 //!   [`navigation::of`] and kept matching its areas and links;
 //! - [`build`]: keeps the tiles matching the level's colliders while it is
 //!   edited, and its ground in a game too;
+//! - [`presets`]: NPCs ready to play;
 //! - [`probe`]: what the Navigation mode shows and tries;
+//! - [`show`]: what an NPC thinks, as lines;
 //! - [`solids`]: those colliders as triangles;
 //! - [`ground`]: that ground as columns.
 //!
@@ -23,18 +27,23 @@ pub mod build;
 pub mod components;
 pub mod controller;
 pub mod ground;
+pub mod group;
 pub mod navigation;
+pub mod presets;
 pub mod probe;
 pub mod route;
 pub mod scripts;
 pub mod senses;
+pub mod show;
 pub mod solids;
+pub mod spots;
 pub mod tasks;
 pub mod types;
 
 pub use agent::NavAgentComponent;
 pub use components::{NavAreaComponent, NavLinkComponent, NavmeshComponent};
 pub use controller::AiControllerComponent;
+pub use group::NpcGroupComponent;
 pub use npcs_behavior;
 pub use route::PatrolRouteComponent;
 pub use senses::{NoticeableComponent, SensesComponent};

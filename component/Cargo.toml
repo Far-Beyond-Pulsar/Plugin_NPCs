@@ -22,6 +22,8 @@ pulsar_world_registry = { workspace = true }
 pulsar_plugins = { workspace = true }
 pulsar_events = { workspace = true }
 pulsar_scene_model = { workspace = true }
+# A copy of an NPC that is an instance of a class is made by the class.
+pulsar_class = { workspace = true }
 # The ground of a terrain, whoever's it is.
 pulsar_solids = { workspace = true }
 engine_state = { workspace = true }

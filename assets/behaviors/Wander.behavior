@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "id": "pulsar.npcs.wander",
+  "root": "stroll",
+  "nodes": {
+    "rest": {
+      "kind": "wait",
+      "settings": {
+        "seconds": 3.0,
+        "vary": 1.5
+      }
+    },
+    "stroll": {
+      "kind": "sequence",
+      "name": "Stroll",
+      "children": [
+        "walk",
+        "rest"
+      ]
+    },
+    "walk": {
+      "kind": "wander",
+      "settings": {
+        "around": "home",
+        "range": 10.0,
+        "speed": "walk"
+      },
+      "limits": {
+        "ignore_failure": true
+      }
+    }
+  }
+}

@@ -7,8 +7,8 @@ use engine_backend::scene::game_hooks::{
 use engine_backend::scene::{ClassSpec, ComponentsBuilder};
 use npcs_component::{
     AiControllerComponent, NavAgentComponent, NavAreaComponent, NavLinkComponent, NavmeshComponent,
-    NoticeableComponent, PatrolRouteComponent, SensesComponent, agent, build as navmesh,
-    controller, senses,
+    NoticeableComponent, NpcGroupComponent, PatrolRouteComponent, SensesComponent, agent,
+    build as navmesh, controller, group, senses,
 };
 use pulsar_world_registry::systems::COMPONENTS;
 use pulsar_world_registry::{Presentation, System};
@@ -32,6 +32,7 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
             systems: &[AGENTS],
             ..ClassSpec::default()
         })
+        .class::<NpcGroupComponent>(ClassSpec::default())
         .class::<PatrolRouteComponent>(ClassSpec::default())
         .class::<SensesComponent>(ClassSpec::default())
         .class::<NoticeableComponent>(ClassSpec::default())
@@ -62,6 +63,12 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         origin: p.origin(),
         name: "npcs.behaviors",
         run: controller::think,
+    });
+    // As the server does, where there is one: its clients are told of them.
+    p.add(ScriptPhaseRegistration {
+        origin: p.origin(),
+        name: "npcs.groups",
+        run: |world, _, _| group::gather(world),
     });
     p.add(AssetChangedRegistration {
         origin: p.origin(),

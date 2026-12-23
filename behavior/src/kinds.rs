@@ -62,6 +62,9 @@ const ANYTHING: Holds = Holds::Any(&[
     ValueType::Position,
 ]);
 
+const SPEED: Holds = Holds::Choice(&["walk", "run"]);
+const SPEEDS: &str = "The speeds are the agent's.";
+
 const fn field(
     id: &'static str,
     title: &'static str,
@@ -137,20 +140,14 @@ pub const KINDS: &[Kind] = &[
                 "0.5",
                 "How near counts as there, metres.",
             ),
-            field(
-                "speed",
-                "Speed",
-                Holds::Choice(&["walk", "run"]),
-                "\"walk\"",
-                "The speeds are the agent's.",
-            ),
+            field("speed", "Speed", SPEED, "\"walk\"", SPEEDS),
         ],
     },
     Kind {
         id: "follow_route",
         title: "Follow Route",
         group: Group::Task,
-        help: "Walks the points of a patrol route, waiting at each as the route says.",
+        help: "Walks the points of a patrol route, waiting at each as the route says. An NPC with a route of its own walks it around where its behavior began.",
         line: "along {route}, {speed}",
         fields: &[
             field(
@@ -158,15 +155,81 @@ pub const KINDS: &[Kind] = &[
                 "Route",
                 Holds::Any(&[ValueType::Object]),
                 "",
-                "An object with a Patrol Route.",
+                "An object with a Patrol Route. Without one, its own.",
             ),
+            field("speed", "Speed", SPEED, "\"walk\"", SPEEDS),
+        ],
+    },
+    Kind {
+        id: "wander",
+        title: "Wander",
+        group: Group::Task,
+        help: "Walks to a place chosen at random.",
+        line: "up to {range} m from {around}, {speed}",
+        fields: &[
             field(
-                "speed",
-                "Speed",
-                Holds::Choice(&["walk", "run"]),
-                "\"walk\"",
-                "The speeds are the agent's.",
+                "around",
+                "Around",
+                Holds::Choice(&["home", "here"]),
+                "\"home\"",
+                "Home is where it was when its behavior began.",
             ),
+            field("range", "Range", NUMBER, "10.0", "Metres."),
+            field("speed", "Speed", SPEED, "\"walk\"", SPEEDS),
+        ],
+    },
+    Kind {
+        id: "take_cover",
+        title: "Take Cover",
+        group: Group::Task,
+        help: "Goes to the nearest place that cannot be seen from somewhere. Fails when there is none.",
+        line: "from {from}, within {range} m, {speed}",
+        fields: &[
+            field("from", "From", PLACE, "", "Whom or what it hides from."),
+            field(
+                "range",
+                "Range",
+                NUMBER,
+                "20.0",
+                "How far it looks, metres.",
+            ),
+            field("speed", "Speed", SPEED, "\"run\"", SPEEDS),
+        ],
+    },
+    Kind {
+        id: "get_away",
+        title: "Get Away",
+        group: Group::Task,
+        help: "Goes where it is further from something. Fails when it is cornered.",
+        line: "from {from}, {range} m, {speed}",
+        fields: &[
+            field("from", "From", PLACE, "", "Whom or what it flees."),
+            field(
+                "range",
+                "Range",
+                NUMBER,
+                "15.0",
+                "How far it goes at most, metres.",
+            ),
+            field("speed", "Speed", SPEED, "\"run\"", SPEEDS),
+        ],
+    },
+    Kind {
+        id: "get_a_view",
+        title: "Get a View",
+        group: Group::Task,
+        help: "Goes to the nearest place it can see something from. Fails when there is none.",
+        line: "of {of}, within {range} m, {speed}",
+        fields: &[
+            field("of", "Of", PLACE, "", "Whom or what it wants to see."),
+            field(
+                "range",
+                "Range",
+                NUMBER,
+                "20.0",
+                "How far it looks, metres.",
+            ),
+            field("speed", "Speed", SPEED, "\"run\"", SPEEDS),
         ],
     },
     Kind {

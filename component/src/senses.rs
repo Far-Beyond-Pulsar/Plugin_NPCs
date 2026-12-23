@@ -5,6 +5,7 @@
 //! goes through all of them.
 
 mod look;
+mod player;
 
 use atomic_refcell::AtomicRefCell;
 use engine_class_derive::{engine_class, world_component};
@@ -19,7 +20,9 @@ use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::ComponentEventRegistration;
 use pulsar_world_registry::pulsar_script_vm::{EventDecl, EventField, Type};
 
+pub(crate) use look::is_clear;
 pub use look::{Noise, look, noise};
+pub use player::PLAYER_TEAM;
 
 pub const SENSES_CLASS_NAME: &str = "SensesComponent";
 pub const NOTICEABLE_CLASS_NAME: &str = "NoticeableComponent";
@@ -29,7 +32,7 @@ pub const NOTICEABLE_CLASS_NAME: &str = "NoticeableComponent";
 #[serde(default)]
 pub struct NoticeableComponent {
     /// NPCs take anyone of another team for an enemy. Without one, nobody's
-    /// enemy.
+    /// enemy. A player without this component is noticed as one of `Player`.
     #[property]
     pub team: String,
     /// Can be seen now. Turn it off for one who hides.
@@ -231,12 +234,50 @@ fn with_mind(world: &mut World, instance: Entity, change: impl FnOnce(&mut Mind)
     }
 }
 
-fn place(world: &World, object: Entity) -> Option<DVec3> {
+pub(crate) fn place(world: &World, object: Entity) -> Option<DVec3> {
     if world.get::<Parent>(object).is_none() {
         let transform = world.get::<Transform>(object)?.load();
         return Some(DVec3::from_array(transform.position));
     }
     world_matrix_of(world, object).map(|matrix| matrix.w_axis.truncate())
+}
+
+/// Metres from its origin to the eyes and to the middle of the body of
+/// `object`: a person's, of what has none.
+pub(crate) fn heights(world: &World, object: Option<Entity>) -> (f64, f64) {
+    let found = object
+        .map(|object| attachments::enabled_components_of::<NoticeableComponent>(world, object));
+    let person = NoticeableComponent::default();
+    let body = found
+        .iter()
+        .flatten()
+        .next()
+        .map_or(&person, |(_, body)| body);
+    (f64::from(body.eye_height), f64::from(body.body_height))
+}
+
+/// What an NPC knows of, for whoever shows it.
+#[derive(Debug, Default)]
+pub struct Knowledge {
+    /// Who, where it was last, and whether it is seen now.
+    pub seen: Vec<(Entity, DVec3, bool)>,
+    pub heard: Option<DVec3>,
+}
+
+pub fn known(world: &World, object: Entity) -> Knowledge {
+    let found = attachments::enabled_components_of::<SensesComponent>(world, object);
+    let noticed = found.first();
+    let Some(noticed) = noticed.and_then(|&(instance, _)| world.get::<Noticed>(instance)) else {
+        return Knowledge::default();
+    };
+    let mind = noticed.0.borrow();
+    let seen = mind.seen.iter().filter(|known| world.is_alive(known.who));
+    Knowledge {
+        seen: seen
+            .map(|known| (known.who, known.at, known.plain))
+            .collect(),
+        heard: mind.heard.map(|(at, ..)| at),
+    }
 }
 
 /// What the senses of `object` keep in a memory value filled by `sense`.

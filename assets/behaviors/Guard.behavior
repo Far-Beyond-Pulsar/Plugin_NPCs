@@ -1,0 +1,162 @@
+{
+  "version": 1,
+  "id": "pulsar.npcs.guard",
+  "memory": [
+    {
+      "id": "m1",
+      "name": "Target",
+      "type": "object",
+      "filled_by": {
+        "sense": "seen"
+      }
+    },
+    {
+      "id": "m2",
+      "name": "Noise",
+      "type": "position",
+      "filled_by": {
+        "sense": "heard"
+      }
+    },
+    {
+      "id": "m3",
+      "name": "Route",
+      "type": "object",
+      "per_npc": true
+    }
+  ],
+  "root": "top",
+  "nodes": {
+    "alarm": {
+      "kind": "send_event",
+      "settings": {
+        "name": "raise_alarm"
+      },
+      "limits": {
+        "cooldown": 30.0,
+        "ignore_failure": true
+      }
+    },
+    "breath": {
+      "kind": "wait",
+      "settings": {
+        "seconds": 1.0,
+        "vary": 0.0
+      }
+    },
+    "caught": {
+      "kind": "send_event",
+      "settings": {
+        "name": "caught"
+      }
+    },
+    "chase": {
+      "kind": "move_to",
+      "name": "Chase",
+      "settings": {
+        "speed": "run",
+        "to": {
+          "memory": "m1"
+        },
+        "within": 1.6
+      }
+    },
+    "fight": {
+      "kind": "sequence",
+      "name": "Fight",
+      "children": [
+        "alarm",
+        "chase",
+        "caught",
+        "breath"
+      ],
+      "conditions": [
+        {
+          "value": "m1",
+          "is": "set",
+          "on_change": "both"
+        }
+      ]
+    },
+    "go": {
+      "kind": "move_to",
+      "settings": {
+        "speed": "walk",
+        "to": {
+          "memory": "m2"
+        },
+        "within": 1.0
+      },
+      "limits": {
+        "ignore_failure": true
+      }
+    },
+    "look": {
+      "kind": "wait",
+      "settings": {
+        "seconds": 3.0,
+        "vary": 1.0
+      }
+    },
+    "patrol": {
+      "kind": "follow_route",
+      "name": "Patrol",
+      "settings": {
+        "route": {
+          "memory": "m3"
+        },
+        "speed": "walk"
+      }
+    },
+    "rest": {
+      "kind": "wait",
+      "settings": {
+        "seconds": 3.0,
+        "vary": 1.5
+      }
+    },
+    "search": {
+      "kind": "sequence",
+      "name": "Look into it",
+      "children": [
+        "go",
+        "look"
+      ],
+      "conditions": [
+        {
+          "value": "m2",
+          "is": "set",
+          "on_change": "take_over"
+        }
+      ]
+    },
+    "stroll": {
+      "kind": "sequence",
+      "name": "Stroll",
+      "children": [
+        "walk",
+        "rest"
+      ]
+    },
+    "top": {
+      "kind": "selector",
+      "children": [
+        "fight",
+        "search",
+        "patrol",
+        "stroll"
+      ]
+    },
+    "walk": {
+      "kind": "wander",
+      "settings": {
+        "around": "home",
+        "range": 10.0,
+        "speed": "walk"
+      },
+      "limits": {
+        "ignore_failure": true
+      }
+    }
+  }
+}

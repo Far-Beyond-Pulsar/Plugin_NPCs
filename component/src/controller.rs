@@ -250,6 +250,20 @@ pub struct Brain {
     pub problem: Option<String>,
 }
 
+impl Brain {
+    /// The cards it is in, from the one below the top down.
+    pub fn branch(&self) -> String {
+        let Some(runner) = &self.runner else {
+            return "does nothing".into();
+        };
+        let cards = &runner.tree().cards;
+        let active = (0..cards.len()).filter(|&card| runner.is_active(card));
+        let named = active.filter(|&card| cards[card].parent.is_some() || cards.len() == 1);
+        let names: Vec<&str> = named.map(|card| &*cards[card].name).collect();
+        names.join(" > ")
+    }
+}
+
 fn with_brain(
     world: &mut World,
     instance: Entity,
@@ -456,6 +470,7 @@ fn end(game: &mut Game, brain: &mut Brain) {
 }
 
 fn begin(game: &mut Game, brain: &mut Brain, file: &str, outcome: Outcome, revision: u64) {
+    brain.tasks.begin(game);
     let same = brain.file == file && !brain.again;
     let before = brain
         .runner

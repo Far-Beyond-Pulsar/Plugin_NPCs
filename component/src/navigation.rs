@@ -219,7 +219,8 @@ impl Navigation {
         let places: HashMap<Entity, Place> =
             attachments::enabled_components::<NavmeshComponent>(world)
                 .filter_map(|(instance, owner, component)| {
-                    let middle = world_matrix_of(world, owner)?.w_axis.truncate();
+                    let middle = world_matrix_of(world, owner)?.w_axis.truncate()
+                        + DVec3::from_array(component.middle.map(f64::from));
                     let half = DVec3::from_array(
                         component
                             .size
@@ -640,6 +641,8 @@ fn fingerprint(world: &World) -> u64 {
     for (instance, navmesh) in world.query::<&NavmeshComponent>() {
         let [x, y, z] = navmesh.size;
         add(instance, &floats(&[x, y, z, navmesh.detail]));
+        add(instance, &floats(&navmesh.middle));
+        add(instance, &[u8::from(navmesh.fits_level)]);
         add(instance, navmesh.bodies.as_bytes());
         add(instance, navmesh.tiles_asset.as_bytes());
     }

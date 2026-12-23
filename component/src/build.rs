@@ -25,12 +25,13 @@ use npcs_nav::{Body, Columns, Grid, TileKey};
 use parking_lot::{Mutex, RwLock};
 use pulsar_scene_model::attachments::{self, ComponentOwner};
 use pulsar_scene_model::components::{Parent, Transform};
-use pulsar_scene_model::hierarchy_transform::MAX_DEPTH;
+use pulsar_scene_model::hierarchy_transform::{MAX_DEPTH, world_matrix_of};
 use pulsar_scenedb::{ChangeCursor, ChangeRead, Entity, Subsystem, World};
 use pulsar_solids::Region;
 use pulsar_world_registry::component_id_for_class;
 use rayon::prelude::*;
 
+use crate::agent::NavAgentComponent;
 use crate::components::{NavmeshComponent, NavmeshPath};
 use crate::ground::{Ground, Reader};
 use crate::navigation::{self, Built, Navigation, NavigationHere, Place, touches};
@@ -48,6 +49,18 @@ const LONGEST_WAIT: Duration = Duration::from_secs(30);
 const WAIT_FOR_MESHES: Duration = Duration::from_secs(10);
 /// Tiles one task builds; the next task takes in what changed meanwhile.
 const BATCH: usize = 512;
+/// A navmesh that fits the level reaches this far from what has a collider,
+/// and in steps this large, metres: it is seldom that it has to grow.
+const ROOM: DVec3 = DVec3::new(1.0, 3.0, 1.0);
+const FIT_STEP: DVec3 = DVec3::new(32.0, 8.0, 32.0);
+/// How far around an NPC it covers terrain, and the most it reaches from its
+/// object: what lies further is for one of its own.
+const AROUND_NPC: DVec3 = DVec3::new(96.0, 96.0, 96.0);
+const FARTHEST: DVec3 = DVec3::new(1024.0, 4096.0, 1024.0);
+/// Metres below which, and above which, there is no ground.
+const BOTTOMLESS: f64 = 1.0e9;
+/// How often it is looked at where the NPCs on terrain are.
+const FIT_AGAIN: Duration = Duration::from_millis(500);
 /// Changes when tiles come out different from the same input.
 const REVISION: u8 = 1;
 
@@ -136,6 +149,8 @@ pub struct NavmeshBuilder {
     reshown: HashSet<Entity>,
     due: Option<Instant>,
     look_again: Option<(Instant, Duration)>,
+    /// When navmeshes that fit the level are fitted again.
+    fit_due: Option<Instant>,
     places: HashMap<Entity, Place>,
     bodies: Vec<For>,
     dirty: BTreeSet<(usize, TileKey)>,
@@ -177,6 +192,7 @@ impl NavmeshBuilder {
         self.asleep
             || self.scanned
                 && self.due.is_none()
+                && self.fit_due.is_none()
                 && self.waiting() == 0
                 && self.running.is_none()
                 && self.digging.is_none()
@@ -191,7 +207,62 @@ impl NavmeshBuilder {
             self.asleep = true;
             return;
         };
+        let before = world.revision();
+        let moved = before != self.revision && !self.ground.is_empty();
         self.work(world, &navigation);
+        if moved && self.fit_due.is_none() {
+            self.fit_due = Some(Instant::now() + FIT_AGAIN);
+        }
+        if self.scanned && self.fit_due.is_some_and(|due| due <= Instant::now()) {
+            self.fit_due = None;
+            self.fit(world);
+        }
+        let mut now = navigation.write();
+        now.probe.wake = now.probe.wake.into_iter().chain(self.fit_due).min();
+    }
+
+    /// Make the navmeshes that fit the level as large as it is.
+    fn fit(&self, world: &mut World) {
+        let fitted: Vec<(Entity, DVec3, NavmeshComponent)> =
+            attachments::enabled_components::<NavmeshComponent>(world)
+                .filter(|(_, _, navmesh)| navmesh.fits_level)
+                .filter_map(|(instance, owner, navmesh)| {
+                    let at = world_matrix_of(world, owner)?.w_axis.truncate();
+                    Some((instance, at, navmesh.clone()))
+                })
+                .collect();
+        if fitted.is_empty() {
+            return;
+        }
+        let mut boxes: Vec<(DVec3, DVec3)> = (self.known.values())
+            .filter_map(Known::bounds)
+            .map(|(low, high)| (low - ROOM, high + ROOM))
+            .collect();
+        if !self.ground.is_empty() {
+            let npcs = attachments::enabled_components::<NavAgentComponent>(world);
+            let places = npcs.filter_map(|(_, npc, _)| world_matrix_of(world, npc));
+            let around = places.map(|matrix| matrix.w_axis.truncate());
+            boxes.extend(around.map(|at| (at - AROUND_NPC, at + AROUND_NPC)));
+        }
+        for (instance, at, navmesh) in fitted {
+            let near = boxes.iter().filter_map(|&(low, high)| {
+                let (low, high) = (low.max(at - FARTHEST), high.min(at + FARTHEST));
+                low.cmple(high).all().then_some((low, high))
+            });
+            let Some((low, high)) = near.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))) else {
+                continue;
+            };
+            let low = (low / FIT_STEP).floor() * FIT_STEP;
+            let high = (high / FIT_STEP).ceil() * FIT_STEP;
+            let fits = NavmeshComponent {
+                size: (high - low).as_vec3().to_array(),
+                middle: ((low + high) * 0.5 - at).as_vec3().to_array(),
+                ..navmesh.clone()
+            };
+            if (fits.size, fits.middle) != (navmesh.size, navmesh.middle) {
+                world.insert(instance, fits);
+            }
+        }
     }
 
     fn work(&mut self, world: &World, navigation: &RwLock<Navigation>) {
@@ -227,6 +298,7 @@ impl NavmeshBuilder {
         if self.due.is_some_and(|due| due <= now) {
             self.due = None;
             self.scan(world);
+            self.fit_due = Some(now);
             if playing {
                 // They would only fill up: colliders are not followed now.
                 self.cursors.clear();
@@ -242,6 +314,10 @@ impl NavmeshBuilder {
         self.mark_ground(&changed, if playing { Duration::ZERO } else { SETTLE });
         if self.scanned {
             self.start(navigation, playing);
+        }
+        if playing {
+            // A game keeps the box the level was saved with.
+            self.fit_due = None;
         }
         let mut now = navigation.write();
         self.ready |= self.is_idle() && self.unknown.is_empty() && !now.is_settling();
@@ -484,6 +560,7 @@ impl NavmeshBuilder {
         if bodies == self.bodies && boxes(&now.places) == boxes(&self.places) {
             return;
         }
+        self.fit_due = Some(Instant::now());
         let same_bodies = bodies == self.bodies;
         self.bodies = bodies;
         let before = std::mem::replace(&mut self.places, now.places.clone());
@@ -579,7 +656,7 @@ impl NavmeshBuilder {
                     .places
                     .values()
                     .filter(|place| place.component.is_for(name) && touches(&grid, place, key))
-                    .map(|place| (place.low, place.high))
+                    .map(|place| part_of(place, &grid, key))
                     .collect();
                 if within.is_empty() {
                     gone.push((index, key));
@@ -681,6 +758,23 @@ impl NavmeshBuilder {
             }
         }
     }
+}
+
+/// The part of a navmesh's box a tile is built from. One that fits the level
+/// grows with it, which is nothing to the tiles inside.
+fn part_of(place: &Place, grid: &Grid, key: TileKey) -> (DVec3, DVec3) {
+    if !place.component.fits_level {
+        return (place.low, place.high);
+    }
+    let (low, high) = build::reach(grid, key);
+    (
+        DVec3::new(low.x.max(place.low.x), -BOTTOMLESS, low.y.max(place.low.z)),
+        DVec3::new(
+            high.x.min(place.high.x),
+            BOTTOMLESS,
+            high.y.min(place.high.z),
+        ),
+    )
 }
 
 /// The first tiles of `from`, taken out of it.

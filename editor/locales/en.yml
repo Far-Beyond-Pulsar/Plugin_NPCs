@@ -1,6 +1,7 @@
 # npcs plugin, level editor UI - en
 
 Npcs.Create: "NPC"
+Npcs.CreateGuard: "NPC guard"
 
 Npcs.Navigation.AddLink: "Add link"
 Npcs.Navigation.AddLinkHint: "Drag from where NPCs leave the ground to where they land: a jump, a drop or a ladder."

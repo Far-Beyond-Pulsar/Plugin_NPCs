@@ -19,6 +19,7 @@ use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::queue_component_event;
 use rayon::prelude::*;
 
+use super::player::{self, Players};
 use super::{
     HEARD, Known, LOST, Mind, NoticeableComponent, Noticed, SENSED, SensesComponent, place,
 };
@@ -67,6 +68,7 @@ struct Shared {
     /// Seconds of the game, by which everything here is dated.
     clock: f64,
     noises: VecDeque<Made>,
+    players: Players,
 }
 
 /// A team's name as a number; 0 without one.
@@ -164,11 +166,18 @@ pub fn look(world: &mut World, seconds: f32) {
         return;
     };
     profiling::profile_scope!("NPCs::Senses");
+    let players = world.get_mut::<Shared>(home);
+    let players = players.map(|mut shared| std::mem::take(&mut shared.players));
+    let mut players = players.unwrap_or_default();
+    for object in players.new_ones(world) {
+        player::make_noticeable(world, object);
+    }
     let (mut before, mut clock, mut noises) = (0.0, 0.0, Vec::new());
     if let Some(mut shared) = world.get_mut::<Shared>(home) {
         before = shared.clock;
         clock = before + f64::from(seconds);
         shared.clock = clock;
+        shared.players = players;
         while (shared.noises.front()).is_some_and(|made| clock - made.when > RINGS) {
             shared.noises.pop_front();
         }
@@ -427,18 +436,29 @@ impl Mind {
 impl Scene<'_> {
     /// Whether nothing solid is between.
     fn is_clear(&self, from: DVec3, to: DVec3, ignore: &[Entity]) -> bool {
-        if self.ground.is_some_and(|ground| ground.hides(from, to)) {
-            return false;
-        }
-        let Some(physics) = self.physics else {
-            return true;
-        };
-        let filter = Filter {
-            ignore,
-            ..Filter::default()
-        };
-        let way = (to - from).as_vec3();
-        let hit = physics.raycast(&Ray::new(from, way, way.length()), &filter);
-        hit.is_none()
+        is_clear(self.ground, self.physics, from, to, ignore)
     }
+}
+
+/// Whether nothing solid is between two points, but for `ignore`.
+pub(crate) fn is_clear(
+    ground: Option<&Screens>,
+    physics: Option<&dyn Physics>,
+    from: DVec3,
+    to: DVec3,
+    ignore: &[Entity],
+) -> bool {
+    if ground.is_some_and(|ground| ground.hides(from, to)) {
+        return false;
+    }
+    let Some(physics) = physics else {
+        return true;
+    };
+    let filter = Filter {
+        ignore,
+        ..Filter::default()
+    };
+    let way = (to - from).as_vec3();
+    let hit = physics.raycast(&Ray::new(from, way, way.length()), &filter);
+    hit.is_none()
 }

@@ -249,7 +249,7 @@ fn object_for(
     }
 }
 
-/// A navmesh in the middle of the level's floor. Its box can be resized in
+/// A navmesh as large as the level. It can be given a box of its own in
 /// Properties.
 pub fn add_navmesh(state: &mut LevelEditorState) {
     add_object(
@@ -257,7 +257,7 @@ pub fn add_navmesh(state: &mut LevelEditorState) {
         &t!("Npcs.Navigation.Navmesh"),
         ObjectType::Empty,
         Transform::default(),
-        vec![TypedComponent::new(NavmeshComponent::default())],
+        vec![TypedComponent::new(NavmeshComponent::of_level())],
     );
 }
 
