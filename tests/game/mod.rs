@@ -53,9 +53,9 @@ impl SolidSource for Field {
         for (column, [x, z]) in area.centres() {
             let depth = |(at, radius): &(DVec3, f64)| {
                 let aside = (x - at.x).hypot(z - at.z);
-                at.y - (radius * radius - aside * aside).max(0.0).sqrt()
+                (aside < *radius).then(|| at.y - (radius * radius - aside * aside).sqrt())
             };
-            let ground = holes.iter().map(depth).fold(0.0, f64::min);
+            let ground = holes.iter().filter_map(depth).fold(0.0, f64::min);
             let walled = |[low_x, low_z, high_x, high_z]: &[f64; 4]| {
                 (*low_x..*high_x).contains(&x) && (*low_z..*high_z).contains(&z)
             };

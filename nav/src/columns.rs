@@ -71,6 +71,11 @@ impl Columns {
         ends.chain(self.runs.iter().flatten().copied())
     }
 
+    /// Where a column is solid, from below upwards.
+    pub(crate) fn runs_of(&self, column: usize) -> &[Run] {
+        &self.runs[self.column(column)]
+    }
+
     fn column(&self, index: usize) -> Range<usize> {
         let first = index.checked_sub(1).map_or(0, |before| self.ends[before]);
         first as usize..self.ends[index] as usize

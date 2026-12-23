@@ -1,33 +1,28 @@
 //! What an NPC notices: who it sees, what it hears, who hurt it.
 //!
 //! Whatever can be noticed carries [`NoticeableComponent`], which also says
-//! whose side it is on. [`SensesComponent`] is what notices. Sight tests
-//! distance, side and angle first and spends rays only on what is left, a
-//! fixed number a frame.
+//! whose side it is on. [`SensesComponent`] is what notices. [`look`]
+//! goes through all of them.
 
-use std::collections::VecDeque;
+mod look;
 
+use atomic_refcell::AtomicRefCell;
 use engine_class_derive::{engine_class, world_component};
-use glam::{DVec3, Vec3};
+use glam::DVec3;
 use npcs_behavior::document::ValueType;
 use npcs_behavior::tree::Value;
-use physics_api::world::{Filter, Ray};
-use pulsar_events::gamma::{DynValue, EventDescriptor, FieldType};
+use pulsar_events::gamma::{EventDescriptor, FieldType};
 use pulsar_scene_model::attachments;
+use pulsar_scene_model::components::{Parent, Transform};
 use pulsar_scene_model::hierarchy_transform::world_matrix_of;
 use pulsar_scenedb::{Entity, World};
+use pulsar_world_registry::ComponentEventRegistration;
 use pulsar_world_registry::pulsar_script_vm::{EventDecl, EventField, Type};
-use pulsar_world_registry::{ComponentEventRegistration, queue_component_event};
+
+pub use look::{Noise, look, noise};
 
 pub const SENSES_CLASS_NAME: &str = "SensesComponent";
 pub const NOTICEABLE_CLASS_NAME: &str = "NoticeableComponent";
-
-/// Seconds between two looks of one NPC.
-const LOOK_EVERY: f32 = 0.15;
-/// Rays all NPCs together may cast in a frame.
-const RAYS: u32 = 96;
-/// Noises that wait to be heard.
-const NOISES: usize = 64;
 
 /// Can be seen and heard, and is on a side.
 #[engine_class(category = "NPCs", clone, debug, serialize, deserialize)]
@@ -64,7 +59,8 @@ impl NoticeableComponent {}
 
 #[pulsar_scenedb::component_methods]
 impl NoticeableComponent {
-    /// Make a noise here. Those who hear at least this far away hear it.
+    /// Make a noise here, which carries this many metres and half as far
+    /// through what is solid.
     #[world_method(category = "NPCs|Senses")]
     fn make_noise(world: &mut World, entity: Entity, reach: f32) -> Result<(), String> {
         let object = attachments::object_of(world, entity);
@@ -91,11 +87,12 @@ impl NoticeableComponent {
                 .into_iter()
                 .next()
         {
-            with_noticed(world, senses, |noticed| {
-                noticed.attacker = Some(Known {
+            let when = look::clock(world);
+            with_mind(world, senses, |mind| {
+                mind.attacker = Some(Known {
                     who: by,
                     at,
-                    ago: 0.0,
+                    when,
                     plain: false,
                 })
             });
@@ -147,21 +144,17 @@ impl SensesComponent {
     fn can_see(world: &World, entity: Entity, object: Entity) -> Result<bool, String> {
         let object = attachments::object_of(world, object);
         Ok(world.get::<Noticed>(entity).is_some_and(|noticed| {
-            noticed
-                .seen
-                .iter()
-                .any(|known| known.who == object && known.plain)
+            let mind = noticed.0.borrow();
+            let mut seen = mind.seen.iter();
+            seen.any(|known| known.who == object && known.plain)
         }))
     }
 
     /// Forget everything noticed so far.
     #[world_method(category = "NPCs|Senses")]
     fn forget(world: &mut World, entity: Entity) -> Result<(), String> {
-        with_noticed(world, entity, |noticed| {
-            *noticed = Noticed {
-                next_look: noticed.next_look,
-                ..Noticed::default()
-            }
+        with_mind(world, entity, |mind| {
+            *mind = Mind::new(mind.next_look, mind.listened);
         });
         Ok(())
     }
@@ -188,249 +181,62 @@ event!(LOST, "object", FieldType::U64, Type::Entity);
 event!(HEARD, "by", FieldType::U64, Type::Entity);
 
 #[derive(Clone, Copy, Debug)]
-pub struct Known {
-    pub who: Entity,
-    /// Where it was when it was last noticed.
-    pub at: DVec3,
-    /// Seconds since then.
-    pub ago: f32,
-    /// Noticed at the last look.
-    pub plain: bool,
+struct Known {
+    who: Entity,
+    /// Where it was when it was last noticed, and when that was.
+    at: DVec3,
+    when: f64,
+    /// Noticed when it was last looked at.
+    plain: bool,
 }
 
 /// What a [`SensesComponent`] knows, on its entity.
-#[derive(Clone, Debug, Default)]
-pub struct Noticed {
-    pub seen: Vec<Known>,
-    pub heard: Option<(DVec3, Option<Entity>, f32)>,
-    pub attacker: Option<Known>,
-    next_look: f32,
-}
+struct Noticed(AtomicRefCell<Mind>);
 
-fn with_noticed(world: &mut World, instance: Entity, change: impl FnOnce(&mut Noticed)) {
-    if let Some(mut noticed) = world.get_mut::<Noticed>(instance) {
-        change(&mut noticed);
-        return;
-    }
-    // Spread over the frames, so that a crowd does not look all at once.
-    let next_look = (instance.bits() % 16) as f32 / 16.0 * LOOK_EVERY;
-    let mut noticed = Noticed {
-        next_look,
-        ..Noticed::default()
-    };
-    change(&mut noticed);
-    world.insert(instance, noticed);
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Noise {
-    pub at: DVec3,
-    /// How far it carries, metres.
-    pub reach: f32,
-    pub by: Option<Entity>,
-}
-
-/// Noises made since the last look.
 #[derive(Default)]
-struct Noises(VecDeque<Noise>);
+struct Mind {
+    seen: Vec<Known>,
+    /// Where, by whom and when.
+    heard: Option<(DVec3, Option<Entity>, f64)>,
+    attacker: Option<Known>,
+    next_look: f64,
+    listened: f64,
+    /// Which of many it looks at next.
+    turn: u32,
+}
 
-pub fn noise(world: &mut World, noise: Noise) {
-    // On the first thing that hears: with none, nobody does.
-    let Some(home) = world
-        .query::<&SensesComponent>()
-        .next()
-        .map(|(home, _)| home)
-    else {
-        return;
-    };
-    let holder = world.query::<&Noises>().next().map(|(holder, _)| holder);
-    let holder = holder.unwrap_or_else(|| {
-        world.insert(home, Noises::default());
-        home
-    });
-    if let Some(mut noises) = world.get_mut::<Noises>(holder) {
-        if noises.0.len() == NOISES {
-            noises.0.pop_front();
+impl Mind {
+    fn new(next_look: f64, listened: f64) -> Self {
+        Self {
+            next_look,
+            listened,
+            ..Self::default()
         }
-        noises.0.push_back(noise);
+    }
+}
+
+impl Noticed {
+    fn new(next_look: f64, listened: f64) -> Self {
+        Self(AtomicRefCell::new(Mind::new(next_look, listened)))
+    }
+}
+
+fn with_mind(world: &mut World, instance: Entity, change: impl FnOnce(&mut Mind)) {
+    if world.get::<Noticed>(instance).is_none() {
+        let clock = look::clock(world);
+        world.insert(instance, Noticed::new(clock, clock));
+    }
+    if let Some(noticed) = world.get::<Noticed>(instance) {
+        change(&mut noticed.0.borrow_mut());
     }
 }
 
 fn place(world: &World, object: Entity) -> Option<DVec3> {
+    if world.get::<Parent>(object).is_none() {
+        let transform = world.get::<Transform>(object)?.load();
+        return Some(DVec3::from_array(transform.position));
+    }
     world_matrix_of(world, object).map(|matrix| matrix.w_axis.truncate())
-}
-
-struct Other {
-    object: Entity,
-    team: String,
-    visible: bool,
-    at: DVec3,
-    eyes: DVec3,
-    body: DVec3,
-}
-
-/// Notice what there is to notice. Call it before NPCs decide.
-pub fn look(world: &mut World, seconds: f32) {
-    let lookers: Vec<(Entity, Entity, SensesComponent)> =
-        attachments::enabled_components::<SensesComponent>(world)
-            .map(|(instance, owner, senses)| (instance, owner, senses.clone()))
-            .collect();
-    if lookers.is_empty() {
-        return;
-    }
-    profiling::profile_scope!("NPCs::Senses");
-    let others: Vec<Other> = attachments::enabled_components::<NoticeableComponent>(world)
-        .filter_map(|(_, object, noticeable)| {
-            let at = place(world, object)?;
-            let up = |metres: f32| at + DVec3::Y * f64::from(metres);
-            let (eyes, body) = (up(noticeable.eye_height), up(noticeable.body_height));
-            Some(Other {
-                object,
-                team: noticeable.team.trim().to_owned(),
-                visible: noticeable.visible,
-                at,
-                eyes,
-                body,
-            })
-        })
-        .collect();
-    let holder = world.query::<&Noises>().next().map(|(holder, _)| holder);
-    let noises = holder
-        .and_then(|holder| {
-            world
-                .get_mut::<Noises>(holder)
-                .map(|mut noises| std::mem::take(&mut noises.0))
-        })
-        .unwrap_or_default();
-
-    let mut rays = RAYS;
-    for (instance, owner, senses) in lookers {
-        let Some(matrix) = world_matrix_of(world, owner) else {
-            continue;
-        };
-        with_noticed(world, instance, |_| {});
-        let Some(mut noticed) = world.get::<Noticed>(instance).cloned() else {
-            continue;
-        };
-        let before: Vec<Entity> = noticed.seen.iter().map(|known| known.who).collect();
-        let here = matrix.w_axis.truncate();
-        let me = others.iter().find(|other| other.object == owner);
-        let team = me.map_or("", |me| &me.team);
-        let is_enemy = |other: &Other| {
-            other.object != owner
-                && !team.is_empty()
-                && !other.team.is_empty()
-                && other.team != team
-        };
-
-        for known in noticed.seen.iter_mut().chain(&mut noticed.attacker) {
-            known.ago += seconds;
-        }
-        if let Some((.., ago)) = &mut noticed.heard {
-            *ago += seconds;
-        }
-
-        noticed.next_look -= seconds;
-        // Out of rays: it looks first thing next frame.
-        if noticed.next_look <= 0.0 && rays > 0 {
-            noticed.next_look = LOOK_EVERY;
-            let eyes = me.map_or(here + DVec3::Y * 1.6, |me| me.eyes);
-            let facing = (-matrix.z_axis.truncate().as_vec3()).normalize_or_zero();
-            for known in &mut noticed.seen {
-                known.plain = false;
-            }
-            for other in others
-                .iter()
-                .filter(|other| other.visible && is_enemy(other))
-            {
-                let way = (other.body - eyes).as_vec3();
-                let away = way.length();
-                if away > senses.sight
-                    || (away > senses.always_within && !within(facing, way, senses.angle))
-                {
-                    continue;
-                }
-                if !is_clear(world, eyes, other, owner, &mut rays) {
-                    continue;
-                }
-                let known = Known {
-                    who: other.object,
-                    at: other.at,
-                    ago: 0.0,
-                    plain: true,
-                };
-                match noticed
-                    .seen
-                    .iter_mut()
-                    .find(|known| known.who == other.object)
-                {
-                    Some(seen) => *seen = known,
-                    None => noticed.seen.push(known),
-                }
-            }
-        }
-        for noise in &noises {
-            let away = noise.at.distance(here);
-            let friendly = noise.by.is_some_and(|by| {
-                by == owner
-                    || others
-                        .iter()
-                        .any(|other| other.object == by && !team.is_empty() && other.team == team)
-            });
-            if !friendly && away <= f64::from(senses.hearing.min(noise.reach)) {
-                noticed.heard = Some((noise.at, noise.by, 0.0));
-                let by = noise.by.unwrap_or(owner);
-                queue_component_event(world, instance, HEARD, vec![DynValue::U64(by.bits())]);
-            }
-        }
-
-        // What is gone from the level is not remembered either.
-        let is_known =
-            |known: &Known| known.ago <= senses.forgets_after && world.is_alive(known.who);
-        noticed.seen.retain(is_known);
-        noticed.attacker = noticed.attacker.filter(is_known);
-        noticed.heard = noticed
-            .heard
-            .filter(|(.., ago)| *ago <= senses.forgets_after);
-        let now: Vec<Entity> = noticed.seen.iter().map(|known| known.who).collect();
-        if let Some(mut held) = world.get_mut::<Noticed>(instance) {
-            *held = noticed;
-        }
-        for who in now.iter().filter(|who| !before.contains(who)) {
-            queue_component_event(world, instance, SENSED, vec![DynValue::U64(who.bits())]);
-        }
-        for who in before.iter().filter(|who| !now.contains(who)) {
-            queue_component_event(world, instance, LOST, vec![DynValue::U64(who.bits())]);
-        }
-    }
-}
-
-fn within(facing: Vec3, way: Vec3, angle: f32) -> bool {
-    // Seen from above: a guard sees what stands on a box before it.
-    let (facing, way) = (
-        Vec3::new(facing.x, 0.0, facing.z),
-        Vec3::new(way.x, 0.0, way.z),
-    );
-    angle >= 360.0 || facing.angle_between(way).to_degrees() <= angle * 0.5
-}
-
-/// Whether nothing solid is between: to its body, or else to its eyes.
-fn is_clear(world: &World, from: DVec3, other: &Other, looker: Entity, rays: &mut u32) -> bool {
-    let Some(physics) = physics_api::world::of(world) else {
-        return true;
-    };
-    let ignore = [looker, other.object];
-    let filter = Filter {
-        ignore: &ignore,
-        ..Filter::default()
-    };
-    [other.body, other.eyes].into_iter().any(|to| {
-        *rays = rays.saturating_sub(1);
-        let way = (to - from).as_vec3();
-        physics
-            .raycast(&Ray::new(from, way, way.length()), &filter)
-            .is_none()
-    })
 }
 
 /// What the senses of `object` keep in a memory value filled by `sense`.
@@ -441,20 +247,26 @@ pub fn fill(world: &World, object: Entity, sense: &str, value_type: ValueType) -
     let Some(noticed) = found.and_then(|(instance, _)| world.get::<Noticed>(instance)) else {
         return Value::None;
     };
+    let mind = noticed.0.borrow();
     let here = place(world, object).unwrap_or_default();
+    // Who left the level is out of mind before the next look.
+    let is_there = |known: &&Known| world.is_alive(known.who);
     let (at, who) = match sense {
         // The nearest of those in sight, else of those it lost.
         "seen" => {
             let rank = |known: &&Known| (!known.plain, known.at.distance_squared(here));
-            let nearest = noticed.seen.iter().min_by(|a, b| {
+            let nearest = mind.seen.iter().filter(is_there).min_by(|a, b| {
                 rank(a)
                     .partial_cmp(&rank(b))
                     .unwrap_or(std::cmp::Ordering::Equal)
             });
             nearest.map(|known| (known.at, Some(known.who)))
         }
-        "heard" => noticed.heard.map(|(at, by, _)| (at, by)),
-        "attacker" => noticed.attacker.map(|known| (known.at, Some(known.who))),
+        "heard" => mind.heard.map(|(at, by, _)| (at, by)),
+        "attacker" => {
+            let attacker = mind.attacker.as_ref().filter(is_there);
+            attacker.map(|known| (known.at, Some(known.who)))
+        }
         _ => None,
     }
     .map_or((None, None), |(at, who)| (Some(at), who));

@@ -5,10 +5,11 @@
 use glam::DVec2;
 
 use crate::avoid::{Mover, patient};
+use crate::squares::Squares;
 use crate::steer::{self, Around, WIDE};
 
 /// A square of the grid, metres.
-const CELL: f64 = 2.0;
+const SIDE: u32 = 2;
 /// How far others are looked for: at least, however slow one is, and at most.
 const LEAST: f64 = 4.0;
 const FURTHEST: f64 = 16.0;
@@ -60,112 +61,43 @@ pub struct Ask {
     pub slow: f64,
 }
 
-/// Someone in the grid.
-#[derive(Clone, Copy, Default)]
-struct Held {
-    at: DVec2,
-    floor: f64,
-    row: i32,
-    who: u32,
-}
-
 #[derive(Default)]
 pub struct Crowd {
     all: Vec<One>,
-    /// Those in each bucket of the grid, one bucket after the other.
-    held: Vec<Held>,
-    starts: Vec<u32>,
+    /// With each, where its feet are.
+    squares: Squares<f64, SIDE>,
 }
 
 impl Crowd {
     pub fn new(all: Vec<One>) -> Self {
-        // Wide enough that no row looked through meets itself.
-        let buckets = (all.len() * 2).next_power_of_two().max(64);
-        let mut crowd = Self {
-            held: vec![Held::default(); all.len()],
-            starts: vec![0; buckets + 1],
-            all,
-        };
-        let of: Vec<usize> = (crowd.all.iter())
-            .map(|one| {
-                let at = one.mover.position;
-                crowd.bucket(square(at.x), square(at.y))
-            })
+        let places: Vec<_> = (all.iter())
+            .map(|one| (one.mover.position, one.floor))
             .collect();
-        for &bucket in &of {
-            crowd.starts[bucket] += 1;
+        Self {
+            squares: Squares::new(&places),
+            all,
         }
-        let mut before = 0;
-        for start in &mut crowd.starts {
-            before += *start;
-            *start = before;
-        }
-        // From the last back, each bucket fills down to its start.
-        for (who, bucket) in of.into_iter().enumerate().rev() {
-            crowd.starts[bucket] -= 1;
-            let one = &crowd.all[who];
-            crowd.held[crowd.starts[bucket] as usize] = Held {
-                at: one.mover.position,
-                floor: one.floor,
-                row: square(one.mover.position.y),
-                who: who as u32,
-            };
-        }
-        crowd
     }
 
     pub fn all(&self) -> &[One] {
         &self.all
     }
 
-    /// The squares of a row lie next to each other.
-    fn bucket(&self, x: i32, row: i32) -> usize {
-        let mixed = (row as u32).wrapping_mul(0x9E37_79B1);
-        (mixed ^ (mixed >> 15)).wrapping_add(x as u32) as usize & (self.starts.len() - 2)
-    }
-
     /// Those near number `mine` on its floor who matter at `speed`.
     pub fn near(&self, mine: usize, speed: f64) -> Near {
         let me = &self.all[mine];
-        let at = me.mover.position;
         let mut near = Near {
             who: [0; MOST],
             away: [f64::MAX; MOST],
             count: 0,
         };
         let far = (me.mover.radius * 2.0 + speed * 2.4).clamp(LEAST, FURTHEST);
-        let middle = square(at.y);
-        // The nearest rows first: they leave less to look for in the others.
-        let last = (far / CELL) as i32 + 1;
-        for row in std::iter::once(0).chain((1..=last).flat_map(|row| [row, -row])) {
-            let row = middle.wrapping_add(row);
-            let edge = f64::from(row) * CELL;
-            let aside = at.y - at.y.clamp(edge, edge + CELL);
-            let left = (far * far).min(near.away[MOST - 1]) - aside * aside;
-            if left <= 0.0 {
-                continue;
+        self.squares.near(me.mover.position, far, |other, away| {
+            if other.who as usize != mine && (other.what - me.floor).abs() < me.height {
+                near.add(other.who, away);
             }
-            let (from, to) = (square(at.x - left.sqrt()), square(at.x + left.sqrt()));
-            let first = self.bucket(from, row);
-            let end = first + to.wrapping_sub(from) as usize + 1;
-            // Round the end of the table.
-            let buckets = self.starts.len() - 1;
-            for (first, end) in [(first, end.min(buckets)), (0, end.saturating_sub(buckets))] {
-                let held = self.starts[first] as usize..self.starts[end] as usize;
-                for other in &self.held[held] {
-                    let away = other.at.distance_squared(at);
-                    // Buckets hold other rows too.
-                    if away < near.away[MOST - 1]
-                        && away < far * far
-                        && other.who as usize != mine
-                        && (other.floor - me.floor).abs() < me.height
-                        && other.row == row
-                    {
-                        near.add(other.who, away);
-                    }
-                }
-            }
-        }
+            near.away[MOST - 1]
+        });
         near
     }
 
@@ -265,12 +197,6 @@ impl Near {
         }
         (self.away[at], self.who[at]) = (away, who);
     }
-}
-
-fn square(at: f64) -> i32 {
-    // `floor` is a call where the processor is not known to have it.
-    let near = (at / CELL) as i32;
-    near - i32::from(f64::from(near) * CELL > at)
 }
 
 #[cfg(test)]

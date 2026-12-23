@@ -27,7 +27,8 @@ A task is a graph inside the behavior, with parameters each card fills in:
   millisecond, a goal nobody can reach is known before it is looked for, and NPCs who go to one place share the way.
 - **Crowds**: thousands walk at once and keep out of each other's way. Corridors and doors full of people clear, steered by
   a small network trained for it; nothing has to be set up.
-- **Senses**: sight, hearing and damage taken, by team, which can fill an NPC's memory.
+- **Senses**: sight, hearing and damage taken, by team, which can fill an NPC's memory. Walls and hills hide what is behind
+  them until they are dug away, and muffle noises. Thousands look and listen for a millisecond or two a frame.
 
 | Component | What |
 |---|---|
@@ -59,8 +60,8 @@ The crates are members of Pulsar-Native's workspace and build only inside a chec
 git clone --recursive https://github.com/Far-Beyond-Pulsar/Pulsar-Native
 cd Pulsar-Native
 cargo test -p npcs_nav -p npcs_behavior --features npcs_behavior/compile
-cargo bench -p npcs_nav --bench routes --bench crowds
-cargo test -p npcs_plugin -p profiling_impl -p scenedb_impl -p pulsar_workspace_hack --features scenedb_impl/gpu --test ground --test crowd
+cargo bench -p npcs_nav --bench routes --bench crowds --bench sight
+cargo test -p npcs_plugin -p profiling_impl -p scenedb_impl -p pulsar_workspace_hack --features scenedb_impl/gpu --test ground --test crowd --test senses
 cargo test --release -p installed_plugins --test npcs --test npcs_behaviors --test npcs_package --test npcs_voxel
 ```
 
