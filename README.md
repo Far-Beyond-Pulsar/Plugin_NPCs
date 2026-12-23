@@ -14,8 +14,9 @@ A task is a graph inside the behavior, with parameters each card fills in:
 
 ## What it adds
 
-- **A guard in a minute**: *NPC guard* in the level editor's Create menu is an object with a body that patrols and chases the
-  player when it sees them. *NPC* strolls about. The first brings the navmesh, which fits the level by itself.
+- **A guard in a minute**: *NPC guard* in the level editor's Create menu is a person who patrols and chases the
+  player when they see them. *NPC* strolls about. Both walk with the animation plugin's example person; give the *Body* another
+  skeletal mesh and animation graph to change that. The first brings the navmesh, which fits the level by itself.
 - **Ready-made behaviors**: `Wander`, `Patrol`, `Guard`, `Chase` and `Flee`, in `plugins/NPCs/behaviors/`. Use one as it is, or
   copy it into the project and change it.
 - **Watching**: F9 while playing draws, over the nearest NPCs, the way each goes, what it sees and hears, and which part of its

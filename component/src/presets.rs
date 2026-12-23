@@ -19,7 +19,14 @@ use crate::{
 /// other.
 pub const NPC_TEAM: &str = "NPCs";
 
+/// What shows a body that walks, and a stand-in for one.
+const SKINNED: &str = "SkeletalMeshComponent";
+const ANIMATOR: &str = "AnimationComponent";
 const MESH: &str = "StaticMeshComponent";
+/// The animation plugin's example person and the graph that walks it as fast
+/// as it moves. Their ids are fixed (its `examples/README.md`).
+const PERSON: &str = "5ce1e7a1-0000-4000-8000-0000000000a1";
+const LOCOMOTION: &str = "5ce1e7a5-0000-4000-8000-000000000001";
 /// The built-in meshes are 200 m wide at a scale of 1.
 const PER_METRE: f32 = 0.005;
 
@@ -75,7 +82,22 @@ pub fn add(world: &mut World, preset: Preset, at: [f64; 3]) -> Result<Vec<String
     };
     attach_value(world, npc, controller).map_err(put)?;
 
-    if component_id_for_class(MESH).is_some() {
+    let has = |class: &str| component_id_for_class(class).is_some();
+    if has(SKINNED) && has(ANIMATOR) {
+        // Clips look along +z, an NPC along -z.
+        let place = TransformValue {
+            rotation: [0.0, 180.0, 0.0],
+            ..TransformValue::default()
+        };
+        let body = object(world, "Body", place, Some(npc))?;
+        let mesh = json!({ "mesh": PERSON });
+        let animator = json!({ "animation_graph": LOCOMOTION, "playing": true });
+        for (class, shown) in [(SKINNED, mesh), (ANIMATOR, animator)] {
+            let shown = ComponentPayload::Json(shown);
+            place_component(world, body, NewInstance::new(class), shown).map_err(put)?;
+        }
+        added.push(body);
+    } else if has(MESH) {
         let body = ("Body", "SM_Cylinder", [0.0, 0.9, 0.0], [0.7, 1.8, 0.7]);
         // Which way it looks.
         let face = ("Face", "SM_Cube", [0.0, 1.55, -0.35], [0.4, 0.15, 0.15]);

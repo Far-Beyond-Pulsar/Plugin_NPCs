@@ -21,7 +21,8 @@ requires = [
     { id = "pulsar.blueprints.api", optional = true },
     # Who the player is: whoever has the input for one.
     { id = "pulsar.input.classes", optional = true },
-    # Play Montage.
+    # What shows an NPC from the Create menu; Play Montage.
+    { id = "pulsar.meshes.classes", optional = true },
     { id = "pulsar.animation.classes", optional = true },
 ]
 
