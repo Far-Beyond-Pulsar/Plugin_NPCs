@@ -825,7 +825,7 @@ impl Subsystem for NavmeshBuilder {
         Self::NAME
     }
 
-    fn simulate_a(&mut self, world: &mut World, _witness: &pulsar_scenedb::gpu::SimulateA) {
+    fn simulate_a(&mut self, world: &mut World, _witness: &pulsar_scenedb::phase::SimulateA) {
         // A game brings its own (`play`).
         if !navigation::of(world).is_some_and(|navigation| navigation.read().playing) {
             self.update(world);
