@@ -34,6 +34,11 @@ pub struct NavigationOverlay {
 impl EditorLines for NavigationOverlay {
     fn poll(&mut self, world: &World) -> Option<Vec<WorldVertex>> {
         let navigation = navigation::of(world);
+        // What is on the level after this poll, for `Navigation::needs_steps`.
+        if let Some(navigation) = &navigation {
+            let mut now = navigation.write();
+            now.probe.drawn = now.probe.on.then(|| now.shown());
+        }
         let navigation = navigation.as_ref().map(|navigation| navigation.read());
         let Some(now) = navigation.filter(|navigation| navigation.probe.on) else {
             self.triangles = self.drawn.take().map(|_| Vec::new());

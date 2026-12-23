@@ -53,6 +53,14 @@ pub(crate) fn with_probe<T>(
     Some(change(&mut navigation.probe))
 }
 
+/// The level's first navmesh was added while the mode was open: show it.
+pub(crate) fn show_new_navmesh(state: &LevelEditorState) {
+    let open = state.editor.tool_mode_registry.selected_id() == NAVIGATION_MODE;
+    if open && with_probe(state, |probe| !probe.on) == Some(true) {
+        show(state, true);
+    }
+}
+
 fn show(state: &LevelEditorState, on: bool) {
     with_probe(state, |probe| {
         probe.on = on;
