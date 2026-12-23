@@ -408,11 +408,15 @@ impl Navmesh {
                     crossing: None,
                 })
         });
-        let outside = found
-            .into_iter()
+        inside.chain(self.outside(id))
+    }
+
+    /// Those into other tiles, and by crossings.
+    pub(crate) fn outside(&self, id: PolygonId) -> impl Iterator<Item = Link> + '_ {
+        let found = self.resolve(id).into_iter();
+        found
             .flat_map(move |(loaded, _)| loaded.links[usize::from(id.polygon)].iter().copied())
-            .filter(|link| self.is_valid(link.to));
-        inside.chain(outside)
+            .filter(|link| self.is_valid(link.to))
     }
 
     /// The middle of a polygon's corners.
@@ -426,17 +430,36 @@ impl Navmesh {
         Some(loaded.origin + (sum / corners.len() as f32).as_dvec3())
     }
 
-    /// A polygon's corners seen from above, going round.
-    pub(crate) fn outline(&self, id: PolygonId) -> Option<Vec<DVec2>> {
-        let (loaded, polygon) = self.resolve(id)?;
-        let corners = loaded.tile.corners_of(polygon).iter();
-        Some(
-            corners
-                .map(|&corner| {
-                    flat(loaded.origin + loaded.tile.local(&self.grid, corner).as_dvec3())
-                })
-                .collect(),
-        )
+    /// A polygon's edges seen from above, and the polygon of its tile behind
+    /// each.
+    pub(crate) fn edges(
+        &self,
+        id: PolygonId,
+    ) -> impl Iterator<Item = ([DVec2; 2], Option<PolygonId>)> + Clone + '_ {
+        let found = self.resolve(id).into_iter();
+        found.flat_map(move |(loaded, polygon)| {
+            let corners = loaded.tile.corners_of(polygon);
+            let point = move |corner: u16| {
+                flat(loaded.origin + loaded.tile.local(&self.grid, corner).as_dvec3())
+            };
+            let behind = loaded.tile.neighbours_of(polygon).iter().enumerate();
+            behind.map(move |(i, &behind)| {
+                let edge = [corners[i], corners[(i + 1) % corners.len()]].map(point);
+                let behind = (behind != NO_POLYGON).then_some(PolygonId {
+                    polygon: behind,
+                    ..id
+                });
+                (edge, behind)
+            })
+        })
+    }
+
+    /// Whether `at` is over a polygon, seen from above.
+    pub(crate) fn is_over(&self, id: PolygonId, at: DVec2) -> bool {
+        self.resolve(id).is_some_and(|(loaded, polygon)| {
+            let local = (at - flat(loaded.origin)).as_vec2();
+            is_inside(&loaded.tile, &self.grid, polygon, local)
+        })
     }
 
     /// The point of a polygon's ground nearest `at`, seen from above.
@@ -531,18 +554,11 @@ impl Navmesh {
 
 /// The point of `polygon` closest to `to`, seen from above.
 fn closest_in(tile: &Tile, grid: &Grid, polygon: &Polygon, to: Vec2) -> Vec2 {
-    let corners = tile.corners_of(polygon);
-    let flat = |corner: u16| {
-        let v = tile.local(grid, corner);
-        Vec2::new(v.x, v.z)
-    };
-    let (mut left, mut right) = (false, false);
+    if is_inside(tile, grid, polygon, to) {
+        return to;
+    }
     let mut best = (f32::MAX, to);
-    for (i, &corner) in corners.iter().enumerate() {
-        let (a, b) = (flat(corner), flat(corners[(i + 1) % corners.len()]));
-        let side = (b - a).perp_dot(to - a);
-        left |= side > 0.0;
-        right |= side < 0.0;
+    for [a, b] in sides(tile, grid, polygon) {
         let on = a
             + (b - a) * ((to - a).dot(b - a) / (b - a).length_squared().max(1e-12)).clamp(0.0, 1.0);
         let distance = on.distance_squared(to);
@@ -550,8 +566,32 @@ fn closest_in(tile: &Tile, grid: &Grid, polygon: &Polygon, to: Vec2) -> Vec2 {
             best = (distance, on);
         }
     }
-    // On one side of every edge: inside.
-    if left && right { best.1 } else { to }
+    best.1
+}
+
+/// Whether a point seen from above is on one side of every edge.
+fn is_inside(tile: &Tile, grid: &Grid, polygon: &Polygon, at: Vec2) -> bool {
+    let (mut left, mut right) = (false, false);
+    for [a, b] in sides(tile, grid, polygon) {
+        let side = (b - a).perp_dot(at - a);
+        left |= side > 0.0;
+        right |= side < 0.0;
+    }
+    !(left && right)
+}
+
+/// A polygon's edges seen from above, from its tile's corner.
+fn sides(tile: &Tile, grid: &Grid, polygon: &Polygon) -> impl Iterator<Item = [Vec2; 2]> {
+    let corners = tile.corners_of(polygon);
+    let at = |corner: u16| {
+        let v = tile.local(grid, corner);
+        Vec2::new(v.x, v.z)
+    };
+    let mut before = corners.last().map_or(Vec2::ZERO, |&last| at(last));
+    corners.iter().map(move |&corner| {
+        let from = std::mem::replace(&mut before, at(corner));
+        [from, before]
+    })
 }
 
 /// The ground's height at a point of `polygon`, from its tile's base.

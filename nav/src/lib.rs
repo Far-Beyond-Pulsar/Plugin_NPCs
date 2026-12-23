@@ -9,6 +9,8 @@
 //! - `ways`: what searches to the same goal share;
 //! - [`walk`]: moving along them, and following a path;
 //! - [`avoid`]: keeping out of each other's way;
+//! - [`steer`]: the same in a tight crowd, learned;
+//! - [`crowd`]: who is near whom, and which of the two steers them;
 //! - [`file`]: the `.navmesh` a level ships with.
 //!
 //! Positions are world metres in `f64`, +Y up. A tile keeps its own in cells,
@@ -18,10 +20,12 @@ pub mod avoid;
 pub mod body;
 pub mod build;
 pub mod columns;
+pub mod crowd;
 pub mod file;
 mod islands;
 pub mod mesh;
 pub mod path;
+pub mod steer;
 pub mod tile;
 pub mod walk;
 mod ways;

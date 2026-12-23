@@ -60,6 +60,12 @@ pub struct ForBody {
     dirty: BTreeSet<TileKey>,
 }
 
+impl ForBody {
+    pub fn search(&self, from: DVec3, to: DVec3) -> Result<Search, PathProblem> {
+        Search::new(&self.mesh, from, to, REACH, f64::from(self.body.height))
+    }
+}
+
 /// A navmesh component's box in the world.
 #[derive(Clone, Debug)]
 pub struct Place {
@@ -91,6 +97,7 @@ pub struct Navigation {
     pub(crate) preparing: bool,
     seen: Option<u64>,
     pub probe: crate::probe::Probe,
+    pub(crate) together: Mutex<crate::agent::Together>,
 }
 
 /// An area as it was cut.
@@ -114,6 +121,7 @@ impl Navigation {
             preparing: false,
             seen: None,
             probe: crate::probe::Probe::default(),
+            together: Mutex::default(),
         }
     }
 
@@ -140,7 +148,7 @@ impl Navigation {
 
     pub fn search(&self, body: &str, from: DVec3, to: DVec3) -> Result<Search, PathProblem> {
         let body = self.body(body).ok_or(PathProblem::StartOffMesh)?;
-        Search::new(&body.mesh, from, to, REACH, f64::from(body.body.height))
+        body.search(from, to)
     }
 
     /// Changes when the level's navmeshes, areas or links do.

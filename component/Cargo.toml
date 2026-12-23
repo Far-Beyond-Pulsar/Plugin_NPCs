@@ -33,6 +33,7 @@ ui_common = { workspace = true, optional = true }
 gpui-ce = { workspace = true, optional = true }
 profiling = { workspace = true }
 rayon = "1"
+atomic_refcell = "0.1"
 parking_lot = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
