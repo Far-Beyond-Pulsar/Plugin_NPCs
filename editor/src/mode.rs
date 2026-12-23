@@ -161,7 +161,7 @@ impl ToolMode for NavigationMode {
         // place, on a planet too.
         ToolPointerResult::Ray(ToolRay(Arc::new(|world, eye, direction, start| {
             if let Some(navigation) = navigation::of(world) {
-                navigation.write().probe.point(eye, direction, start);
+                navigation.write().point(eye, direction, start);
             }
         })))
     }

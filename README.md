@@ -18,8 +18,11 @@ A task is a graph inside the behavior, with parameters each card fills in:
   on the cards, and an NPC's memory is part of the file.
 - **Tasks**: a behavior's own tasks are Blueprint graphs inside it. A Task Input node gives a graph its parameters, and
   every card that uses the task fills them in.
-- **Navmesh**: built in the editor from a level's colliders and kept up to date as they move. The level editor's
-  Navigation mode shows it, tests paths, blocks areas and links gaps.
+- **Navmesh**: built from a level's colliders and from ground that can be dug, such as voxel terrain, and kept up to
+  date in the editor as they change. The level editor's Navigation mode shows it, tests paths, blocks areas and links
+  gaps.
+- **Living ground**: while playing, the tiles over ground that is dug or built on are built again off the frame, and
+  NPCs on their way find another one. It works on whatever answers the engine's `pulsar_solids`.
 - **Senses**: sight, hearing and damage taken, by team, which can fill an NPC's memory.
 
 | Component | What |
@@ -39,7 +42,7 @@ A task is a graph inside the behavior, with parameters each card fills in:
 |---|---|---|
 | `npcs_nav` | `nav/` | Walkable tiles built from solid geometry, paths across them, the `.navmesh` file. No engine crate |
 | `npcs_behavior` | `behavior/` | The `.behavior` file, what a tree decides, and its task graphs |
-| `npcs_component` | `component/` | The components, movement, senses, running behaviors, and (feature `build`) the navmesh builder |
+| `npcs_component` | `component/` | The components, movement, senses, running behaviors, and the navmesh builder |
 | `npcs_editor` | `editor/` | The behavior editor and the level editor's Navigation mode |
 | `npcs_plugin` | `.` | The root crate: every registration (`editor` feature for the editor's) |
 | `npcs-examples` | `examples/` | The behavior editor in a window of its own |
@@ -52,7 +55,8 @@ The crates are members of Pulsar-Native's workspace and build only inside a chec
 git clone --recursive https://github.com/Far-Beyond-Pulsar/Pulsar-Native
 cd Pulsar-Native
 cargo test -p npcs_nav -p npcs_behavior --features npcs_behavior/compile
-cargo test --release -p installed_plugins --test npcs --test npcs_behaviors --test npcs_package
+cargo test -p npcs_plugin -p profiling_impl -p scenedb_impl -p pulsar_workspace_hack --features scenedb_impl/gpu --test ground
+cargo test --release -p installed_plugins --test npcs --test npcs_behaviors --test npcs_package --test npcs_voxel
 ```
 
 The behavior editor on its own, on `examples/guard.behavior` or a file you name:

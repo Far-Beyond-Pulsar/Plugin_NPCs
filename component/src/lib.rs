@@ -9,21 +9,21 @@
 //! - [`types`]: the project's bodies and kinds of ground (`.navtypes`);
 //! - [`navigation`]: a level's navmeshes, found in the `World` with
 //!   [`navigation::of`] and kept matching its areas and links;
-//! - `build` (feature `build`): keeps the tiles matching the level's
-//!   colliders while it is edited;
-//! - `probe` (feature `build`): what the Navigation mode shows and tries;
-//! - [`solids`]: those colliders as triangles.
+//! - [`build`]: keeps the tiles matching the level's colliders while it is
+//!   edited, and its ground in a game too;
+//! - [`probe`]: what the Navigation mode shows and tries;
+//! - [`solids`]: those colliders as triangles;
+//! - [`ground`]: that ground as columns.
 //!
 //! This crate registers nothing: the plugin's root (`npcs_plugin`) does.
 
 pub mod agent;
 pub mod behaviors;
-#[cfg(feature = "build")]
 pub mod build;
 pub mod components;
 pub mod controller;
+pub mod ground;
 pub mod navigation;
-#[cfg(feature = "build")]
 pub mod probe;
 pub mod route;
 pub mod scripts;

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use glam::{DVec2, DVec3, Vec2, Vec3};
 
 use crate::body::{Grid, TILE_CELLS};
+use crate::build::first_hit;
 use crate::tile::{NO_POLYGON, Polygon, Tile, TileKey};
 
 /// A polygon of a loaded tile. It stops being valid when its tile is
@@ -400,6 +401,35 @@ impl Navmesh {
         let on = closest_in(&loaded.tile, &self.grid, polygon, local);
         let height = height_on(&loaded.tile, &self.grid, polygon, on);
         Some(loaded.origin + Vec3::new(on.x, height, on.y).as_dvec3())
+    }
+
+    /// How far along the ray it first meets walkable ground, in lengths of
+    /// `direction`.
+    pub fn hit(&self, from: DVec3, direction: DVec3) -> Option<f64> {
+        let size = self.grid.tile_size();
+        let tiles = self.slots.iter().filter_map(|(_, loaded)| loaded.as_ref());
+        let hits = tiles.filter_map(|loaded| {
+            // Only what the ray passes over or under.
+            let (mut near, mut far) = (0.0f64, f64::INFINITY);
+            for axis in [0, 2] {
+                let (low, step) = (loaded.origin[axis] - from[axis], direction[axis]);
+                if step == 0.0 {
+                    if !(-size..=0.0).contains(&low) {
+                        return None;
+                    }
+                    continue;
+                }
+                let (a, b) = (low / step, (low + size) / step);
+                (near, far) = (near.max(a.min(b)), far.min(a.max(b)));
+            }
+            if near > far {
+                return None;
+            }
+            let corner = |v: u32| Vec3::from_array(loaded.tile.surface[v as usize]).as_dvec3();
+            let triangles = loaded.tile.triangles.iter().map(|t| t.map(corner));
+            first_hit(triangles, from - loaded.origin, direction)
+        });
+        hits.reduce(f64::min)
     }
 
     /// The walkable point closest to `point`, at most `reach` metres away

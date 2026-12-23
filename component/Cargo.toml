@@ -6,10 +6,9 @@ publish = false
 description = "NPCs (pulsar.npcs): the navmesh, area and link components, a level's navigation, and the builder that keeps it matching the level's colliders"
 
 [features]
-# Building tiles from a level's colliders: the editor's work, never a game's.
-build = ["dep:editor_task_queue"]
-# The property editors of the component's own types.
-editor = ["build", "dep:ui_common", "dep:gpui-ce", "pulsar_reflection/prims-gpui"]
+# The property editors of the component's own types, and the builder's work
+# shown as editor tasks.
+editor = ["dep:editor_task_queue", "dep:ui_common", "dep:gpui-ce", "pulsar_reflection/prims-gpui"]
 
 [dependencies]
 npcs_behavior = { workspace = true }
@@ -23,6 +22,8 @@ pulsar_world_registry = { workspace = true }
 pulsar_plugins = { workspace = true }
 pulsar_events = { workspace = true }
 pulsar_scene_model = { workspace = true }
+# The ground of a terrain, whoever's it is.
+pulsar_solids = { workspace = true }
 engine_state = { workspace = true }
 engine_fs = { workspace = true }
 # The triangles a level shows (`content_triangles`); the game's slim feature set.

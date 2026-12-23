@@ -1,33 +1,38 @@
-//! Keeps a level's tiles matching its colliders while it is edited.
+//! Keeps a level's tiles matching its colliders while it is edited, and the
+//! ground under them ([`crate::ground`]) while it is played as well.
 //!
-//! What changed is read from the world's change journals, so a level nobody
-//! edits costs nothing. A change marks the tiles it touches; their stamps (a
-//! hash of everything a tile is made from) decide which are built again, on
-//! an editor task. A level opened with a current `.navmesh` builds nothing.
+//! What changed is read from the world's change journals and the ground's
+//! own, so a level nobody edits costs nothing. A change marks the tiles it
+//! touches; their stamps (a hash of everything a tile is made from) decide
+//! which are built again, off the frame. A level opened with a current
+//! `.navmesh` builds nothing.
 //!
-//! In a playing level it builds what the saved file lacks, once, and stops.
+//! In a playing level the colliders are read once, for what the saved file
+//! lacks. After that only the ground is followed: tiles over a hole that was
+//! just dug are built before any others, by a job of their own.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
-use editor_task_queue::{TaskDescription, TaskDuration};
 use glam::{DMat4, DVec3, Vec3};
-use npcs_nav::build::{self, Solid};
+use npcs_nav::build::{self, BuildError, Solid};
 use npcs_nav::file::{self, BuiltTile};
-use npcs_nav::{Body, Grid, TileKey};
+use npcs_nav::{Body, Columns, Grid, TileKey};
 use parking_lot::{Mutex, RwLock};
 use pulsar_scene_model::attachments::{self, ComponentOwner};
 use pulsar_scene_model::components::{Parent, Transform};
 use pulsar_scene_model::hierarchy_transform::MAX_DEPTH;
 use pulsar_scenedb::{ChangeCursor, ChangeRead, Entity, Subsystem, World};
+use pulsar_solids::Region;
 use pulsar_world_registry::component_id_for_class;
 use rayon::prelude::*;
 
 use crate::components::{NavmeshComponent, NavmeshPath};
-use crate::navigation::{self, Built, Navigation, Place, touches};
+use crate::ground::{Ground, Reader};
+use crate::navigation::{self, Built, Navigation, NavigationHere, Place, touches};
 use crate::solids::{self, COLLIDER, Collider, Hash};
 
 /// A change waits this long for the next one, so a drag is not built at
@@ -37,6 +42,9 @@ const SETTLE: Duration = Duration::from_millis(120);
 /// twice as long each time: a mesh may still be loading.
 const LOOK_AGAIN: Duration = Duration::from_millis(500);
 const LONGEST_WAIT: Duration = Duration::from_secs(30);
+/// How long a game waits for them before it checks its saved tiles: one that
+/// lacks a collider would be built again without it.
+const WAIT_FOR_MESHES: Duration = Duration::from_secs(10);
 /// Tiles one task builds; the next task takes in what changed meanwhile.
 const BATCH: usize = 512;
 /// Changes when tiles come out different from the same input.
@@ -73,8 +81,39 @@ impl Known {
 /// What a tile is built for: stays the same as long as its number means the same.
 type For = (String, Body, f32);
 
+/// Tiles being built off the frame.
 struct Running {
-    results: Mutex<Receiver<(For, TileKey, Built)>>,
+    /// Later jobs have higher numbers: what they say of a tile holds.
+    number: u64,
+    results: Mutex<Receiver<Done>>,
+}
+
+/// What came of a tile, with the place of its body in [`NavmeshBuilder::bodies`].
+struct Done {
+    body: usize,
+    kind: For,
+    key: TileKey,
+    made: Made,
+}
+
+enum Made {
+    /// It stays as it is.
+    Same,
+    /// Its ground is still loading; it is asked for again when that is known.
+    Loading,
+    New(Built),
+}
+
+/// A tile to look at.
+struct Work {
+    body: usize,
+    key: TileKey,
+    /// Of everything but the ground.
+    stamp: u64,
+    /// The stamp of the tile there now.
+    before: Option<u64>,
+    solids: Vec<Arc<Solid>>,
+    within: Vec<(DVec3, DVec3)>,
 }
 
 /// Whether `world`'s navmeshes, or the path being tried, need more steps:
@@ -98,7 +137,22 @@ pub struct NavmeshBuilder {
     bodies: Vec<For>,
     dirty: BTreeSet<(usize, TileKey)>,
     running: Option<Running>,
+    ground: Ground,
+    /// Tiles whose ground was changed, and when they are built.
+    dug: BTreeSet<(usize, TileKey)>,
+    dug_due: Option<Instant>,
+    digging: Option<Running>,
+    jobs: u64,
+    /// The last job each tile being built is in.
+    newest: HashMap<(usize, TileKey), u64>,
     scanned: bool,
+    /// Until when a game waits for meshes that are still loading.
+    hold: Option<Instant>,
+    /// Tiles whose ground is still loading.
+    unknown: HashSet<(usize, TileKey)>,
+    built: u64,
+    /// Every tile has been looked at once.
+    ready: bool,
     /// The scene has no navmesh to build.
     asleep: bool,
 }
@@ -108,12 +162,21 @@ impl NavmeshBuilder {
 
     /// Tiles waiting to be built.
     pub fn waiting(&self) -> usize {
-        self.dirty.len()
+        self.dirty.len() + self.dug.len()
+    }
+
+    /// Tiles built so far: those that were up to date already are not.
+    pub fn built(&self) -> u64 {
+        self.built
     }
 
     pub fn is_idle(&self) -> bool {
         self.asleep
-            || self.scanned && self.due.is_none() && self.dirty.is_empty() && self.running.is_none()
+            || self.scanned
+                && self.due.is_none()
+                && self.waiting() == 0
+                && self.running.is_none()
+                && self.digging.is_none()
     }
 
     /// One frame's work.
@@ -125,49 +188,92 @@ impl NavmeshBuilder {
             self.asleep = true;
             return;
         };
-        self.asleep = false;
+        self.work(world, &navigation);
+    }
+
+    fn work(&mut self, world: &World, navigation: &RwLock<Navigation>) {
         profiling::profile_scope!("NPCs::NavmeshBuilder");
-        self.take_results(&navigation);
+        let playing = navigation.read().playing;
+        let mut changed = Vec::new();
+        self.ground.follow(world, &mut changed);
+        // The saved tiles are all there is to a packaged level without ground
+        // that changes.
+        self.asleep =
+            playing && !cfg!(feature = "editor") && self.ground.is_empty() && !self.scanned;
+        if self.asleep {
+            return;
+        }
+        self.take_results(navigation);
         // The file is the best start: building before it is read builds twice.
         if navigation.read().is_settling() && self.dirty.is_empty() && !self.scanned {
             return;
         }
-        if navigation.read().playing && self.scanned {
-            self.due = None;
-        } else {
+        if !(playing && self.scanned) {
             self.notice(world);
-            let now = Instant::now();
-            if self.look_again.is_some_and(|(at, _)| at <= now) {
-                self.reshown.extend(
-                    self.known
-                        .values()
-                        .filter(|known| known.solid.is_none())
-                        .map(|known| known.owner),
-                );
-                self.due = Some(now);
-            }
-            if self.due.is_some_and(|due| due <= now) {
-                self.due = None;
-                self.scan(world);
-                self.scanned = true;
-                let solids = self.known.values().filter_map(|known| known.solid.as_ref());
-                navigation.write().probe.solids = solids
-                    .map(|(solid, _, low, high)| (solid.clone(), *low, *high))
-                    .collect();
-            }
         }
-        self.follow_places(&navigation);
-        self.start(&navigation);
+        let now = Instant::now();
+        if self.look_again.is_some_and(|(at, _)| at <= now) {
+            self.reshown.extend(
+                self.known
+                    .values()
+                    .filter(|known| known.solid.is_none())
+                    .map(|known| known.owner),
+            );
+            self.due = Some(now);
+        }
+        if self.due.is_some_and(|due| due <= now) {
+            self.due = None;
+            self.scan(world);
+            if playing {
+                // They would only fill up: colliders are not followed now.
+                self.cursors.clear();
+                self.hold.get_or_insert(now + WAIT_FOR_MESHES);
+            }
+            self.scanned = true;
+            let solids = self.known.values().filter_map(|known| known.solid.as_ref());
+            navigation.write().probe.solids = solids
+                .map(|(solid, _, low, high)| (solid.clone(), *low, *high))
+                .collect();
+        }
+        self.follow_places(navigation);
+        self.mark_ground(&changed, if playing { Duration::ZERO } else { SETTLE });
+        if self.scanned {
+            self.start(navigation, playing);
+        }
         let mut now = navigation.write();
-        now.probe.waiting = self.dirty.len();
-        now.probe.building = self.running.is_some();
+        self.ready |= self.is_idle() && self.unknown.is_empty() && !now.is_settling();
+        now.preparing = !self.ready;
+        now.probe.waiting = self.waiting();
+        now.probe.building = self.running.is_some() || self.digging.is_some();
         now.probe.wake = if now.playing {
             None
         } else {
             let again = self.look_again.map(|(at, _)| at);
-            self.due.into_iter().chain(again).min()
+            [self.due, self.dug_due, again].into_iter().flatten().min()
         };
         now.try_again();
+    }
+
+    /// Mark the tiles over ground that changed. Where someone dug they are
+    /// built first; ground that is new altogether takes its turn.
+    fn mark_ground(&mut self, changed: &[Region], settle: Duration) {
+        let mut dug = false;
+        for (body, (_, kind, detail)) in self.bodies.iter().enumerate() {
+            let grid = Grid::of(kind, *detail);
+            for region in changed {
+                let tiles = tiles_in(&self.places, &grid, region.min, region.max);
+                let tiles = tiles.map(|key| (body, key));
+                if region.min.is_finite() {
+                    self.dug.extend(tiles);
+                    dug = true;
+                } else {
+                    self.dirty.extend(tiles);
+                }
+            }
+        }
+        if dug {
+            self.dug_due = Some(Instant::now() + settle);
+        }
     }
 
     /// Read what changed since the last frame.
@@ -347,14 +453,8 @@ impl NavmeshBuilder {
         for (body, (_, kind, detail)) in self.bodies.iter().enumerate() {
             let grid = Grid::of(kind, *detail);
             for &(low, high) in &touched {
-                for place in self.places.values() {
-                    // Only the part of it that a navmesh is over.
-                    let (low, high) = (low.max(place.low), high.min(place.high));
-                    if low.x <= high.x && low.z <= high.z {
-                        self.dirty
-                            .extend(build::tiles_touching(&grid, low, high).map(|key| (body, key)));
-                    }
-                }
+                let tiles = tiles_in(&self.places, &grid, low, high);
+                self.dirty.extend(tiles.map(|key| (body, key)));
             }
         }
     }
@@ -386,7 +486,11 @@ impl NavmeshBuilder {
         let before = std::mem::replace(&mut self.places, now.places.clone());
         drop(now);
         if !same_bodies {
+            // What is being built is for the bodies as they were.
             self.dirty.clear();
+            self.dug.clear();
+            self.newest.clear();
+            self.unknown.clear();
         }
         for (index, (_, body, detail)) in self.bodies.iter().enumerate() {
             let grid = Grid::of(body, *detail);
@@ -413,18 +517,57 @@ impl NavmeshBuilder {
     }
 
     /// Build the next tiles whose input is not what they were built from.
-    fn start(&mut self, navigation: &RwLock<Navigation>) {
-        if self.running.is_some() || self.dirty.is_empty() || !self.scanned {
-            return;
+    fn start(&mut self, navigation: &RwLock<Navigation>, playing: bool) {
+        let now = Instant::now();
+        if self.digging.is_none() && self.dug_due.is_some_and(|due| due <= now) {
+            let batch = take(&mut self.dug);
+            if self.dug.is_empty() {
+                self.dug_due = None;
+            }
+            self.digging = self.build(navigation, batch, playing);
         }
+        let held = self.look_again.is_some() && self.hold.is_some_and(|until| now < until);
+        if self.running.is_none() && !self.dirty.is_empty() && !held {
+            let batch = take(&mut self.dirty);
+            self.running = self.build(navigation, batch, playing);
+        }
+    }
+
+    /// Start a job for the tiles of `batch` that need one.
+    fn build(
+        &mut self,
+        navigation: &RwLock<Navigation>,
+        batch: Vec<(usize, TileKey)>,
+        playing: bool,
+    ) -> Option<Running> {
+        let work = self.choose(navigation, batch);
+        if work.is_empty() {
+            return None;
+        }
+        self.jobs += 1;
+        let number = self.jobs;
+        self.newest
+            .extend(work.iter().map(|work| ((work.body, work.key), number)));
+        let ground = (!self.ground.is_empty()).then(|| self.ground.reader());
+        let (send, results) = channel();
+        spawn(work, self.bodies.clone(), ground, send, playing);
+        Some(Running {
+            number,
+            results: Mutex::new(results),
+        })
+    }
+
+    fn choose(
+        &mut self,
+        navigation: &RwLock<Navigation>,
+        batch: Vec<(usize, TileKey)>,
+    ) -> Vec<Work> {
         profiling::profile_scope!("NPCs::ChooseTiles");
-        let mut work = Vec::new();
+        let mut chosen = Vec::new();
         let mut gone = Vec::new();
-        let batch: Vec<(usize, TileKey)> = self.dirty.iter().take(BATCH).copied().collect();
         {
             let now = navigation.read();
-            for &(index, key) in &batch {
-                self.dirty.remove(&(index, key));
+            for (index, key) in batch {
                 let Some((name, body, detail)) = self.bodies.get(index) else {
                     continue;
                 };
@@ -452,90 +595,229 @@ impl NavmeshBuilder {
                 solids.sort_by_key(|(stamp, _)| *stamp);
                 let stamp = stamp(body, *detail, &within, &solids);
                 let built = now.bodies.get(index).and_then(|body| body.built.get(&key));
-                if built.is_none_or(|built| built.stamp != stamp) {
-                    work.push((index, key, stamp, solids, within));
+                let before = built.map(|built| built.stamp);
+                // Only the job can tell whether the ground is the same.
+                if before != Some(stamp) || !self.ground.is_empty() {
+                    chosen.push(Work {
+                        body: index,
+                        key,
+                        stamp,
+                        before,
+                        solids: solids.into_iter().map(|(_, solid)| solid).collect(),
+                        within,
+                    });
                 }
             }
         }
         if !gone.is_empty() {
             let mut now = navigation.write();
-            gone.into_iter()
-                .for_each(|(index, key)| now.drop_built(index, key));
+            for (index, key) in gone {
+                now.drop_built(index, key);
+                self.unknown.remove(&(index, key));
+            }
         }
-        if work.is_empty() {
-            return;
+        chosen
+    }
+
+    fn take_results(&mut self, navigation: &RwLock<Navigation>) {
+        for running in [&mut self.running, &mut self.digging] {
+            let Some(Running { number, results }) = running else {
+                continue;
+            };
+            let mut arrived = Vec::new();
+            let done = loop {
+                match results.get_mut().try_recv() {
+                    Ok(result) => arrived.push(result),
+                    Err(TryRecvError::Empty) => break false,
+                    Err(TryRecvError::Disconnected) => break true,
+                }
+            };
+            // What a later job builds is newer.
+            arrived.retain(|done| {
+                let tile = (done.body, done.key);
+                let newest = self.newest.get(&tile) == Some(number);
+                if newest {
+                    self.newest.remove(&tile);
+                    if matches!(done.made, Made::Loading) {
+                        self.unknown.insert(tile);
+                    } else {
+                        self.unknown.remove(&tile);
+                    }
+                }
+                newest && matches!(done.made, Made::New(_))
+            });
+            self.built += arrived.len() as u64;
+            if !arrived.is_empty() {
+                let mut now = navigation.write();
+                for Done {
+                    kind: (name, body, detail),
+                    key,
+                    made,
+                    ..
+                } in arrived
+                {
+                    let Made::New(built) = made else { continue };
+                    let index = now
+                        .bodies
+                        .iter()
+                        .position(|b| b.name == name && b.body == body && b.detail == detail);
+                    if let Some(index) = index {
+                        now.set_built(index, key, built);
+                    }
+                }
+            }
+            if done {
+                *running = None;
+            }
         }
-        let bodies = self.bodies.clone();
-        let (send, results) = channel();
-        let count = work.len();
-        let title = if count == 1 {
-            "Update navmesh (1 tile)".to_owned()
-        } else {
-            format!("Update navmesh ({count} tiles)")
+    }
+}
+
+/// The first tiles of `from`, taken out of it.
+fn take(from: &mut BTreeSet<(usize, TileKey)>) -> Vec<(usize, TileKey)> {
+    std::iter::from_fn(|| from.pop_first())
+        .take(BATCH)
+        .collect()
+}
+
+/// The tiles under the part of a box that a navmesh is over.
+fn tiles_in<'a>(
+    places: &'a HashMap<Entity, Place>,
+    grid: &'a Grid,
+    low: DVec3,
+    high: DVec3,
+) -> impl Iterator<Item = TileKey> + 'a {
+    places.values().flat_map(move |place| {
+        let (low, high) = (low.max(place.low), high.min(place.high));
+        let over = low.x <= high.x && low.z <= high.z;
+        over.then(|| build::tiles_touching(grid, low, high))
+            .into_iter()
+            .flatten()
+    })
+}
+
+/// Do `work` off the frame: as a task of the editor, or among a game's own
+/// background work.
+fn spawn(
+    work: Vec<Work>,
+    bodies: Vec<For>,
+    ground: Option<Reader>,
+    send: Sender<Done>,
+    playing: bool,
+) {
+    #[cfg(feature = "editor")]
+    if !playing {
+        use editor_task_queue::{TaskDescription, TaskDuration};
+        let title = match work.len() {
+            1 => "Update navmesh (1 tile)".to_owned(),
+            count => format!("Update navmesh ({count} tiles)"),
         };
         editor_task_queue::global().submit(
             TaskDescription::new(title, "navmesh", TaskDuration::Short),
             move |task| {
-                let failed = work
-                    .into_par_iter()
-                    .filter(|(index, key, stamp, solids, within)| {
-                        if task.is_cancelled() {
-                            return false;
-                        }
-                        let kind = &bodies[*index];
-                        let grid = Grid::of(&kind.1, kind.2);
-                        let solids = solids.iter().map(|(_, solid)| &**solid);
-                        let tile = build::tile(&kind.1, &grid, *key, solids, &[], within);
-                        if let Err(error) = &tile {
-                            task.error(error.to_string());
-                        }
-                        let failed = tile.is_err();
-                        let built = Built {
-                            stamp: *stamp,
-                            tile: tile.ok().flatten().map(Arc::new),
-                        };
-                        let _ = send.send((kind.clone(), *key, built));
-                        failed
-                    })
-                    .count();
-                if failed == 0 {
-                    Ok(())
-                } else {
-                    Err(format!("{failed} tiles could not be built"))
+                let (stop, tell) = (|| task.is_cancelled(), |why| task.error(why));
+                match make_all(work, &bodies, ground.as_ref(), &send, stop, tell) {
+                    0 => Ok(()),
+                    failed => Err(format!("{failed} tiles could not be built")),
                 }
             },
         );
-        self.running = Some(Running {
-            results: Mutex::new(results),
-        });
+        return;
     }
+    let _ = playing;
+    rayon::spawn(move || {
+        let tell = |why| tracing::warn!("{why}");
+        make_all(work, &bodies, ground.as_ref(), &send, || false, tell);
+    });
+}
 
-    fn take_results(&mut self, navigation: &RwLock<Navigation>) {
-        let Some(running) = &self.running else { return };
-        let mut arrived = Vec::new();
-        let done = loop {
-            match running.results.lock().try_recv() {
-                Ok(result) => arrived.push(result),
-                Err(TryRecvError::Empty) => break false,
-                Err(TryRecvError::Disconnected) => break true,
+/// Build what of `work` is not up to date, and say how many failed.
+fn make_all(
+    work: Vec<Work>,
+    bodies: &[For],
+    ground: Option<&Reader>,
+    send: &Sender<Done>,
+    stop: impl Fn() -> bool + Sync,
+    tell: impl Fn(String) + Sync,
+) -> usize {
+    work.into_par_iter()
+        .filter(|work| {
+            if stop() {
+                return false;
             }
+            let kind = &bodies[work.body];
+            let made = make(work, kind, ground);
+            if let Err(error) = &made {
+                tell(error.to_string());
+            }
+            let failed = made.is_err();
+            let _ = send.send(Done {
+                body: work.body,
+                kind: kind.clone(),
+                key: work.key,
+                made: made.unwrap_or_else(|_| {
+                    Made::New(Built {
+                        stamp: work.stamp,
+                        tile: None,
+                    })
+                }),
+            });
+            failed
+        })
+        .count()
+}
+
+/// The tile as it is now.
+fn make(work: &Work, kind: &For, ground: Option<&Reader>) -> Result<Made, BuildError> {
+    let (_, body, detail) = kind;
+    let grid = Grid::of(body, *detail);
+    let mut stamp = work.stamp;
+    let mut columns = None;
+    if let Some(ground) = ground {
+        let Some(read) = ground.columns(&grid, work.key) else {
+            return Ok(Made::Loading);
         };
-        if !arrived.is_empty() {
-            let mut now = navigation.write();
-            for ((name, body, detail), key, built) in arrived {
-                let index = now
-                    .bodies
-                    .iter()
-                    .position(|b| b.name == name && b.body == body && b.detail == detail);
-                if let Some(index) = index {
-                    now.set_built(index, key, built);
-                }
-            }
-        }
-        if done {
-            self.running = None;
+        // Beside the ground a tile is what it is without any.
+        if !read.is_empty() {
+            stamp = with_ground(stamp, &read);
+            columns = Some(read);
         }
     }
+    if work.before == Some(stamp) {
+        return Ok(Made::Same);
+    }
+    let solids = work.solids.iter().map(|solid| &**solid);
+    let within = &work.within;
+    let tile = build::tile(body, &grid, work.key, solids, columns.as_ref(), &[], within)?;
+    Ok(Made::New(Built {
+        stamp,
+        tile: tile.map(Arc::new),
+    }))
+}
+
+/// The builder of a playing level, beside its navigation.
+struct Playing(Arc<Mutex<NavmeshBuilder>>);
+
+/// A game's frame: read the level's tiles, follow its areas and links, and
+/// the ground where it changes.
+pub fn play(world: &mut World) {
+    let Some(navigation) = navigation::follow(world) else {
+        return;
+    };
+    navigation.write().playing = true;
+    let known = world.query::<&Playing>().next();
+    let builder = match known.map(|(_, playing)| playing.0.clone()) {
+        Some(builder) => builder,
+        None => {
+            let Some((home, _)) = world.query::<&NavigationHere>().next() else {
+                return;
+            };
+            let builder = Arc::<Mutex<NavmeshBuilder>>::default();
+            world.insert(home, Playing(builder.clone()));
+            builder
+        }
+    };
+    builder.lock().work(world, &navigation);
 }
 
 impl Subsystem for NavmeshBuilder {
@@ -544,7 +826,10 @@ impl Subsystem for NavmeshBuilder {
     }
 
     fn simulate_a(&mut self, world: &mut World, _witness: &pulsar_scenedb::gpu::SimulateA) {
-        self.update(world);
+        // A game brings its own (`play`).
+        if !navigation::of(world).is_some_and(|navigation| navigation.read().playing) {
+            self.update(world);
+        }
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -595,6 +880,16 @@ fn stamp(body: &Body, detail: f32, within: &[(DVec3, DVec3)], solids: &[(u64, Ar
         .flatten()
         .chain(solids.iter().map(|(stamp, _)| stamp))
     {
+        hash.write(&number.to_le_bytes());
+    }
+    hash.finish()
+}
+
+/// The stamp of a tile over ground.
+fn with_ground(stamp: u64, ground: &Columns) -> u64 {
+    let mut hash = Hash::default();
+    hash.write(&stamp.to_le_bytes());
+    for number in ground.numbers() {
         hash.write(&number.to_le_bytes());
     }
     hash.finish()
