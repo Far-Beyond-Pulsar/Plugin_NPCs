@@ -2,14 +2,14 @@
 //!
 //! Where there are few, all of them. Of very many, one that is far from every
 //! player moves in fewer steps, each too small to see from there; when they take
-//! longer than the project allows, in fewer still. Those whose turn it is not
-//! are only known by what is written here, which is a small part of what an
-//! agent is.
+//! longer than the project allows, it looks around less often than that and only
+//! goes on as it did in between. Those whose turn it is not are only known by
+//! what is written here, which is a small part of what an agent is.
 
 use std::collections::HashMap;
 use std::time::Duration;
 
-use glam::DVec3;
+use glam::{DVec2, DVec3};
 use npcs_nav::crowd::One;
 use pulsar_scenedb::{Entity, World};
 
@@ -25,8 +25,8 @@ const UNSEEN_FROM_AFAR: f64 = 0.004;
 /// Seconds between two steps at most, and those of one that stands.
 const LONGEST: f64 = 0.25;
 const STANDING: f64 = 0.1;
-/// Who is nearer to a player than this never waits longer for the time it
-/// takes, and how many times as long others may.
+/// Who is nearer to a player than this never waits longer for its turn because
+/// of the time it takes, and how many times as long others may.
 const NEAR: f64 = 15.0;
 const SLOWEST: f64 = 16.0;
 
@@ -35,9 +35,30 @@ pub(super) struct Slot {
     pub instance: Entity,
     pub one: One,
     pub doing: Doing,
-    /// Seconds since its last turn, and those it lets pass.
+    /// Seconds since its last turn and since it last moved.
     waited: f64,
-    pause: f64,
+    still: f64,
+    pause: Pause,
+}
+
+/// The seconds an agent lets pass until its next turn, and between two steps.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Pause {
+    pub turn: f64,
+    pub step: f64,
+}
+
+/// What an agent does in a frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Pass {
+    Wait,
+    /// Go on as it did, for the seconds since it last moved.
+    GoOn(f64),
+    /// See what to do: the seconds since its last turn, and since it last moved.
+    Turn {
+        waited: f64,
+        still: f64,
+    },
 }
 
 impl Slot {
@@ -47,19 +68,27 @@ impl Slot {
             one: nowhere(),
             doing: Doing::default(),
             waited: 0.0,
-            pause: 0.0,
+            still: 0.0,
+            pause: Pause::default(),
         }
     }
 
-    /// Let `seconds` pass. Says how long it was when its turn has come.
-    pub fn pass(&mut self, seconds: f64) -> Option<f64> {
+    /// Let `seconds` pass.
+    pub fn pass(&mut self, seconds: f64) -> Pass {
         self.waited += seconds;
-        if self.waited + seconds * 0.5 >= self.pause {
-            return Some(std::mem::take(&mut self.waited));
+        self.still += seconds;
+        if self.waited + seconds * 0.5 >= self.pause.turn {
+            return Pass::Turn {
+                waited: std::mem::take(&mut self.waited),
+                still: std::mem::take(&mut self.still),
+            };
         }
         let mover = &mut self.one.mover;
         mover.position += mover.velocity * seconds;
-        None
+        if mover.velocity == DVec2::ZERO || self.still + seconds * 0.5 < self.pause.step {
+            return Pass::Wait;
+        }
+        Pass::GoOn(std::mem::take(&mut self.still))
     }
 }
 
@@ -109,15 +138,17 @@ impl Turns {
         }
     }
 
-    /// Seconds that `one` lets pass until it moves again, at `speed`; without
-    /// one, it stands.
-    pub fn pause(&self, at: DVec3, speed: Option<f64>) -> f64 {
+    /// The pauses of an agent that moves at `speed`; without one, it stands.
+    pub fn pause(&self, at: DVec3, speed: Option<f64>) -> Pause {
         // Where nobody is known to look, anybody may.
         if self.slots.len() < FEW || self.viewers.is_empty() {
-            return 0.0;
+            return Pause::default();
         }
         let Some(speed) = speed else {
-            return STANDING;
+            return Pause {
+                turn: STANDING,
+                step: STANDING,
+            };
         };
         let far = self
             .viewers
@@ -129,8 +160,11 @@ impl Turns {
         } else {
             UNSEEN_FROM_AFAR
         };
-        let far = far + (far - NEAR).max(0.0) * self.behind;
-        (far * unseen / speed.max(0.1)).min(LONGEST)
+        let pause = |far: f64| (far * unseen / speed.max(0.1)).min(LONGEST);
+        Pause {
+            turn: pause(far + (far - NEAR).max(0.0) * self.behind),
+            step: pause(far),
+        }
     }
 
     /// A frame of everyone took so long of the `time` there is for it. Those who
@@ -148,7 +182,7 @@ impl Turns {
         self.behind = slower.clamp(1.0, SLOWEST) - 1.0;
     }
 
-    pub fn set(&mut self, who: usize, one: One, doing: Doing, pause: f64) {
+    pub fn set(&mut self, who: usize, one: One, doing: Doing, pause: Pause) {
         let slot = &mut self.slots[who];
         (slot.one, slot.doing, slot.pause) = (one, doing, pause);
     }
@@ -173,7 +207,11 @@ mod tests {
     #[test]
     fn who_is_near_a_player_moves_every_frame_and_nobody_takes_steps_that_show() {
         let turns = many(vec![DVec3::ZERO, DVec3::new(500.0, 0.0, 0.0)]);
-        let pause = |x: f64| turns.pause(DVec3::new(x, 0.0, 0.0), Some(1.5));
+        let pause = |x: f64| {
+            let pause = turns.pause(DVec3::new(x, 0.0, 0.0), Some(1.5));
+            assert_eq!(pause.turn, pause.step, "in time");
+            pause.step
+        };
         assert!(pause(3.0) < FRAME * 1.5);
         for x in [3.0_f64, 20.0, 60.0, 250.0, 460.0, 900.0] {
             let away = x.min((x - 500.0).abs());
@@ -189,16 +227,21 @@ mod tests {
     #[test]
     fn everyone_moves_every_frame_where_nobody_is_known_to_look_or_few_are_there() {
         let far = DVec3::splat(1e4);
-        assert_eq!(many(Vec::new()).pause(far, Some(1.5)), 0.0);
+        let all = Pause::default();
+        assert_eq!(many(Vec::new()).pause(far, Some(1.5)), all);
         let mut few = many(vec![DVec3::ZERO]);
         few.slots.truncate(FEW - 1);
-        assert_eq!(few.pause(far, Some(1.5)), 0.0);
+        assert_eq!(few.pause(far, Some(1.5)), all);
     }
 
     #[test]
-    fn when_they_take_too_long_who_is_far_waits_longer_and_who_is_near_does_not() {
+    fn when_they_take_too_long_who_is_far_has_fewer_turns_and_no_longer_steps() {
         let mut turns = many(vec![DVec3::ZERO]);
-        let pause = |turns: &Turns, x: f64| turns.pause(DVec3::new(x, 0.0, 0.0), Some(1.5));
+        let pause = |turns: &Turns, x: f64| {
+            let pause = turns.pause(DVec3::new(x, 0.0, 0.0), Some(1.5));
+            assert!(pause.step * 1.5 <= x * UNSEEN_FROM_AFAR + 1e-9);
+            pause.turn
+        };
         let before = [10.0, 40.0, 80.0].map(|x| pause(&turns, x));
         let time = Duration::from_millis(4);
         for _ in 0..60 {
@@ -220,15 +263,44 @@ mod tests {
 
     #[test]
     fn no_time_is_lost_between_turns() {
-        let mut slot = Slot::new(Entity::from_bits(1));
-        slot.one = One::default();
-        slot.one.mover.velocity.x = 2.0;
-        slot.pause = 0.1;
-        let turns: Vec<f64> = (0..60).filter_map(|_| slot.pass(FRAME)).collect();
+        let slot = |step: f64| {
+            let mut slot = Slot::new(Entity::from_bits(1));
+            slot.one = One::default();
+            slot.one.mover.velocity.x = 2.0;
+            slot.pause = Pause { turn: 0.1, step };
+            slot
+        };
+        let mut one = slot(0.1);
+        let passed: Vec<Pass> = (0..60).map(|_| one.pass(FRAME)).collect();
+        let turn = |pass: &Pass| match pass {
+            Pass::Turn { waited, still } => Some((*waited, *still)),
+            _ => None,
+        };
+        let turns: Vec<_> = passed.iter().filter_map(turn).collect();
         assert_eq!(turns.len(), 10);
-        assert!((turns.iter().sum::<f64>() - 1.0).abs() < 1e-9);
+        assert!(turns.iter().all(|(waited, still)| waited == still));
+        assert!((turns.iter().map(|turn| turn.0).sum::<f64>() - 1.0).abs() < 1e-9);
+        assert_eq!(
+            passed.iter().filter(|pass| **pass == Pass::Wait).count(),
+            50
+        );
         // The others were told that it goes on, in the frames between.
-        let walked = slot.one.mover.position.x;
+        let walked = one.one.mover.position.x;
         assert!((walked - 2.0 * FRAME * 50.0).abs() < 1e-9, "{walked}");
+
+        // Two steps between turns: each moves it for the time since the last.
+        let mut one = slot(2.0 * FRAME);
+        let passed: Vec<Pass> = (0..60).map(|_| one.pass(FRAME)).collect();
+        let moved = passed.iter().map(|pass| match pass {
+            Pass::Wait => 0.0,
+            Pass::GoOn(still) | Pass::Turn { still, .. } => *still,
+        });
+        assert!((moved.sum::<f64>() - 1.0).abs() < 1e-9);
+        assert_eq!(passed.iter().filter_map(turn).count(), 10);
+        let steps = passed.iter().filter(|pass| matches!(pass, Pass::GoOn(_)));
+        assert_eq!(steps.count(), 20);
+        // One that stands has no steps to take.
+        one.one.mover.velocity = DVec2::ZERO;
+        assert!((0..60).all(|_| !matches!(one.pass(FRAME), Pass::GoOn(_))));
     }
 }

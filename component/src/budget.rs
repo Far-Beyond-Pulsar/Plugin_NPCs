@@ -3,8 +3,8 @@
 //!
 //! No part takes its time where there is nothing to do. One that has more to
 //! do than fits leaves the rest for the frames after, whoever waited longest
-//! first; walking cannot wait, so NPCs far from every player walk in fewer
-//! steps ([`crate::agent`]). There is a least that costs: ten thousand on their
+//! first; walking cannot wait, so NPCs far from every player look where they go
+//! less often and walk on meanwhile ([`crate::agent`]). There is a least that costs: ten thousand on their
 //! way take a little over a millisecond on four cores, however little is given.
 
 use std::time::Duration;
@@ -65,6 +65,10 @@ fn frame(config: &ConfigManager) -> Duration {
 
 /// Register `project.npcs` (the plugin's root submits it).
 pub fn register(config: &'static ConfigManager) {
+    // A host that starts a game of its own, or packs one, registers again.
+    if config.owner_handle(NS_PROJECT, OWNER).is_some() {
+        return;
+    }
     if let Err(error) = config.register(NS_PROJECT, OWNER, schema()) {
         tracing::error!("the settings of NPCs were not registered: {error}");
     }
@@ -75,8 +79,8 @@ fn schema() -> NamespaceSchema {
         FRAME_MS,
         SchemaEntry::new(
             "The most milliseconds of a frame that NPCs may take. They take less where few are \
-             there. With more to do than fits, NPCs far from every player move in fewer, longer \
-             steps, and who waited longest looks and decides first. A frame at 60 a second has \
+             there. With more to do than fits, NPCs far from every player look where they go \
+             less often, and who waited longest looks and decides first. A frame at 60 a second has \
              16.7 milliseconds",
             DEFAULT_MS,
         )

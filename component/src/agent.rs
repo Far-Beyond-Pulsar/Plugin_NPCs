@@ -36,7 +36,7 @@ use crate::budget::Part;
 use crate::components::NAV_LINK_CLASS_NAME;
 use crate::navigation::{self, Navigation, REACH};
 use search::{LOOK_AGAIN, Shared, search};
-use turns::{Turns, nowhere};
+use turns::{Pass, Pause, Slot, Turns, nowhere};
 
 mod search;
 mod turns;
@@ -368,8 +368,9 @@ impl Default for Others {
 struct Walker<'w> {
     /// Its number among all agents.
     who: usize,
-    /// Since it moved last.
+    /// Since its last turn, and since it moved last.
     seconds: f64,
+    still: f64,
     instance: Entity,
     owner: Entity,
     agent: &'w NavAgentComponent,
@@ -524,8 +525,15 @@ fn gather<'w>(
     let slots = turns.slots.par_iter_mut().enumerate();
     let slots = slots.with_min_len(TOGETHER);
     let walkers = slots.filter_map(|(who, slot)| {
-        let waited = slot.pass(seconds)?;
         let instance = slot.instance;
+        let (waited, still) = match slot.pass(seconds) {
+            Pass::Wait => return None,
+            Pass::GoOn(still) => {
+                go_on_as_before(world, navigation, slot, still);
+                return None;
+            }
+            Pass::Turn { waited, still } => (waited, still),
+        };
         let agent = world.get::<NavAgentComponent>(instance);
         let link = world.get::<ComponentOwner>(instance);
         let Some(((agent, link), going)) = agent.zip(link).zip(world.get::<OnItsWay>(instance))
@@ -539,7 +547,7 @@ fn gather<'w>(
             return None;
         }
         let mut walker = Walker::new(world, navigation, instance, agent, link.entity(), going);
-        (walker.who, walker.seconds) = (who, waited);
+        (walker.who, walker.seconds, walker.still) = (who, waited, still);
         walker.look(navigation);
         (slot.one, slot.doing) = walker.seen();
         Some(walker)
@@ -547,6 +555,52 @@ fn gather<'w>(
     let walkers = walkers.collect();
     turns.stale = gone.into_inner();
     walkers
+}
+
+/// Between its turns, an agent goes on over the ground as it last did.
+fn go_on_as_before(world: &World, navigation: &Navigation, slot: &Slot, seconds: f64) {
+    let on = slot.instance;
+    let agent = world.get::<NavAgentComponent>(on);
+    let link = world.get::<ComponentOwner>(on);
+    let Some(((agent, link), going)) = agent.zip(link).zip(world.get::<OnItsWay>(on)) else {
+        return;
+    };
+    let going = &mut *going.0.borrow_mut();
+    let mesh = navigation.body_index(&agent.body);
+    let mesh = mesh.and_then(|body| navigation.mesh(body));
+    let (Some(mesh), Some(here), None) = (mesh, going.place, &going.crossing) else {
+        return;
+    };
+    let object = link.entity();
+    let Some((pose, has_parent)) = stands(world, object) else {
+        return;
+    };
+    // Something else moved it, or its ground is not there any more: its next
+    // turn sees to that.
+    let is_there =
+        (here.point + DVec3::Y * going.lift).abs_diff_eq(DVec3::from_array(pose.position), 1e-4);
+    if !link.is_enabled() || !is_there || !mesh.is_valid(here.polygon) {
+        return;
+    }
+    let way = slot.one.mover.velocity;
+    let to = here.point + DVec3::new(way.x, 0.0, way.y) * seconds;
+    let moved = mesh.walk(here, to).place;
+    going.place = Some(moved);
+    let at = moved.point + DVec3::Y * going.lift;
+    let most = agent.turn_rate.max(0.0) * seconds as f32;
+    let pose = put(world, object, pose, has_parent, at, way, most);
+    write_transforms(world, &[(object, pose)]);
+}
+
+/// Where an object stands in the world, and whether it has a parent.
+fn stands(world: &World, object: Entity) -> Option<(TransformValue, bool)> {
+    let has_parent = world.get::<Parent>(object).is_some();
+    let pose = if has_parent {
+        world_transform_of(world, object)
+    } else {
+        world.get::<Transform>(object).map(|at| at.load())
+    };
+    Some((pose?, has_parent))
 }
 
 impl<'w> Walker<'w> {
@@ -567,19 +621,15 @@ impl<'w> Walker<'w> {
         let body = navigation.body_index(&agent.body);
         let size = body.map(|body| navigation.bodies[body].body);
         let (radius, height) = size.map_or((0.3, 1.8), |b| (b.radius.into(), b.height.into()));
-        let has_parent = world.get::<Parent>(owner).is_some();
-        let pose = if has_parent {
-            world_transform_of(world, owner)
-        } else {
-            world.get::<Transform>(owner).map(|at| at.load())
-        };
-        let pose = pose.unwrap_or(TransformValue {
+        let nowhere = TransformValue {
             position: [f64::NAN; 3],
             ..TransformValue::default()
-        });
+        };
+        let (pose, has_parent) = stands(world, owner).unwrap_or((nowhere, false));
         Self {
             who: 0,
             seconds: 0.0,
+            still: 0.0,
             instance,
             owner,
             agent,
@@ -778,8 +828,8 @@ struct Done {
     /// Characters walk by themselves: which way, and how fast they can.
     characters: Vec<(Entity, DVec2, f64)>,
     events: Vec<Event>,
-    /// How each stands now, by its number, and the seconds until its next turn.
-    turns: Vec<(usize, One, Doing, f64)>,
+    /// How each stands now, by its number, and how long it pauses.
+    turns: Vec<(usize, One, Doing, Pause)>,
 }
 
 /// Move some of the walkers.
@@ -865,15 +915,20 @@ fn step(
             Act::Place { at, facing } => {
                 one.mover.position = flat(at);
                 one.floor = at.y - walker.going.lift;
-                moves.push(pose(world, walker, at, facing));
+                let most = walker.agent.turn_rate.max(0.0) * walker.still as f32;
+                let (object, has_parent) = (walker.owner, walker.has_parent);
+                let pose = put(world, object, walker.pose, has_parent, at, facing, most);
+                moves.push((object, pose));
             }
         }
         let is_going = walker.going.goal.is_some() || one.mover.velocity != DVec2::ZERO;
-        let pause = if walker.going.is_character {
-            0.0
-        } else {
-            turns.pause(walker.position, is_going.then_some(walker.speed))
-        };
+        let mut pause = Pause::default();
+        if !walker.going.is_character {
+            pause = turns.pause(walker.position, is_going.then_some(walker.speed));
+            if walker.going.crossing.is_some() {
+                pause.turn = pause.step;
+            }
+        }
         done.turns.push((walker.who, one, doing, pause));
     }
     write_transforms(world, &moves);
@@ -1000,13 +1055,13 @@ fn step_on(
         velocity = going.pace + (velocity - going.pace).clamp_length_max(most);
     }
     // Never over the rim, whoever pushes.
-    let to = here.point + DVec3::new(velocity.x, 0.0, velocity.y) * seconds;
+    let to = here.point + DVec3::new(velocity.x, 0.0, velocity.y) * walker.still;
     let moved = mesh.walk(here, to).place;
     // As fast as that took it: along a wall there is less of it left.
-    going.pace = flat(moved.point - here.point) / seconds;
+    going.pace = flat(moved.point - here.point) / walker.still;
     if going.is_character {
         return Act::Walk {
-            velocity: flat(moved.point - here.point) / seconds,
+            velocity: going.pace,
             speed: walker.speed,
         };
     }
@@ -1054,20 +1109,27 @@ fn report(walker: &mut Walker, events: &mut Vec<Event>) {
     }
 }
 
-/// The transform, under its parent, that puts a walker's object there.
-fn pose(world: &World, walker: &Walker, at: DVec3, facing: DVec2) -> (Entity, TransformValue) {
-    let mut pose = walker.pose;
+/// The transform, under its parent, that puts an object that stands at `pose`
+/// at `at`, turned by at most `most` degrees to `facing`.
+fn put(
+    world: &World,
+    object: Entity,
+    mut pose: TransformValue,
+    has_parent: bool,
+    at: DVec3,
+    facing: DVec2,
+    most: f32,
+) -> TransformValue {
     pose.position = at.to_array();
     if facing.length() > 0.01 {
         let wanted = (-facing.x).atan2(-facing.y).to_degrees() as f32;
         let turn = (wanted - pose.rotation[1] + 180.0).rem_euclid(360.0) - 180.0;
-        let most = walker.agent.turn_rate.max(0.0) * walker.seconds as f32;
         pose.rotation[1] += turn.clamp(-most, most);
     }
-    if walker.has_parent {
-        pose = local_for_entity(world, walker.owner, pose);
+    if has_parent {
+        pose = local_for_entity(world, object, pose);
     }
-    (walker.owner, pose)
+    pose
 }
 
 /// Ask a character to walk.
