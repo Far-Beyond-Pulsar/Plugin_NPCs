@@ -65,7 +65,7 @@ impl Probe {
         self.released = true;
     }
 
-    /// Where the ray first meets something solid.
+    /// Where the ray first meets a collider.
     pub fn hit(&self, from: DVec3, direction: DVec3) -> Option<DVec3> {
         let meets = |low: DVec3, high: DVec3| {
             let (a, b) = ((low - from) / direction, (high - from) / direction);
@@ -80,12 +80,8 @@ impl Probe {
             .map(|distance| from + direction * distance)
     }
 
-    /// The pointer is over what `direction` points at, from the eye.
-    pub fn point(&mut self, eye: DVec3, direction: DVec3, start: bool) {
-        self.eye = eye;
-        let Some(at) = self.hit(eye, direction) else {
-            return;
-        };
+    /// The pointer is over `at`, seen from the eye.
+    fn point(&mut self, eye: DVec3, at: DVec3, start: bool) {
         self.changes += 1;
         if self.tool != Tool::TestPath {
             match &mut self.drag {
@@ -124,6 +120,21 @@ impl Probe {
 }
 
 impl Navigation {
+    /// The pointer is over what `direction` points at, from the eye: a
+    /// collider, or ground that is walked on.
+    pub fn point(&mut self, eye: DVec3, direction: DVec3, start: bool) {
+        self.probe.eye = eye;
+        let ground = self
+            .body(&self.probe.body)
+            .and_then(|body| body.mesh.hit(eye, direction))
+            .map(|distance| eye + direction * distance);
+        let hits = self.probe.hit(eye, direction).into_iter().chain(ground);
+        let nearest = |a: &DVec3, b: &DVec3| a.distance(eye).total_cmp(&b.distance(eye));
+        if let Some(at) = hits.min_by(nearest) {
+            self.probe.point(eye, at, start);
+        }
+    }
+
     /// The mesh's revision and the probe's, by which what is shown is known
     /// to be new.
     pub fn shown(&self) -> (u64, u64) {
@@ -200,7 +211,8 @@ mod tests {
 
     fn at(probe: &mut Probe, x: f64, start: bool) {
         let eye = DVec3::new(0.0, 10.0, 0.0);
-        probe.point(eye, (DVec3::new(x, 0.0, 1.0) - eye).normalize(), start);
+        let hit = probe.hit(eye, (DVec3::new(x, 0.0, 1.0) - eye).normalize());
+        probe.point(eye, hit.unwrap(), start);
     }
 
     #[test]

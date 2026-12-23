@@ -83,10 +83,13 @@ pub struct Navigation {
     /// The file each navmesh component's tiles were read from.
     files: HashMap<Entity, String>,
     loading: HashMap<Entity, Loading>,
-    /// Set by the game's tick: a playing level is not rebuilt.
+    /// Set by the game's tick: only the ground is followed in a playing level.
     pub playing: bool,
+    /// Every tile there is to read has been read and put in place.
+    read: bool,
+    /// Set by the builder until it has looked at every tile once.
+    pub(crate) preparing: bool,
     seen: Option<u64>,
-    #[cfg(feature = "build")]
     pub probe: crate::probe::Probe,
 }
 
@@ -107,8 +110,9 @@ impl Navigation {
             files: HashMap::new(),
             loading: HashMap::new(),
             playing: false,
+            read: false,
+            preparing: false,
             seen: None,
-            #[cfg(feature = "build")]
             probe: crate::probe::Probe::default(),
         }
     }
@@ -154,6 +158,18 @@ impl Navigation {
         !self.loading.is_empty() || self.bodies.iter().any(|body| !body.dirty.is_empty())
     }
 
+    /// Whether the level's own tiles are still being read: too early to look
+    /// for a way.
+    pub fn is_reading(&self) -> bool {
+        !self.read
+    }
+
+    /// Whether tiles may still come, so that what is not there yet is not
+    /// missing.
+    pub fn is_arriving(&self) -> bool {
+        !self.read || self.preparing
+    }
+
     /// Take a newly built tile.
     pub(crate) fn set_built(&mut self, body: usize, key: TileKey, built: Built) {
         let body = &mut self.bodies[body];
@@ -161,7 +177,6 @@ impl Navigation {
         mark(&mut body.dirty, key);
     }
 
-    #[cfg(feature = "build")]
     pub(crate) fn drop_built(&mut self, body: usize, key: TileKey) {
         let body = &mut self.bodies[body];
         if body.built.remove(&key).is_some() {
@@ -373,6 +388,7 @@ impl Navigation {
                 continue;
             }
             self.files.insert(instance, file.to_owned());
+            self.read = false;
             let Some(root) = engine_state::get_project_path() else {
                 continue;
             };
@@ -466,6 +482,7 @@ impl Navigation {
                 }
             }
         }
+        self.read |= self.loading.is_empty();
     }
 }
 

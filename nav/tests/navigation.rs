@@ -5,10 +5,11 @@ use std::sync::Arc;
 
 use glam::{DVec2, DVec3, Vec3};
 use npcs_nav::build::{self, Area, AreaKind, Solid};
+use npcs_nav::columns;
 use npcs_nav::file::{self, Built, BuiltTile, FileError, Reader};
 use npcs_nav::mesh::Crossing;
 use npcs_nav::path::Costs;
-use npcs_nav::{Body, Grid, Navmesh, Path, PathProblem, Search, TileKey};
+use npcs_nav::{Body, Columns, Grid, Navmesh, Path, PathProblem, Search, TileKey};
 
 fn at(x: f64, y: f64, z: f64) -> DVec3 {
     DVec3::new(x, y, z)
@@ -81,6 +82,7 @@ impl Level {
                 &self.grid(),
                 key,
                 &self.solids,
+                None,
                 &self.areas,
                 &[],
             )
@@ -212,9 +214,17 @@ fn a_crossing_bridges_a_gap_one_way() {
             let key = TileKey { x, z };
             mesh.set_tile(
                 key,
-                build::tile(&level.body, &level.grid(), key, &level.solids, &[], &[])
-                    .unwrap()
-                    .map(Arc::new),
+                build::tile(
+                    &level.body,
+                    &level.grid(),
+                    key,
+                    &level.solids,
+                    None,
+                    &[],
+                    &[],
+                )
+                .unwrap()
+                .map(Arc::new),
             );
         }
     }
@@ -341,7 +351,16 @@ fn a_file_gives_back_what_was_built_and_survives_damage() {
         .map(|key| BuiltTile {
             key,
             stamp: 9,
-            tile: build::tile(&level.body, &level.grid(), key, &level.solids, &[], &[]).unwrap(),
+            tile: build::tile(
+                &level.body,
+                &level.grid(),
+                key,
+                &level.solids,
+                None,
+                &[],
+                &[],
+            )
+            .unwrap(),
         })
         .collect();
     let built = vec![Built {
@@ -431,8 +450,16 @@ fn only_the_ground_inside_the_boxes_is_walkable() {
     ];
     let mut mesh = Navmesh::new(level.grid());
     for key in level.keys() {
-        let tile =
-            build::tile(&level.body, &level.grid(), key, &level.solids, &[], &boxes).unwrap();
+        let tile = build::tile(
+            &level.body,
+            &level.grid(),
+            key,
+            &level.solids,
+            None,
+            &[],
+            &boxes,
+        )
+        .unwrap();
         mesh.set_tile(key, tile.map(Arc::new));
     }
     assert!(
@@ -599,4 +626,134 @@ fn without_a_way_the_path_ends_as_near_as_the_ground_leads() {
         path.partial && end.x > 17.0 && (end.z - 22.0).abs() < 0.5,
         "{end}"
     );
+}
+
+/// The open spaces over a point of the ground, lowest first.
+type Open<'a> = &'a dyn Fn(f64, f64) -> Vec<[f64; 2]>;
+
+const SKY: f64 = f64::INFINITY;
+
+/// Layers as thick as a voxel terrain's: 10 cm.
+fn layered(height: f64) -> f64 {
+    (height * 10.0).round() / 10.0
+}
+
+/// 30 m a side of ground told in columns, with boxes on it.
+fn told(open: Open, boxes: &[(DVec3, DVec3)]) -> Navmesh {
+    let (body, solids) = (
+        Body::default(),
+        boxes.iter().map(|(low, high)| cube(*low, *high)),
+    );
+    let (grid, solids) = (Grid::of(&body, 1.0), solids.collect::<Vec<_>>());
+    let mut mesh = Navmesh::new(grid);
+    let within = [(at(0.0, -50.0, 0.0), at(30.0, 50.0, 30.0))];
+    for key in build::tiles_touching(&grid, within[0].0, within[0].1) {
+        let ([x, z], cell, side) = columns::wanted(&grid, key);
+        let mut ground = Columns::default();
+        for (i, j) in (0..side).flat_map(|j| (0..side).map(move |i| (i, j))) {
+            let middle = |low: f64, n: u32| low + (f64::from(n) + 0.5) * cell;
+            ground.push(&grid, &open(middle(x, i), middle(z, j)));
+        }
+        let tile = build::tile(&body, &grid, key, &solids, Some(&ground), &[], &within).unwrap();
+        mesh.set_tile(key, tile.map(Arc::new));
+    }
+    mesh
+}
+
+const WEST: DVec3 = DVec3::new(3.0, 0.0, 15.0);
+const EAST: DVec3 = DVec3::new(27.0, 0.0, 15.0);
+
+#[test]
+fn ground_told_in_columns_is_walked_like_a_floor() {
+    let flat = told(&|_, _| vec![[0.0, SKY]], &[]);
+    let path = search(&flat, WEST, EAST).unwrap();
+    assert_eq!(path.points.len(), 2, "{path:?}");
+    // It is where a pointer points at it.
+    let down = flat.hit(at(9.0, 8.0, 20.0), at(0.0, -1.0, 0.5)).unwrap();
+    assert!((down - 8.0).abs() < 0.15, "{down}");
+    assert_eq!(flat.hit(at(9.0, 8.0, 20.0), at(0.0, 1.0, 0.0)), None);
+    // On it, not over or under it, by less than a rise and a half.
+    assert!(
+        path.points.iter().all(|p| p.point.y.abs() < 0.15),
+        "{path:?}"
+    );
+
+    // Boxes stand on it, as they do on a floor.
+    let wall = [(at(14.5, -1.0, 5.0), at(15.5, 3.0, 30.0))];
+    let floor = [
+        vec![(at(0.0, -1.0, 0.0), at(30.0, 0.0, 30.0))],
+        wall.to_vec(),
+    ]
+    .concat();
+    let on_floor = search(&told(&|_, _| Vec::new(), &floor), WEST, EAST).unwrap();
+    let on_ground = search(&told(&|_, _| vec![[0.0, SKY]], &wall), WEST, EAST).unwrap();
+    clear_of(&on_ground, &wall, 0.3);
+    assert!((on_floor.length - on_ground.length).abs() < 0.3);
+}
+
+#[test]
+fn a_crater_is_walked_around_and_a_hollow_through() {
+    // A ball of 3 m dug out, and one so large that only its cap is.
+    let dug = |radius: f64, depth: f64| {
+        move |x: f64, z: f64| {
+            let aside = (x - 15.0).hypot(z - 15.0);
+            let under = (radius * radius - aside * aside).max(0.0).sqrt();
+            vec![[layered((radius - depth - under).min(0.0)), SKY]]
+        }
+    };
+    let crater = dug(3.0, 3.0);
+    let path = search(&told(&crater, &[]), WEST, EAST).unwrap();
+    assert!(!path.partial && path.points.len() > 2, "{path:?}");
+    assert!((25.0..27.0).contains(&path.length), "{path:?}");
+    for pair in path.points.windows(2) {
+        for i in 0..=20 {
+            let p = pair[0].point.lerp(pair[1].point, f64::from(i) / 20.0);
+            assert!((p.x - 15.0).hypot(p.z - 15.0) > 3.0, "{p} is in the crater");
+        }
+    }
+    let hollow = dug(20.0, 1.0);
+    let path = search(&told(&hollow, &[]), WEST, EAST).unwrap();
+    assert!((24.0..24.3).contains(&path.length), "{path:?}");
+}
+
+#[test]
+fn layers_are_climbed_up_to_the_steepest_slope() {
+    let hill = |degrees: f64| {
+        move |x: f64, _: f64| {
+            let up = (x - 12.0).clamp(0.0, 5.0) * degrees.to_radians().tan();
+            vec![[layered(up), SKY]]
+        }
+    };
+    let climbed = |degrees: f64| {
+        let top = 5.0 * degrees.to_radians().tan();
+        search(&told(&hill(degrees), &[]), WEST, EAST + at(0.0, top, 0.0))
+            .is_ok_and(|path| !path.partial)
+    };
+    assert!([10.0, 30.0, 42.0].into_iter().all(climbed));
+    assert!(![52.0, 60.0, 80.0].into_iter().any(climbed));
+}
+
+#[test]
+fn a_tunnel_is_walked_through_and_over() {
+    // A ridge 6 m high across the way, with a tunnel 3 m wide and 2.5 m high.
+    let ridge = |x: f64, z: f64| {
+        if (x - 15.0).abs() > 4.0 {
+            vec![[0.0, SKY]]
+        } else if (z - 20.0).abs() < 1.5 {
+            vec![[0.0, 2.5], [6.0, SKY]]
+        } else {
+            vec![[6.0, SKY]]
+        }
+    };
+    let mesh = told(&ridge, &[]);
+    let path = search(&mesh, WEST, EAST).unwrap();
+    assert!(!path.partial);
+    let in_it = |p: &DVec3| (p.x - 15.0).abs() > 3.9 || (p.z - 20.0).abs() < 1.2;
+    let along = path.points.windows(2).flat_map(|pair| {
+        (0..=40).map(move |i| pair[0].point.lerp(pair[1].point, f64::from(i) / 40.0))
+    });
+    assert!(along.clone().all(|p| in_it(&p)), "{path:?}");
+    // On top, over the tunnel, one side to the other.
+    let over = search(&mesh, at(15.0, 6.0, 10.0), at(15.0, 6.0, 28.0)).unwrap();
+    assert!(!over.partial && over.length < 18.5, "{over:?}");
 }

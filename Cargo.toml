@@ -30,6 +30,12 @@ npcs_editor = { workspace = true, optional = true }
 ui_level_editor = { workspace = true, optional = true }
 plugin_manager = { workspace = true, optional = true }
 
+[dev-dependencies]
+glam = { workspace = true }
+pulsar_scene_model = { workspace = true }
+pulsar_scenedb = { workspace = true }
+pulsar_solids = { workspace = true }
+
 [lints]
 workspace = true
 

@@ -11,6 +11,7 @@ use rerecast::{
 };
 
 use crate::body::{Body, Grid, TILE_CELLS};
+use crate::columns::Columns;
 use crate::tile::{NO_POLYGON, PLAIN_GROUND, Polygon, Tile, TileKey};
 
 /// Something solid: triangles around `origin`, seen from outside
@@ -39,25 +40,34 @@ impl Solid {
 
     /// How far along the ray it is, in lengths of `direction`.
     pub fn hit(&self, from: DVec3, direction: DVec3) -> Option<f64> {
-        let from = from - self.origin;
         let corner = |index: u32| self.vertices[index as usize].as_dvec3();
-        let hits = self.triangles.iter().filter_map(|&[a, b, c]| {
-            let (a, b, c) = (corner(a), corner(b), corner(c));
-            let (ab, ac) = (b - a, c - a);
-            let across = direction.cross(ac);
-            let facing = ab.dot(across);
-            if facing.abs() < 1e-12 {
-                return None;
-            }
-            let to = from - a;
-            let u = to.dot(across) / facing;
-            let over = to.cross(ab);
-            let v = direction.dot(over) / facing;
-            let distance = ac.dot(over) / facing;
-            (u >= 0.0 && v >= 0.0 && u + v <= 1.0 && distance > 0.0).then_some(distance)
-        });
-        hits.reduce(f64::min)
+        let triangles = self.triangles.iter().map(|triangle| triangle.map(corner));
+        first_hit(triangles, from - self.origin, direction)
     }
+}
+
+/// How far along the ray the first of `triangles` is, in lengths of
+/// `direction`.
+pub(crate) fn first_hit(
+    triangles: impl Iterator<Item = [DVec3; 3]>,
+    from: DVec3,
+    direction: DVec3,
+) -> Option<f64> {
+    let hits = triangles.filter_map(|[a, b, c]| {
+        let (ab, ac) = (b - a, c - a);
+        let across = direction.cross(ac);
+        let facing = ab.dot(across);
+        if facing.abs() < 1e-12 {
+            return None;
+        }
+        let to = from - a;
+        let u = to.dot(across) / facing;
+        let over = to.cross(ab);
+        let v = direction.dot(over) / facing;
+        let distance = ac.dot(over) / facing;
+        (u >= 0.0 && v >= 0.0 && u + v <= 1.0 && distance > 0.0).then_some(distance)
+    });
+    hits.reduce(f64::min)
 }
 
 /// An upright volume that changes the ground inside it.
@@ -96,7 +106,7 @@ pub fn margin(grid: &Grid) -> f64 {
     f64::from(border(grid)) * f64::from(grid.cell)
 }
 
-fn border(grid: &Grid) -> u16 {
+pub(crate) fn border(grid: &Grid) -> u16 {
     grid.radius + 3
 }
 
@@ -123,21 +133,24 @@ pub fn tiles_touching(
     (from.z..=to.z).flat_map(move |z| (from.x..=to.x).map(move |x| TileKey { x, z }))
 }
 
-struct Input {
+struct Input<'a> {
     base: i32,
     top: f32,
     mesh: TriMesh,
+    /// Ground told in columns, and the tangent of the steepest walkable.
+    columns: Option<(&'a Columns, f32)>,
     /// The planes around each filled solid: which way is out, and how far.
     filled: Vec<Vec<(Vec3, f32)>>,
     within: Vec<(Vec3, Vec3)>,
 }
 
 /// The triangles that reach into the tile, from its corner and base.
-fn gather<'a>(
+fn gather<'a, 'c>(
     grid: &Grid,
     key: TileKey,
     solids: impl IntoIterator<Item = &'a Solid>,
-) -> Option<Input> {
+    columns: Option<(&'c Columns, f32)>,
+) -> Option<Input<'c>> {
     let origin = key.origin(grid);
     let (low, high) = reach(grid, key);
     let mut corners: Vec<[DVec3; 3]> = Vec::new();
@@ -173,10 +186,14 @@ fn gather<'a>(
             corners.push(world);
         }
     }
-    if corners.is_empty() {
+    let rise = f64::from(grid.rise);
+    if let Some((low, high)) = columns.and_then(|(columns, _)| columns.heights()) {
+        bottom = bottom.min(f64::from(low) * rise);
+        top = top.max(f64::from(high) * rise);
+    }
+    if bottom > top {
         return None;
     }
-    let rise = f64::from(grid.rise);
     let base = (bottom / rise).floor() - 1.0;
     let top = ((top / rise).ceil() - base + 1.0).min(MAX_RISES as f64 - f64::from(grid.height));
     let lift = DVec3::Y * base * rise;
@@ -203,6 +220,7 @@ fn gather<'a>(
         base: base as i32,
         top: top as f32,
         mesh,
+        columns,
         filled,
         within: Vec::new(),
     })
@@ -286,22 +304,24 @@ fn ground_of(area: AreaType) -> u8 {
     }
 }
 
-/// Build one tile. Ground outside every box of `within` is left out; no boxes
-/// at all is no limit. `None` when nobody can walk there.
+/// Build one tile, from `solids` and what `ground` says of the columns under
+/// it ([`crate::columns::wanted`]). Ground outside every box of `within` is
+/// left out; no boxes at all is no limit. `None` when nobody can walk there.
 pub fn tile<'a>(
     body: &Body,
     grid: &Grid,
     key: TileKey,
     solids: impl IntoIterator<Item = &'a Solid>,
+    ground: Option<&Columns>,
     areas: &[Area],
     within: &[(DVec3, DVec3)],
 ) -> Result<Option<Tile>, BuildError> {
-    let Some(mut input) = gather(grid, key, solids) else {
+    let slope = body.slope.clamp(0.0, 89.0).to_radians();
+    let ground = ground.map(|columns| (columns, slope.tan()));
+    let Some(mut input) = gather(grid, key, solids, ground) else {
         return Ok(None);
     };
-    input
-        .mesh
-        .mark_walkable_triangles(body.slope.clamp(0.0, 89.0).to_radians());
+    input.mesh.mark_walkable_triangles(slope);
     let at = key.origin(grid) + DVec3::Y * f64::from(input.base) * f64::from(grid.rise);
     input.within = within
         .iter()
@@ -370,6 +390,7 @@ pub fn cut<'a>(
             base,
             top,
             mesh,
+            columns: None,
             filled: Vec::new(),
             within: Vec::new(),
         },
@@ -458,6 +479,10 @@ fn raster(
     }
     .build()
     .map_err(|error| failed(error.to_string()))?;
+    // Into the empty field: triangles find their place among what is there.
+    if let Some((columns, slope)) = input.columns {
+        columns.fill(grid, &mut field, input.base, slope);
+    }
     field
         .rasterize_triangles(&input.mesh, grid.step)
         .map_err(|error| failed(error.to_string()))?;
