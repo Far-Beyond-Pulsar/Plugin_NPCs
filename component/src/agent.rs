@@ -5,6 +5,7 @@
 //! walk, anything else by moving its object over the ground.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use atomic_refcell::{AtomicRefCell, AtomicRefMut};
 use engine_class_derive::{engine_class, world_component};
@@ -25,15 +26,17 @@ use pulsar_world_registry::pulsar_script_vm::{EventDecl, EventField, Type};
 use pulsar_world_registry::{
     ComponentEventRegistration, queue_component_event, set_component_property,
 };
-use rayon::iter::{IndexedParallelIterator, IntoParallelIterator, ParallelIterator};
+use rayon::iter::{IndexedParallelIterator, IntoParallelRefMutIterator, ParallelIterator};
 use rayon::slice::ParallelSliceMut;
 use serde_json::json;
 
 use crate::components::NAV_LINK_CLASS_NAME;
 use crate::navigation::{self, Navigation, REACH};
 use search::{LOOK_AGAIN, Shared, search};
+use turns::{Turns, nowhere};
 
 mod search;
+mod turns;
 
 pub const NAV_AGENT_CLASS_NAME: &str = "NavAgentComponent";
 const CHARACTER: &str = "CharacterComponent";
@@ -314,6 +317,11 @@ pub fn status(world: &World, instance: Entity) -> Status {
         .unwrap_or_default()
 }
 
+pub(crate) fn is_moving(world: &World, instance: Entity) -> bool {
+    let going = world.get::<OnItsWay>(instance);
+    going.is_some_and(|going| going.0.borrow().status == Status::Moving)
+}
+
 /// The points ahead of the agent of `instance`, for whoever draws them.
 pub fn ahead(world: &World, instance: Entity) -> Vec<DVec3> {
     world
@@ -325,6 +333,7 @@ pub fn ahead(world: &World, instance: Entity) -> Vec<DVec3> {
 /// What the agents of a level keep from one frame to the next, together.
 #[derive(Default)]
 pub(crate) struct Together {
+    turns: Turns,
     shared: Shared,
     others: Others,
 }
@@ -345,6 +354,10 @@ impl Default for Others {
 }
 
 struct Walker<'w> {
+    /// Its number among all agents.
+    who: usize,
+    /// Since it moved last.
+    seconds: f64,
     instance: Entity,
     owner: Entity,
     agent: &'w NavAgentComponent,
@@ -402,25 +415,30 @@ pub fn drive(world: &mut World, seconds: f32) {
 
 /// A frame of everyone on every core.
 fn go_on(world: &World, navigation: &Navigation, seconds: f32) -> Vec<Done> {
-    let (mut walkers, (all, doing)) = gather(world, navigation, seconds);
-    if walkers.is_empty() {
-        return Vec::new();
-    }
     let together = &mut *navigation.together.lock();
-    let (shared, others) = (&mut together.shared, &mut together.others);
+    let (turns, shared) = (&mut together.turns, &mut together.shared);
+    turns.follow(world);
+    let mut walkers = gather(world, navigation, turns, f64::from(seconds));
+    let (all, doing) = turns
+        .slots
+        .iter()
+        .map(|slot| (slot.one, slot.doing))
+        .unzip();
+    let others = &mut together.others;
     let (crowd, ()) = rayon::join(
         || crowd(world, others, all, seconds),
         || search(world, navigation, shared, &mut walkers, seconds),
     );
     let everyone = Everyone { crowd, doing };
     profiling::profile_scope!("NPCs::Steps");
-    let chunks = walkers.par_chunks_mut(TOGETHER).enumerate();
-    chunks
-        .map(|(chunk, walkers)| {
-            let first = chunk * TOGETHER;
-            step(world, navigation, &everyone, first, walkers, seconds)
-        })
-        .collect()
+    let done: Vec<Done> = walkers
+        .par_chunks_mut(TOGETHER)
+        .map(|walkers| step(world, navigation, &everyone, turns, walkers))
+        .collect();
+    for (who, one, doing, pause) in done.iter().flat_map(|done| &done.turns) {
+        turns.set(*who, *one, *doing, *pause);
+    }
+    done
 }
 
 /// Tell those who want to know of an object that an agent moves where it goes,
@@ -480,25 +498,41 @@ fn give_up(world: &mut World, why: &str) {
     }
 }
 
-/// The walkers, and in the same order what the others need to know of each.
-type Gathered<'w> = (Vec<Walker<'w>>, (Vec<One>, Vec<Doing>));
-
-fn gather<'w>(world: &'w World, navigation: &Navigation, seconds: f32) -> Gathered<'w> {
+/// Those whose turn it is.
+fn gather<'w>(
+    world: &'w World,
+    navigation: &Navigation,
+    turns: &mut Turns,
+    seconds: f64,
+) -> Vec<Walker<'w>> {
     profiling::profile_scope!("NPCs::Gather");
-    let found: Vec<_> = world
-        .query::<(&NavAgentComponent, &ComponentOwner, &OnItsWay)>()
-        .filter(|(_, (_, link, _))| link.is_enabled())
-        .collect();
-    let found = found.into_par_iter().with_min_len(TOGETHER);
-    found
-        .map(|(instance, (agent, link, going))| {
-            let owner = link.entity();
-            let mut walker = Walker::new(world, navigation, instance, agent, owner, going);
-            walker.look(navigation, seconds);
-            let seen = walker.seen();
-            (walker, seen)
-        })
-        .unzip()
+    let gone = AtomicBool::new(false);
+    let slots = turns.slots.par_iter_mut().enumerate();
+    let slots = slots.with_min_len(TOGETHER);
+    let walkers = slots.filter_map(|(who, slot)| {
+        let waited = slot.pass(seconds)?;
+        let instance = slot.instance;
+        let agent = world.get::<NavAgentComponent>(instance);
+        let link = world.get::<ComponentOwner>(instance);
+        let Some(((agent, link), going)) = agent.zip(link).zip(world.get::<OnItsWay>(instance))
+        else {
+            gone.store(true, Ordering::Relaxed);
+            slot.one = nowhere();
+            return None;
+        };
+        if !link.is_enabled() {
+            (slot.one, slot.doing) = (nowhere(), Doing::default());
+            return None;
+        }
+        let mut walker = Walker::new(world, navigation, instance, agent, link.entity(), going);
+        (walker.who, walker.seconds) = (who, waited);
+        walker.look(navigation);
+        (slot.one, slot.doing) = walker.seen();
+        Some(walker)
+    });
+    let walkers = walkers.collect();
+    turns.stale = gone.into_inner();
+    walkers
 }
 
 impl<'w> Walker<'w> {
@@ -530,6 +564,8 @@ impl<'w> Walker<'w> {
             ..TransformValue::default()
         });
         Self {
+            who: 0,
+            seconds: 0.0,
             instance,
             owner,
             agent,
@@ -566,10 +602,10 @@ impl<'w> Walker<'w> {
     }
 
     /// See where it is, and how it came there.
-    fn look(&mut self, navigation: &Navigation, seconds: f32) {
+    fn look(&mut self, navigation: &Navigation) {
         let going = &mut *self.going;
         going.velocity = going.before.map_or(DVec2::ZERO, |before| {
-            flat(self.position - before) / f64::from(seconds)
+            flat(self.position - before) / self.seconds
         });
         if going.before.replace(self.position).is_none() {
             // Not all of a crowd in the same frame.
@@ -626,17 +662,17 @@ fn has_class(world: &World, owner: Entity, class: &str) -> bool {
     })
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Doing {
     is_going: bool,
     /// Where it was sent, if it stands at the end of its way.
     stands_for: Option<DVec3>,
 }
 
-/// Everyone there is to keep clear of. The walkers come first, in their order.
+/// Everyone there is to keep clear of. The agents come first, by their number.
 struct Everyone {
     crowd: Crowd,
-    /// Of the walkers.
+    /// Of the agents.
     doing: Vec<Doing>,
 }
 
@@ -669,7 +705,7 @@ impl Everyone {
     }
 }
 
-/// The walkers with the characters that nothing here moves.
+/// The agents with the characters that nothing here moves.
 fn crowd(world: &World, others: &mut Others, mut all: Vec<One>, seconds: f32) -> Crowd {
     profiling::profile_scope!("NPCs::Crowd");
     others.since += seconds;
@@ -728,22 +764,22 @@ struct Done {
     /// Characters walk by themselves: which way, and how fast they can.
     characters: Vec<(Entity, DVec2, f64)>,
     events: Vec<Event>,
+    /// How each stands now, by its number, and the seconds until its next turn.
+    turns: Vec<(usize, One, Doing, f64)>,
 }
 
-/// Move some of the walkers, from number `first` on.
+/// Move some of the walkers.
 fn step(
     world: &World,
     navigation: &Navigation,
     everyone: &Everyone,
-    first: usize,
+    turns: &Turns,
     walkers: &mut [Walker],
-    seconds: f32,
 ) -> Done {
     let mut done = Done::default();
-    let frame = f64::from(seconds);
     let (mut steps, mut asks) = (Vec::with_capacity(walkers.len()), Vec::new());
-    for (index, walker) in walkers.iter_mut().enumerate() {
-        let who = first + index;
+    for walker in walkers.iter_mut() {
+        let (who, frame) = (walker.who, walker.seconds);
         let going = &mut *walker.going;
         going.kept += frame;
         let due = going.kept + frame * 0.5 >= REACT;
@@ -753,7 +789,7 @@ fn step(
             steps.push(Step::Walk(place, going.wanted));
             continue;
         }
-        let step = aim(navigation, walker, who, everyone, frame, &mut done.events);
+        let step = aim(navigation, walker, everyone, &mut done.events);
         if let Step::Walk(_, wanted) = step {
             let going = &mut *walker.going;
             let before = std::mem::replace(&mut going.wanted, wanted);
@@ -766,6 +802,7 @@ fn step(
                     wanted,
                     speed: walker.speed,
                     slow: going.slow,
+                    hold: frame.max(REACT),
                 });
             }
         }
@@ -776,40 +813,54 @@ fn step(
     }
 
     let mut chosen = vec![DVec2::ZERO; asks.len()];
+    let number = |who: usize| walkers.binary_search_by_key(&who, |walker| walker.who).ok();
     let wall = |ask: &Ask| {
-        let walker = &walkers[ask.who - first];
+        let walker = &walkers[number(ask.who)?];
         let mesh = navigation.mesh(walker.body?)?;
         // The navmesh ends a radius before the wall.
         let from = mesh.rim(walker.going.place?, WALL)?;
         Some(from + from.normalize_or_zero() * walker.radius)
     };
-    let hold = frame.max(REACT);
-    everyone.crowd.steer(&asks, hold, wall, &mut chosen);
-    for (ask, chosen) in asks.iter().zip(chosen) {
-        walkers[ask.who - first].going.chosen = chosen;
+    everyone.crowd.steer(&asks, wall, &mut chosen);
+    let mut told = asks.iter().zip(chosen).peekable();
+    for walker in walkers.iter_mut() {
+        if let Some((_, chosen)) = told.next_if(|(ask, _)| ask.who == walker.who) {
+            walker.going.chosen = chosen;
+        }
     }
 
     let mut moves = Vec::with_capacity(walkers.len());
-    for (index, (walker, step)) in walkers.iter_mut().zip(steps).enumerate() {
+    for (walker, step) in walkers.iter_mut().zip(steps) {
         let act = match step {
             Step::Do(act) => act,
             Step::Walk(here, wanted) => {
                 let mesh = walker.body.and_then(|body| navigation.mesh(body));
                 mesh.map_or(Act::Nothing, |mesh| {
-                    step_on(mesh, walker, first + index, everyone, here, wanted, frame)
+                    step_on(mesh, walker, everyone, here, wanted)
                 })
             }
         };
         report(walker, &mut done.events);
+        let (mut one, doing) = walker.seen();
+        one.mover.velocity = walker.going.pace;
         match act {
-            Act::Nothing => {}
+            Act::Nothing => one.mover.velocity = DVec2::ZERO,
             Act::Walk { velocity, speed } => {
                 done.characters.push((walker.owner, velocity, speed));
             }
             Act::Place { at, facing } => {
-                moves.push(pose(world, walker, at, facing, seconds));
+                one.mover.position = flat(at);
+                one.floor = at.y - walker.going.lift;
+                moves.push(pose(world, walker, at, facing));
             }
         }
+        let is_going = walker.going.goal.is_some() || one.mover.velocity != DVec2::ZERO;
+        let pause = if walker.going.is_character {
+            0.0
+        } else {
+            turns.pause(walker.position, is_going.then_some(walker.speed))
+        };
+        done.turns.push((walker.who, one, doing, pause));
     }
     write_transforms(world, &moves);
     done
@@ -819,11 +870,10 @@ fn step(
 fn aim(
     navigation: &Navigation,
     walker: &mut Walker,
-    index: usize,
     everyone: &Everyone,
-    seconds: f64,
     events: &mut Vec<Event>,
 ) -> Step {
+    let (who, seconds) = (walker.who, walker.seconds);
     let (speed, close) = (walker.speed, walker.close);
     let going = &mut *walker.going;
     let Some(mesh) = walker.body.and_then(|body| navigation.mesh(body)) else {
@@ -873,7 +923,7 @@ fn aim(
                 wanted = flat(to - here.point).normalize_or_zero() * slowing;
                 // Around a goal others already stand on.
                 let near = left < walker.radius * 3.0 + close;
-                if going.slow >= 1.5 && (near || everyone.joins_others(index, going.aim)) {
+                if going.slow >= 1.5 && (near || everyone.joins_others(who, going.aim)) {
                     end_of_way(going);
                 }
             }
@@ -912,18 +962,17 @@ fn aim(
 fn step_on(
     mesh: &Navmesh,
     walker: &mut Walker,
-    index: usize,
     everyone: &Everyone,
     here: Place,
     wanted: DVec2,
-    seconds: f64,
 ) -> Act {
+    let (who, seconds) = (walker.who, walker.seconds);
     let going = &mut *walker.going;
     let mut velocity = going.chosen;
     going.slow = patience(going.slow, going.velocity, wanted, seconds);
     going.stuck = if going.slow < 2.0 {
         0.0
-    } else if everyone.is_in_a_crowd(index) {
+    } else if everyone.is_in_a_crowd(who) {
         going.stuck + seconds as f32 * (GIVE_UP / GIVE_UP_IN_A_CROWD)
     } else {
         going.stuck + seconds as f32
@@ -992,19 +1041,13 @@ fn report(walker: &mut Walker, events: &mut Vec<Event>) {
 }
 
 /// The transform, under its parent, that puts a walker's object there.
-fn pose(
-    world: &World,
-    walker: &Walker,
-    at: DVec3,
-    facing: DVec2,
-    seconds: f32,
-) -> (Entity, TransformValue) {
+fn pose(world: &World, walker: &Walker, at: DVec3, facing: DVec2) -> (Entity, TransformValue) {
     let mut pose = walker.pose;
     pose.position = at.to_array();
     if facing.length() > 0.01 {
         let wanted = (-facing.x).atan2(-facing.y).to_degrees() as f32;
         let turn = (wanted - pose.rotation[1] + 180.0).rem_euclid(360.0) - 180.0;
-        let most = walker.agent.turn_rate.max(0.0) * seconds;
+        let most = walker.agent.turn_rate.max(0.0) * walker.seconds as f32;
         pose.rotation[1] += turn.clamp(-most, most);
     }
     if walker.has_parent {

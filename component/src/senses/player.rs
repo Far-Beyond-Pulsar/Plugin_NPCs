@@ -13,7 +13,11 @@ pub const PLAYER_TEAM: &str = "Player";
 
 /// Which of the level's objects the player plays, as they come.
 #[derive(Default)]
-pub(super) struct Players(Option<ChangeCursor>);
+pub(super) struct Players {
+    cursor: Option<ChangeCursor>,
+    /// All that are there.
+    pub objects: Vec<Entity>,
+}
 
 impl Players {
     /// Those who came since this was last asked and cannot be noticed yet.
@@ -22,13 +26,13 @@ impl Players {
             return Vec::new();
         };
         let mut changes = Vec::new();
-        let known = self.0.as_mut().is_some_and(|cursor| {
+        let known = self.cursor.as_mut().is_some_and(|cursor| {
             world.read_changes(cursor, &mut changes) != ChangeRead::Overflowed
         });
         let played: Vec<Entity> = if known {
             changes.iter().map(|change| change.entity).collect()
         } else {
-            self.0 = Some(world.open_change_cursor_id(class));
+            self.cursor = Some(world.open_change_cursor_id(class));
             let all = world.query::<&attachments::ComponentMeta>();
             all.filter(|(_, meta)| meta.class_name == PLAYED)
                 .map(|(instance, _)| instance)
@@ -37,15 +41,20 @@ impl Players {
         let objects = played
             .into_iter()
             .filter_map(|instance| attachments::owner_of(world, instance));
-        let mut objects: Vec<Entity> = objects
-            .filter(|&object| {
-                let instances = attachments::instances(world, object).into_iter();
-                let mut known = instances.map(|i| world.get::<NoticeableComponent>(i));
-                !known.any(|noticeable| noticeable.is_some())
-            })
-            .collect();
+        let mut objects: Vec<Entity> = objects.collect();
         objects.sort_unstable_by_key(|object| object.bits());
         objects.dedup();
+        self.objects.retain(|&object| world.is_alive(object));
+        for &object in &objects {
+            if !self.objects.contains(&object) {
+                self.objects.push(object);
+            }
+        }
+        objects.retain(|&object| {
+            let instances = attachments::instances(world, object).into_iter();
+            let mut known = instances.map(|i| world.get::<NoticeableComponent>(i));
+            !known.any(|noticeable| noticeable.is_some())
+        });
         objects
     }
 }

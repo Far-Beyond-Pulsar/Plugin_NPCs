@@ -42,6 +42,9 @@ pub struct Behaviors {
     revision: u64,
     /// Read, and not yet handed to the script runtime.
     modules: Vec<Module>,
+    /// Seconds the level's NPCs have been deciding.
+    pub clock: f64,
+    pub frame: u64,
 }
 
 impl Behaviors {

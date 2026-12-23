@@ -1,12 +1,14 @@
 //! Running a behavior on an NPC.
 //!
-//! [`think`] is called in the game's script phase, once a frame: it reads the
-//! behaviors asked for, tells each NPC's tree what ended, lets it decide, and
-//! starts the tasks it chose. What the tasks do is in [`crate::tasks`].
+//! [`think`] is called in the game's script phase, once a frame. It finds on all
+//! cores the NPCs to whom something happened; for those it tells the tree what
+//! ended, lets it decide and starts the tasks it chose. What the tasks do is in [`crate::tasks`].
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use engine_backend::scene::game_hooks::ScriptHost;
 use engine_class_derive::{engine_class, world_component};
@@ -22,14 +24,29 @@ use pulsar_scene_model::world_ext::SceneWorldExt;
 use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::ComponentEventRegistration;
 use pulsar_world_registry::pulsar_script_vm::{EventDecl, EventField, Type};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
 use crate::behaviors::{Behaviors, Outcome};
 use crate::senses;
-use crate::tasks::{Game, Tasks};
+use crate::tasks::{self, Game, Tasks};
 
 pub const AI_CONTROLLER_CLASS_NAME: &str = "AiControllerComponent";
+
+/// What deciding may take of a frame. When more has happened than that is
+/// enough for, those who waited longest go first.
+const BUDGET: Duration = Duration::from_micros(1500);
+/// How many decide between two looks at the clock.
+const AT_LEAST: usize = 16;
+/// How many are asked in one go whether they have something to decide.
+const TOGETHER: usize = 256;
+/// Every NPC is looked over once in this many of its turns: its components may have
+/// changed.
+const LOOKED_OVER: u64 = 32;
+/// Of more NPCs than this, each is asked in one of [`TURNS`] frames.
+const FEW: usize = 1000;
+const TURNS: usize = 3;
 
 pulsar_world_registry::asset_path_type! {
     /// A behavior file.
@@ -248,6 +265,13 @@ pub struct Brain {
     early: Vec<(String, Value)>,
     /// Why it does not run.
     pub problem: Option<String>,
+    /// When it last decided.
+    at: f64,
+    /// Its object's agent and senses then.
+    agent: Option<Entity>,
+    senses: Option<Entity>,
+    /// The revision of the senses that `runner` knows of.
+    known: AtomicU32,
 }
 
 impl Brain {
@@ -360,24 +384,42 @@ pub fn file_changed(world: &mut World, path: &Path) -> usize {
         .map_or(0, |(_, here)| here.0.clone().lock().changed(path))
 }
 
-/// Let every NPC decide. Call it once a frame, where scripts run.
+/// Let the NPCs decide to whom something happened. Call it once a frame, where
+/// scripts run.
 pub fn think(world: &mut World, scripts: &mut dyn ScriptHost, seconds: f32) {
     senses::look(world, seconds);
     profiling::profile_scope!("NPCs::Behaviors");
-    let controllers: Vec<(Entity, Entity, bool)> = world
-        .query::<(&AiControllerComponent, &ComponentOwner)>()
-        .map(|(instance, (_, link))| (instance, link.entity(), link.is_enabled()))
-        .collect();
-    let Some(&(home, ..)) = controllers.first() else {
+    let Some((home, _)) = world.query::<&AiControllerComponent>().next() else {
         return;
     };
+    let seconds = f64::from(seconds);
     let shared = behaviors(world, home);
     let mut shared = shared.lock();
-    for (instance, owner, enabled) in controllers {
-        if world.get::<Brain>(instance).is_none() {
+    shared.clock += seconds;
+    shared.frame += 1;
+    let now = Now {
+        clock: shared.clock,
+        seconds,
+        frame: shared.frame,
+        revision: shared.revision(),
+    };
+    if world.query::<&AiControllerComponent>().count() != world.query::<&Brain>().count() {
+        let all = world.query::<&AiControllerComponent>();
+        let new = all.map(|(instance, _)| instance);
+        let new: Vec<Entity> = new
+            .filter(|&instance| world.get::<Brain>(instance).is_none())
+            .collect();
+        for instance in new {
             let _ = with_brain(world, instance, |_| {});
         }
-        let Some(mut held) = world.get_mut::<Brain>(instance) else {
+    }
+    let list = who_is_due(world, &now);
+    let started = Instant::now();
+    for (index, due) in list.into_iter().enumerate() {
+        if index % AT_LEAST == 0 && index > 0 && started.elapsed() > BUDGET {
+            break;
+        }
+        let Some(mut held) = world.get_mut::<Brain>(due.instance) else {
             continue;
         };
         let mut brain = std::mem::take(&mut *held);
@@ -385,25 +427,109 @@ pub fn think(world: &mut World, scripts: &mut dyn ScriptHost, seconds: f32) {
         let mut game = Game {
             world: &mut *world,
             scripts: &mut *scripts,
-            instance,
-            owner,
+            instance: due.instance,
+            owner: due.owner,
         };
-        step(
-            &mut game,
-            &mut brain,
-            &mut shared,
-            enabled,
-            f64::from(seconds),
-        );
+        step(&mut game, &mut brain, &mut shared, due.enabled, &now);
         // A task may have asked for something of its own NPC meanwhile.
-        if let Some(mut held) = world.get_mut::<Brain>(instance) {
+        if let Some(mut held) = world.get_mut::<Brain>(due.instance) {
             brain.early.append(&mut held.early);
             *held = brain;
         }
     }
 }
 
-fn step(game: &mut Game, brain: &mut Brain, shared: &mut Behaviors, enabled: bool, seconds: f64) {
+/// The moment NPCs decide in.
+struct Now {
+    clock: f64,
+    /// Since the last frame.
+    seconds: f64,
+    frame: u64,
+    /// The state of the behaviors' files.
+    revision: u64,
+}
+
+struct Due {
+    instance: Entity,
+    owner: Entity,
+    enabled: bool,
+    since: f64,
+}
+
+/// Those who have something to decide, who waited longest first.
+fn who_is_due(world: &World, now: &Now) -> Vec<Due> {
+    profiling::profile_scope!("NPCs::WhoIsDue");
+    let all: Vec<_> = world
+        .query::<(&AiControllerComponent, &ComponentOwner, &Brain)>()
+        .collect();
+    let turns = if all.len() > FEW { TURNS } else { 1 };
+    let turn = now.frame as usize % turns;
+    let all = all.into_par_iter().with_min_len(TOGETHER).enumerate();
+    let all = all.filter(|(n, (_, (.., brain)))| n % turns == turn || brain.tasks.is_busy());
+    let mut due: Vec<Due> = all
+        .map(|(_, one)| one)
+        .filter(|(_, (controller, link, brain))| {
+            brain.is_due(world, controller, link.entity(), link.is_enabled(), now)
+        })
+        .map(|(instance, (_, link, brain))| Due {
+            instance,
+            owner: link.entity(),
+            enabled: link.is_enabled(),
+            since: brain.at,
+        })
+        .collect();
+    due.sort_by(|a, b| a.since.total_cmp(&b.since));
+    due
+}
+
+impl Brain {
+    /// Whether [`step`] would do anything.
+    fn is_due(
+        &self,
+        world: &World,
+        controller: &AiControllerComponent,
+        owner: Entity,
+        enabled: bool,
+        now: &Now,
+    ) -> bool {
+        let wanted = self.wanted.as_deref();
+        let file = wanted.unwrap_or_else(|| controller.behavior_asset.trim());
+        let runs = enabled && self.asked && !file.is_empty();
+        let stale = self.again || self.file != file || self.revision != now.revision;
+        let Some(runner) = &self.runner else {
+            return runs && (stale || self.problem.is_none());
+        };
+        let elapsed = now.clock - self.at;
+        if !runs
+            || stale
+            || !self.early.is_empty()
+            || runner.is_due(elapsed)
+            || self.tasks.is_due(world, self.agent, now.clock)
+        {
+            return true;
+        }
+        if (now.frame / TURNS as u64 + owner.bits()) % LOOKED_OVER == 0
+            && (self.agent, self.senses)
+                != (tasks::agent_of(world, owner), senses::of(world, owner))
+        {
+            return true;
+        }
+        let Some(senses) = self.senses else {
+            return false;
+        };
+        let known = senses::revision(world, senses);
+        if self.known.swap(known, Ordering::Relaxed) == known {
+            return false;
+        }
+        let memory = runner.tree().memory.iter().zip(runner.memory());
+        memory.into_iter().any(|(slot, before)| {
+            let sense = slot.sense.as_deref();
+            sense.is_some_and(|sense| senses::fill(world, owner, sense, slot.value_type) != *before)
+        })
+    }
+}
+
+fn step(game: &mut Game, brain: &mut Brain, shared: &mut Behaviors, enabled: bool, now: &Now) {
     let Some(controller) = game.world.get::<AiControllerComponent>(game.instance) else {
         return;
     };
@@ -433,6 +559,9 @@ fn step(game: &mut Game, brain: &mut Brain, shared: &mut Behaviors, enabled: boo
                         tracing::warn!("{}: {error}", module.path.display());
                     }
                 }
+                if brain.runner.is_none() {
+                    brain.at = now.clock - now.seconds;
+                }
                 begin(game, brain, &file, outcome, shared.revision());
             }
         }
@@ -445,6 +574,11 @@ fn step(game: &mut Game, brain: &mut Brain, shared: &mut Behaviors, enabled: boo
             tracing::warn!("{file}: {error}");
         }
     }
+    brain.agent = tasks::agent_of(game.world, game.owner);
+    brain.senses = senses::of(game.world, game.owner);
+    if let Some(senses) = brain.senses {
+        *brain.known.get_mut() = senses::revision(game.world, senses);
+    }
     for slot in 0..runner.tree().memory.len() {
         let known = &runner.tree().memory[slot];
         if let Some(sense) = known.sense.as_deref() {
@@ -452,10 +586,11 @@ fn step(game: &mut Game, brain: &mut Brain, shared: &mut Behaviors, enabled: boo
             runner.set(slot, value);
         }
     }
-    brain
-        .tasks
-        .ended(game, seconds, |run, ok| runner.finish(run, ok));
-    runner.update(seconds, &mut brain.tasks.host(game));
+    let elapsed = now.clock - brain.at;
+    brain.at = now.clock;
+    let tasks = &mut brain.tasks;
+    tasks.ended(game, now.clock, elapsed, |run, ok| runner.finish(run, ok));
+    runner.update(elapsed, &mut brain.tasks.host(game));
     if runner.is_too_busy() {
         tracing::warn!(
             "{file} never waits: it does more in one frame than it may, and goes on in the next"

@@ -19,7 +19,7 @@ use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::queue_component_event;
 use rayon::prelude::*;
 
-use super::player::{self, Players};
+use super::player::{self, PLAYER_TEAM, Players};
 use super::{
     HEARD, Known, LOST, Mind, NoticeableComponent, Noticed, SENSED, SensesComponent, place,
 };
@@ -36,6 +36,9 @@ const TOGETHER: usize = 32;
 /// look, and as many of the others in turns.
 const MINDED: usize = 24;
 const NEAREST: usize = 4;
+/// Teams that are kept apart, so that nobody looks through their own; those of
+/// further teams are kept together.
+const SIDES: usize = 16;
 /// Those it remembers.
 const KNOWN: usize = 32;
 /// Noises that are kept, and for how many seconds: until all have listened.
@@ -69,6 +72,8 @@ struct Shared {
     clock: f64,
     noises: VecDeque<Made>,
     players: Players,
+    /// Where the players and their friends are.
+    watching: Vec<DVec3>,
 }
 
 /// A team's name as a number; 0 without one.
@@ -82,10 +87,6 @@ fn team(name: &str) -> Team {
     let mut hash = crate::solids::Hash::default();
     hash.write(name.as_bytes());
     hash.finish().max(1)
-}
-
-fn is_enemy(mine: Team, other: Team) -> bool {
-    mine != 0 && other != 0 && mine != other
 }
 
 /// Where the level's senses are; `None` where nothing has any.
@@ -108,6 +109,12 @@ fn shared(world: &mut World) -> Option<Entity> {
 pub(super) fn clock(world: &World) -> f64 {
     let shared = world.query::<&Shared>().next();
     shared.map_or(0.0, |(_, shared)| shared.clock)
+}
+
+/// Where the players and their friends are, as far as NPCs know.
+pub(crate) fn players(world: &World) -> Vec<DVec3> {
+    let shared = world.query::<&Shared>().next();
+    shared.map_or_else(Vec::new, |(_, shared)| shared.watching.clone())
 }
 
 /// Let those who are near enough hear it.
@@ -137,13 +144,21 @@ struct Other {
     body: DVec3,
 }
 
+/// Those of one team, or of all teams without one of their own.
+struct Side {
+    team: Option<Team>,
+    /// The number of the first in [`Scene::others`].
+    first: usize,
+    /// Their teams and how high their bodies are, by where they are.
+    there: Squares<(Team, f64), 8>,
+}
+
 /// What everyone looks at.
 struct Scene<'w> {
     world: &'w World,
     clock: f64,
     others: Vec<Other>,
-    /// The teams of `others` and how high their bodies are, by where they are.
-    there: Squares<(Team, f64), 8>,
+    sides: Vec<Side>,
     noises: Vec<Made>,
     heard: Squares<(), 8>,
     physics: Option<&'w dyn Physics>,
@@ -172,6 +187,7 @@ pub fn look(world: &mut World, seconds: f32) {
     for object in players.new_ones(world) {
         player::make_noticeable(world, object);
     }
+    let objects = players.objects.clone();
     let (mut before, mut clock, mut noises) = (0.0, 0.0, Vec::new());
     if let Some(mut shared) = world.get_mut::<Shared>(home) {
         before = shared.clock;
@@ -196,13 +212,23 @@ pub fn look(world: &mut World, seconds: f32) {
         let wait = (index % 16) as f64 / 16.0 * LOOK_EVERY;
         world.insert(instance, Noticed::new(clock + wait, before));
     }
-    for (on, name, who) in everyone(world, clock, noises) {
+    let (events, watching) = everyone(world, clock, noises, &objects);
+    if let (Some(watching), Some(mut shared)) = (watching, world.get_mut::<Shared>(home)) {
+        shared.watching = watching;
+    }
+    for (on, name, who) in events {
         queue_component_event(world, on, name, vec![DynValue::U64(who.bits())]);
     }
 }
 
-/// The looks of a frame, and what they lead to.
-fn everyone(world: &World, clock: f64, noises: Vec<Made>) -> Vec<Event> {
+/// The looks of a frame, and what they lead to; and where the players and
+/// their friends are, when anyone looked.
+fn everyone(
+    world: &World,
+    clock: f64,
+    noises: Vec<Made>,
+    players: &[Entity],
+) -> (Vec<Event>, Option<Vec<DVec3>>) {
     let mut due: Vec<Looker> = world
         .query::<(&SensesComponent, &ComponentOwner, &Noticed)>()
         .filter_map(|(instance, (senses, link, noticed))| {
@@ -216,12 +242,18 @@ fn everyone(world: &World, clock: f64, noises: Vec<Made>) -> Vec<Event> {
         })
         .collect();
     if due.is_empty() {
-        return Vec::new();
+        return (Vec::new(), None);
     }
     due.sort_unstable_by(|a, b| a.mind.next_look.total_cmp(&b.mind.next_look));
     let navigation = navigation::of(world);
     let navigation = navigation.as_ref().map(|navigation| navigation.read());
-    let (others, there) = others(world);
+    let (others, sides) = others(world);
+    let friends = sides
+        .iter()
+        .find(|side| side.team == Some(team(PLAYER_TEAM)));
+    let friends = friends.map_or(&[][..], |side| &others[side.first..][..side.there.len()]);
+    let mut watching: Vec<DVec3> = friends.iter().map(|other| other.at).collect();
+    watching.extend(players.iter().filter_map(|&player| place(world, player)));
     let places: Vec<(DVec2, ())> = (noises.iter())
         .map(|made| (flat(made.noise.at), ()))
         .collect();
@@ -229,7 +261,7 @@ fn everyone(world: &World, clock: f64, noises: Vec<Made>) -> Vec<Event> {
         world,
         clock,
         others,
-        there,
+        sides,
         noises,
         heard: Squares::new(&places),
         physics: physics_api::world::of(world),
@@ -253,23 +285,37 @@ fn everyone(world: &World, clock: f64, noises: Vec<Made>) -> Vec<Event> {
             break;
         }
     }
-    events
+    (events, Some(watching))
 }
 
 fn flat(at: DVec3) -> DVec2 {
     DVec2::new(at.x, at.z)
 }
 
-/// Everyone who can be seen, and where.
-fn others(world: &World) -> (Vec<Other>, Squares<(Team, f64), 8>) {
+/// Everyone who can be an enemy, team by team.
+fn others(world: &World) -> (Vec<Other>, Vec<Side>) {
     profiling::profile_scope!("NPCs::WhoIsThere");
-    let found: Vec<_> = world
-        .query::<(&NoticeableComponent, &ComponentOwner)>()
-        .filter(|(_, (noticeable, link))| noticeable.visible && link.is_enabled())
-        .collect();
+    let mut sizes: Vec<(Team, usize)> = Vec::new();
+    let mut found = Vec::new();
+    for (_, (noticeable, link)) in world.query::<(&NoticeableComponent, &ComponentOwner)>() {
+        let team = team(&noticeable.team);
+        if !noticeable.visible || team == 0 || !link.is_enabled() {
+            continue;
+        }
+        let known = sizes.iter().position(|&(known, _)| known == team);
+        let side = known.unwrap_or_else(|| {
+            if sizes.len() <= SIDES {
+                sizes.push((team, 0));
+            }
+            sizes.len() - 1
+        });
+        sizes[side].1 += 1;
+        found.push((side, team, noticeable, link));
+    }
+    found.sort_by_key(|&(side, ..)| side);
     let found = found.into_par_iter().with_min_len(BATCH);
     let (others, places): (Vec<Other>, Vec<_>) = found
-        .map(|(_, (noticeable, link))| {
+        .map(|(_, team, noticeable, link)| {
             let object = link.entity();
             // Nobody is near who is nowhere.
             let at = place(world, object).unwrap_or(DVec3::NAN);
@@ -280,17 +326,28 @@ fn others(world: &World) -> (Vec<Other>, Squares<(Team, f64), 8>) {
                 eyes: up(noticeable.eye_height),
                 body: up(noticeable.body_height),
             };
-            let what = (team(&noticeable.team), other.body.y);
+            let what = (team, other.body.y);
             (other, (flat(at), what))
         })
         .unzip();
-    let there = Squares::new(&places);
-    (others, there)
+    let mut first = 0;
+    let sides = sizes.into_iter().enumerate().map(|(side, (team, count))| {
+        let from = first;
+        first += count;
+        Side {
+            team: (side < SIDES).then_some(team),
+            first: from,
+            there: Squares::new(&places[from..from + count]),
+        }
+    });
+    let sides = sides.collect();
+    (others, sides)
 }
 
 impl Looker<'_> {
     fn look(&mut self, scene: &Scene, events: &mut Vec<Event>) {
         self.mind.next_look = scene.clock + LOOK_EVERY;
+        self.mind.revision = self.mind.revision.wrapping_add(1);
         let Some(matrix) = world_matrix_of(scene.world, self.owner) else {
             return;
         };
@@ -334,17 +391,20 @@ impl Looker<'_> {
             .to_radians()
             .cos();
         let mut found: Vec<(f64, &Other)> = Vec::new();
-        scene.there.near(from, sight, |held, aside| {
-            let (other, height) = held.what;
-            let away = aside + (height - eyes.y).powi(2);
-            if is_enemy(team, other)
-                && away <= sight * sight
-                && (away <= always || facing.dot(held.at - from) >= edge * aside.sqrt())
-            {
-                found.push((away, &scene.others[held.who as usize]));
-            }
-            f64::INFINITY
-        });
+        let sides = scene.sides.iter().filter(|side| side.team != Some(team));
+        for side in sides.take_while(|_| team != 0) {
+            side.there.near(from, sight, |held, aside| {
+                let (other, height) = held.what;
+                let away = aside + (height - eyes.y).powi(2);
+                if other != team
+                    && away <= sight * sight
+                    && (away <= always || facing.dot(held.at - from) >= edge * aside.sqrt())
+                {
+                    found.push((away, &scene.others[side.first + held.who as usize]));
+                }
+                f64::INFINITY
+            });
+        }
         for count in [MINDED, NEAREST] {
             if found.len() > count {
                 found.select_nth_unstable_by(count, |a, b| a.0.total_cmp(&b.0));

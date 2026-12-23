@@ -21,6 +21,7 @@ use pulsar_world_registry::ComponentEventRegistration;
 use pulsar_world_registry::pulsar_script_vm::{EventDecl, EventField, Type};
 
 pub(crate) use look::is_clear;
+pub(crate) use look::players;
 pub use look::{Noise, look, noise};
 pub use player::PLAYER_TEAM;
 
@@ -206,6 +207,8 @@ struct Mind {
     listened: f64,
     /// Which of many it looks at next.
     turn: u32,
+    /// Moves when what it knows may have changed.
+    revision: u32,
 }
 
 impl Mind {
@@ -230,8 +233,22 @@ fn with_mind(world: &mut World, instance: Entity, change: impl FnOnce(&mut Mind)
         world.insert(instance, Noticed::new(clock, clock));
     }
     if let Some(noticed) = world.get::<Noticed>(instance) {
-        change(&mut noticed.0.borrow_mut());
+        let mut mind = noticed.0.borrow_mut();
+        mind.revision = mind.revision.wrapping_add(1);
+        change(&mut mind);
     }
+}
+
+/// The senses `object` has.
+pub(crate) fn of(world: &World, object: Entity) -> Option<Entity> {
+    let all = attachments::enabled_components_of::<SensesComponent>(world, object);
+    all.first().map(|&(instance, _)| instance)
+}
+
+/// Moves when what the senses on `instance` know may have changed.
+pub(crate) fn revision(world: &World, instance: Entity) -> u32 {
+    let noticed = world.get::<Noticed>(instance);
+    noticed.map_or(0, |noticed| noticed.0.borrow().revision)
 }
 
 pub(crate) fn place(world: &World, object: Entity) -> Option<DVec3> {
@@ -282,10 +299,7 @@ pub fn known(world: &World, object: Entity) -> Knowledge {
 
 /// What the senses of `object` keep in a memory value filled by `sense`.
 pub fn fill(world: &World, object: Entity, sense: &str, value_type: ValueType) -> Value {
-    let found = attachments::enabled_components_of::<SensesComponent>(world, object)
-        .into_iter()
-        .next();
-    let Some(noticed) = found.and_then(|(instance, _)| world.get::<Noticed>(instance)) else {
+    let Some(noticed) = of(world, object).and_then(|senses| world.get::<Noticed>(senses)) else {
         return Value::None;
     };
     let mind = noticed.0.borrow();

@@ -40,7 +40,8 @@ enum Doing {
         route: Entity,
         at: usize,
         back: bool,
-        wait: f64,
+        /// It stands at a point until then.
+        until: Option<f64>,
         running: bool,
     },
     Look(Goal),
@@ -71,11 +72,35 @@ impl Tasks {
         Playing { tasks: self, game }
     }
 
-    /// Go on with what goes on, and say what ended.
-    pub fn ended(&mut self, game: &mut Game, seconds: f64, mut say: impl FnMut(RunId, bool)) {
+    /// Whether something of it goes on in every frame.
+    pub fn is_busy(&self) -> bool {
+        let mut running = self.running.values();
+        running.any(|doing| !matches!(doing, Doing::Move | Doing::Route { .. }))
+    }
+
+    /// Whether something of it has to go on, or has ended. `agent` is the
+    /// NPC's.
+    pub fn is_due(&self, world: &World, agent: Option<Entity>, clock: f64) -> bool {
+        let walks = || agent.is_some_and(|agent| agent::is_moving(world, agent));
+        self.running.values().any(|doing| match doing {
+            Doing::Move => !walks(),
+            Doing::Route { until, .. } => until.map_or_else(|| !walks(), |end| clock >= end),
+            Doing::Look(_) | Doing::Montage(_) | Doing::Graph(_) => true,
+        })
+    }
+
+    /// Go on with what goes on, and say what ended. `clock` is the time, and
+    /// `seconds` have passed since it was last asked.
+    pub fn ended(
+        &mut self,
+        game: &mut Game,
+        clock: f64,
+        seconds: f64,
+        mut say: impl FnMut(RunId, bool),
+    ) {
         let home = self.home;
-        self.running
-            .retain(|&run, doing| match go_on(doing, game, home, seconds) {
+        self.running.retain(
+            |&run, doing| match go_on(doing, game, home, clock, seconds) {
                 Some(ok) => {
                     if let Doing::Graph(id) = doing {
                         game.scripts.end(game.world, id);
@@ -84,33 +109,40 @@ impl Tasks {
                     false
                 }
                 None => true,
-            });
+            },
+        );
     }
 }
 
 /// How a task ended, if it did.
-fn go_on(doing: &mut Doing, game: &mut Game, home: Option<DMat4>, seconds: f64) -> Option<bool> {
+fn go_on(
+    doing: &mut Doing,
+    game: &mut Game,
+    home: Option<DMat4>,
+    clock: f64,
+    seconds: f64,
+) -> Option<bool> {
     match doing {
         Doing::Move => walked(game),
         Doing::Route {
             route,
             at,
             back,
-            wait,
+            until,
             running,
         } => {
-            if *wait > 0.0 {
-                *wait -= seconds;
-                if *wait > 0.0 {
+            if let Some(end) = *until {
+                if clock < end {
                     return None;
                 }
+                *until = None;
             } else {
                 // A point that cannot be reached is passed over.
                 walked(game)?;
                 let stay = route_of(game.world, *route)
                     .and_then(|(_, points)| Some(points.points.get(*at)?.wait));
                 if let Some(stay) = stay.filter(|&stay| stay > 0.0) {
-                    *wait = f64::from(stay);
+                    *until = Some(clock + f64::from(stay));
                     return None;
                 }
             }
@@ -136,7 +168,7 @@ fn go_on(doing: &mut Doing, game: &mut Game, home: Option<DMat4>, seconds: f64) 
             }
             let wanted = (-way.x).atan2(-way.z).to_degrees() as f32;
             let turn = (wanted - pose.rotation[1] + 180.0).rem_euclid(360.0) - 180.0;
-            let rate = agent_of(game).map_or(540.0, |(_, agent)| agent.turn_rate.max(1.0));
+            let rate = own_agent(game).map_or(540.0, |(_, agent)| agent.turn_rate.max(1.0));
             pose.rotation[1] += turn.clamp(-rate * seconds as f32, rate * seconds as f32);
             if turn.abs() > 0.01 {
                 set_world_transform(game.world, game.owner, pose);
@@ -160,7 +192,7 @@ fn go_on(doing: &mut Doing, game: &mut Game, home: Option<DMat4>, seconds: f64) 
 }
 
 fn walked(game: &Game) -> Option<bool> {
-    let (instance, _) = agent_of(game)?;
+    let (instance, _) = own_agent(game)?;
     match agent::status(game.world, instance) {
         Status::Moving => None,
         Status::Arrived => Some(true),
@@ -171,10 +203,15 @@ fn walked(game: &Game) -> Option<bool> {
 /// A task that needs something the NPC or its card has not.
 type Refused = String;
 
-fn agent_of<'w>(game: &'w Game) -> Option<(Entity, &'w NavAgentComponent)> {
-    attachments::enabled_components_of::<NavAgentComponent>(game.world, game.owner)
-        .into_iter()
-        .next()
+/// The agent `object` walks with.
+pub(crate) fn agent_of(world: &World, object: Entity) -> Option<Entity> {
+    let all = attachments::enabled_components_of::<NavAgentComponent>(world, object);
+    all.first().map(|&(instance, _)| instance)
+}
+
+fn own_agent<'w>(game: &'w Game) -> Option<(Entity, &'w NavAgentComponent)> {
+    let instance = agent_of(game.world, game.owner)?;
+    Some((instance, game.world.get(instance)?))
 }
 
 fn route_of(world: &World, object: Entity) -> Option<(Entity, PatrolRouteComponent)> {
@@ -210,7 +247,7 @@ fn goal(given: &Given, id: &str) -> Result<Goal, Refused> {
 }
 
 fn set_out(game: &mut Game, to: Goal, given: &Given) -> Result<(), Refused> {
-    let (instance, _) = agent_of(game).ok_or("the NPC has no Nav Agent to walk with")?;
+    let (instance, _) = own_agent(game).ok_or("the NPC has no Nav Agent to walk with")?;
     let stop_within = field(given, "within")
         .and_then(Value::number)
         .map(|within| within as f32);
@@ -234,7 +271,7 @@ fn go_to_spot(
     home: Option<DMat4>,
     seed: &mut u64,
 ) -> Result<(), Refused> {
-    let (_, agent) = agent_of(game).ok_or("the NPC has no Nav Agent to walk with")?;
+    let (_, agent) = own_agent(game).ok_or("the NPC has no Nav Agent to walk with")?;
     let range = field(given, "range")
         .and_then(Value::number)
         .unwrap_or(10.0);
@@ -279,7 +316,7 @@ fn walk_to_point(
     let point = points.points.get(at).ok_or("the route has no points")?;
     let matrix = route_place(game, object, home).ok_or("the route is not in the level")?;
     let to = matrix.transform_point3(DVec3::from_array(point.position.map(f64::from)));
-    let (instance, _) = agent_of(game).ok_or("the NPC has no Nav Agent to walk with")?;
+    let (instance, _) = own_agent(game).ok_or("the NPC has no Nav Agent to walk with")?;
     agent::stop(game.world, instance);
     agent::travel(
         game.world,
@@ -373,7 +410,7 @@ impl Playing<'_, '_> {
                     route,
                     at,
                     back: false,
-                    wait: 0.0,
+                    until: None,
                     running,
                 }
             }
@@ -441,7 +478,7 @@ impl Host for Playing<'_, '_> {
         let game = &mut *self.game;
         match self.tasks.running.remove(&run.0) {
             Some(Doing::Move | Doing::Route { .. }) => {
-                if let Some((instance, _)) = agent_of(game) {
+                if let Some((instance, _)) = own_agent(game) {
                     agent::stop(game.world, instance);
                 }
             }

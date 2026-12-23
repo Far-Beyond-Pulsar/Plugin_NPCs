@@ -64,7 +64,7 @@ pub(super) fn search(
     });
     let mut due = Vec::new();
     for walker in walkers {
-        walker.going.since += seconds;
+        walker.going.since += walker.seconds as f32;
         let Some(body) = walker.body else {
             continue;
         };
