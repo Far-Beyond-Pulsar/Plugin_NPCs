@@ -15,6 +15,8 @@ requires = [
     { id = "pulsar.physics.classes", optional = true },
     # Rays, for what an NPC sees.
     { id = "pulsar.physics.api", optional = true },
+    # How a noise spreads. Without it, it goes straight and walls muffle it.
+    { id = "pulsar.audio.api", optional = true },
     # An agent asks a character to walk, when its object has one.
     { id = "pulsar.character.classes", optional = true },
     # Task graphs are edited and compiled as Blueprints; a game carries modules.
