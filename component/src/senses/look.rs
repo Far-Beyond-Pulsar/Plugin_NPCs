@@ -23,6 +23,7 @@ use super::player::{self, PLAYER_TEAM, Players};
 use super::{
     HEARD, Known, LOST, Mind, NoticeableComponent, Noticed, SENSED, SensesComponent, place,
 };
+use crate::agent;
 use crate::budget::Part;
 use crate::navigation;
 
@@ -232,7 +233,8 @@ fn everyone(
         .query::<(&SensesComponent, &ComponentOwner, &Noticed)>()
         .filter_map(|(instance, (senses, link, noticed))| {
             let mind = noticed.0.borrow_mut();
-            (mind.next_look <= clock && link.is_enabled()).then(|| Looker {
+            let looks = mind.next_look <= clock && link.is_enabled();
+            (looks && agent::is_own(world, link.entity())).then(|| Looker {
                 instance,
                 owner: link.entity(),
                 senses,

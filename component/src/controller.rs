@@ -29,7 +29,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
-use crate::agent::show_to_players;
+use crate::agent::{is_own, show_to_players};
 use crate::behaviors::{Behaviors, Outcome};
 use crate::budget::Part;
 use crate::senses;
@@ -89,6 +89,10 @@ pub struct AiControllerComponent {
     /// This NPC's own memory values, for those its behavior sets on each NPC.
     #[property]
     pub values: MemoryValues,
+    /// Where it was when its behavior began, once it has: its patrol stays
+    /// there when a saved game is loaded or another server has the NPC.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub began_at: Option<[f64; 16]>,
 }
 
 impl Default for AiControllerComponent {
@@ -97,6 +101,7 @@ impl Default for AiControllerComponent {
             behavior_asset: BehaviorPath::default(),
             starts_by_itself: true,
             values: MemoryValues::default(),
+            began_at: None,
         }
     }
 }
@@ -473,17 +478,22 @@ fn who_is_due(world: &World, now: &Now) -> Vec<Due> {
     let mut due: Vec<Due> = all
         .map(|(_, one)| one)
         .filter(|(_, (controller, link, brain))| {
-            brain.is_due(world, controller, link.entity(), link.is_enabled(), now)
+            brain.is_due(world, controller, link.entity(), decides(world, link), now)
         })
         .map(|(instance, (_, link, brain))| Due {
             instance,
             owner: link.entity(),
-            enabled: link.is_enabled(),
+            enabled: decides(world, link),
             since: brain.at,
         })
         .collect();
     due.sort_by(|a, b| a.since.total_cmp(&b.since));
     due
+}
+
+/// Whether the controller at `link` decides for its NPC here.
+fn decides(world: &World, link: &ComponentOwner) -> bool {
+    link.is_enabled() && is_own(world, link.entity())
 }
 
 impl Brain {

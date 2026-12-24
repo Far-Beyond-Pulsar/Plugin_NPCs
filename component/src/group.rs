@@ -11,7 +11,8 @@ use pulsar_scene_model::world_ext::{SceneWorldExt, SpawnObject};
 use pulsar_scene_model::{Name, ObjectType, StableId, Transform, Visibility};
 use pulsar_scenedb::{Entity, World};
 
-use crate::agent::NavAgentComponent;
+use crate::agent::{self, NavAgentComponent};
+use crate::controller::AiControllerComponent;
 use crate::navigation;
 use crate::senses;
 use crate::spots::{self, Want, random};
@@ -56,7 +57,7 @@ pub fn gather(world: &mut World) {
     }
     let short: Vec<(Entity, Entity, NpcGroupComponent)> =
         attachments::enabled_components::<NpcGroupComponent>(world)
-            .filter(|(_, _, group)| group.count > 1)
+            .filter(|(_, npc, group)| group.count > 1 && agent::is_own(world, *npc))
             .map(|(instance, npc, group)| (instance, npc, group.clone()))
             .collect();
     if short.is_empty() {
@@ -191,8 +192,11 @@ fn copy_object(
     };
     pulsar_world_registry::duplicate_instances(world, source, copy, keep, false)
         .map_err(|error| error.to_string())?;
-    // A copy is one, not the beginning of another group.
+    // A copy is one, not the beginning of another group, and begins where it is.
     for instance in attachments::instances(world, copy) {
+        if let Some(mut controller) = world.get_mut::<AiControllerComponent>(instance) {
+            controller.began_at = None;
+        }
         if let Some(mut group) = world.get_mut::<NpcGroupComponent>(instance) {
             group.count = 1;
         }

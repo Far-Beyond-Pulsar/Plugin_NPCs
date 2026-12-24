@@ -15,7 +15,7 @@ use npcs_nav::avoid::{Mover, patience};
 use npcs_nav::crowd::{Ask, Crowd, One};
 use npcs_nav::walk::{Onward, Route, WALL};
 use npcs_nav::{Navmesh, PathProblem, Place, Search};
-use pulsar_class::replication::{Replicated, has_authority};
+use pulsar_class::replication::{Copied, Replicated, has_authority};
 use pulsar_events::gamma::{DynValue, EventDescriptor, FieldType};
 use pulsar_scene_model::attachments::{self, ComponentAttachments, ComponentMeta, ComponentOwner};
 use pulsar_scene_model::hierarchy_transform::{
@@ -285,6 +285,12 @@ pub(crate) fn show_to_players(world: &mut World, instance: Entity) {
     if let Some(npc) = attachments::owner_of(world, instance) {
         world.insert(npc, Replicated);
     }
+}
+
+/// Whether this game decides what `npc` does: it is not a copy of one across
+/// the edge that another server has.
+pub(crate) fn is_own(world: &World, npc: Entity) -> bool {
+    world.get::<Copied>(npc).is_none()
 }
 
 pub fn travel(world: &mut World, instance: Entity, goal: Goal, trip: Trip) -> Result<(), String> {
