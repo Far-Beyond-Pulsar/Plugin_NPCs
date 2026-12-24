@@ -18,7 +18,8 @@
 //! - [`probe`]: what the Navigation mode shows and tries;
 //! - [`show`]: what an NPC thinks, as lines;
 //! - [`solids`]: those colliders as triangles;
-//! - [`ground`]: that ground as columns.
+//! - [`ground`]: that ground as columns;
+//! - [`watch`]: what one NPC thinks and why, in words.
 //!
 //! This crate registers nothing: the plugin's root (`npcs_plugin`) does.
 
@@ -41,6 +42,7 @@ pub mod solids;
 pub mod spots;
 pub mod tasks;
 pub mod types;
+pub mod watch;
 
 pub use agent::NavAgentComponent;
 pub use components::{NavAreaComponent, NavLinkComponent, NavmeshComponent};

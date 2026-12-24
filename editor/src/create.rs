@@ -7,8 +7,7 @@ use ui_level_editor::LevelEditorState;
 use ui_level_editor::commands::{CommandResult, SceneCommand, execute_command};
 use ui_level_editor::extend::ExtensionCommand;
 
-/// Adds one with all it needs in the middle of the level, as one undo step.
-/// The editor moves it to where it was asked for.
+/// Adds one with all it needs, as one undo step.
 struct AddNpc(Preset);
 
 impl ExtensionCommand for AddNpc {
@@ -21,7 +20,8 @@ impl ExtensionCommand for AddNpc {
     }
 
     fn apply(self: Box<Self>, state: &mut LevelEditorState) -> CommandResult {
-        let added = presets::add(&mut state.scene.world_mut(), self.0, [0.0; 3]);
+        let at = state.create_point();
+        let added = presets::add(&mut state.scene.world_mut(), self.0, at);
         let ids = match added {
             Ok(ids) => ids,
             Err(error) => {

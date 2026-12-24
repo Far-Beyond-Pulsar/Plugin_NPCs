@@ -8,7 +8,7 @@ use engine_backend::scene::{ClassSpec, ComponentsBuilder};
 use npcs_component::{
     AiControllerComponent, NavAgentComponent, NavAreaComponent, NavLinkComponent, NavmeshComponent,
     NoticeableComponent, NpcGroupComponent, PatrolRouteComponent, SensesComponent, agent,
-    build as navmesh, controller, group, senses,
+    build as navmesh, controller, group, navigation, senses,
 };
 use pulsar_settings::project::ProjectSettingsRegistration;
 use pulsar_world_registry::systems::COMPONENTS;
@@ -89,6 +89,11 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         origin: p.origin(),
         name: "npcs.behavior_file",
         on_changed: controller::file_changed,
+    });
+    p.add(AssetChangedRegistration {
+        origin: p.origin(),
+        name: "npcs.types_file",
+        on_changed: navigation::file_changed,
     });
 }
 

@@ -117,7 +117,9 @@ impl Render for MemoryPanel {
             .enumerate()
             .map(|(index, value)| {
                 let (id, entity) = (value.id.clone(), entity.clone());
+                let now = editor.remembered(&value.id).map(str::to_owned);
                 let about = match &value.filled_by {
+                    _ if now.is_some() => now.unwrap_or_default(),
                     Some(by) => sense_title(&by.sense),
                     None if value.per_npc => t!("Npcs.Behavior.PerNpc").to_string(),
                     None => type_title(value.value_type),
