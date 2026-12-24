@@ -16,7 +16,7 @@ use pulsar_world_registry::pulsar_script_vm::Value as ScriptValue;
 use pulsar_world_registry::{component_id_for_class, queue_component_event};
 
 use crate::agent::{self, Goal, NavAgentComponent, Status, Trip};
-use crate::controller::BEHAVIOR_EVENT;
+use crate::controller::{AiControllerComponent, BEHAVIOR_EVENT};
 use crate::route::PatrolRouteComponent;
 use crate::scripts;
 use crate::spots::{self, Want};
@@ -61,10 +61,21 @@ pub struct Tasks {
 
 impl Tasks {
     /// Its behavior begins here, unless one began before.
-    pub fn begin(&mut self, game: &Game) {
-        if self.home.is_none() {
-            self.home = world_matrix_of(game.world, game.owner);
-            self.seed = game.instance.bits();
+    pub fn begin(&mut self, game: &mut Game) {
+        if self.home.is_some() {
+            return;
+        }
+        self.seed = game.instance.bits();
+        let controller = game.world.get::<AiControllerComponent>(game.instance);
+        let before = controller.and_then(|controller| controller.began_at);
+        if let Some(before) = before {
+            self.home = Some(DMat4::from_cols_array(&before));
+            return;
+        }
+        self.home = world_matrix_of(game.world, game.owner);
+        let controller = game.world.get_mut::<AiControllerComponent>(game.instance);
+        if let Some(mut controller) = controller {
+            controller.began_at = self.home.map(|home| home.to_cols_array());
         }
     }
 

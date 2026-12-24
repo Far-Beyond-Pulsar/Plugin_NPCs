@@ -31,9 +31,13 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         .class::<NavLinkComponent>(ClassSpec::default())
         .class::<NavAgentComponent>(ClassSpec {
             systems: &[AGENTS],
+            one_server: true,
             ..ClassSpec::default()
         })
-        .class::<NpcGroupComponent>(ClassSpec::default())
+        .class::<NpcGroupComponent>(ClassSpec {
+            one_server: true,
+            ..ClassSpec::default()
+        })
         .class::<PatrolRouteComponent>(ClassSpec::default())
         .class::<SensesComponent>(ClassSpec::default())
         .class::<NoticeableComponent>(ClassSpec::default())
@@ -44,6 +48,7 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
                 senses::NOTICEABLE_CLASS_NAME,
             ],
             presentation: Presentation::Facade,
+            one_server: true,
             ..ClassSpec::default()
         });
 
