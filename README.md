@@ -29,6 +29,9 @@ A task is a graph inside the behavior, with parameters each card fills in:
   remembers, its last decisions and why nothing that comes first in the tree runs.
 - **Bodies and ground**: a `.navtypes` file says who walks (a person, a troll) and what a metre of mud or road costs. It has an
   editor; *Bodies and ground* in the Navigation panel opens it.
+
+  ![Two bodies, a person and a troll, drawn with the step and slope they can take, and two grounds with their costs](docs/bodies-and-ground.png)
+
 - **An assistant's hands**: the AI assistant, or a client of the editor's MCP server, reads and writes behaviors, asks an NPC
   what it does and why, and tests a path.
 - **Behaviors** (`.behavior`): a tree of what an NPC does, read from the top and arranged by the editor. Conditions sit
