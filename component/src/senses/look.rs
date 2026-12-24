@@ -5,9 +5,12 @@
 //! those who waited longest go first and nobody is left out.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use atomic_refcell::AtomicRefMut;
+use audio_api::Noises;
 use glam::{DVec2, DVec3};
 use npcs_nav::sight::Screens;
 use npcs_nav::squares::Squares;
@@ -44,8 +47,14 @@ const KNOWN: usize = 32;
 /// Noises that are kept, and for how many seconds: until all have listened.
 const NOISES: usize = 1024;
 const RINGS: f64 = 1.0;
-/// A noise carries so many times less far through something solid.
+/// A noise carries so many times less far through something solid, where
+/// nobody finds out how it spreads.
 const MUFFLED: f64 = 2.0;
+/// Noises that are found out about at once. In a din of more, the others go
+/// straight.
+const ASKED: usize = 64;
+/// Seconds that finding out how a noise spreads may take.
+const PATIENCE: f64 = 0.5;
 /// The loudest noises it tells apart when it listens.
 const LISTENED: usize = 4;
 
@@ -57,12 +66,27 @@ pub struct Noise {
     pub by: Option<Entity>,
 }
 
-#[derive(Clone, Copy)]
 struct Made {
     noise: Noise,
+    /// Since when it can be heard.
     when: f64,
     /// The team of who made it.
     team: Team,
+    spread: Spread,
+}
+
+/// What is known of the ways a noise takes. The audio plugin finds them, for
+/// those that someone is near enough to hear.
+enum Spread {
+    /// Nobody was near enough yet.
+    New,
+    Asked {
+        since: f64,
+        noise: Arc<audio_api::Noise>,
+    },
+    Found(Arc<audio_api::Noise>),
+    /// Nobody finds them out: it goes straight, and what is solid muffles it.
+    Straight,
 }
 
 /// What a level's senses share, on the first thing that has any.
@@ -103,6 +127,7 @@ fn shared(world: &mut World) -> Option<Entity> {
         ..Shared::default()
     };
     world.insert(home, shared);
+    world.insert(home, Noises::default());
     Some(home)
 }
 
@@ -127,7 +152,55 @@ pub fn noise(world: &mut World, noise: Noise) {
         if shared.noises.len() == NOISES {
             shared.noises.pop_front();
         }
-        shared.noises.push_back(Made { noise, when, team });
+        shared.noises.push_back(Made {
+            noise,
+            when,
+            team,
+            spread: Spread::New,
+        });
+    }
+}
+
+/// Keep the noises that ring, at `clock`, and let those be heard that it is
+/// known of by now how they spread. The last look was at `before`.
+fn ring(noises: &mut VecDeque<Made>, is_answered: bool, before: f64, clock: f64) {
+    noises.retain_mut(|made| {
+        let known = match &made.spread {
+            Spread::Asked { noise, .. } if noise.ways().is_some() => {
+                Spread::Found(Arc::clone(noise))
+            }
+            Spread::Asked { since, .. } if clock - since > PATIENCE => Spread::Straight,
+            Spread::Asked { .. } => return true,
+            Spread::New if !is_answered => {
+                made.spread = Spread::Straight;
+                return clock - made.when <= RINGS;
+            }
+            _ => return clock - made.when <= RINGS,
+        };
+        made.spread = known;
+        // Nobody has listened to it since.
+        made.when = before;
+        true
+    });
+}
+
+/// Have it found how the noises spread that are `wanted`, as of a look at
+/// `clock`.
+fn ask(noises: &mut VecDeque<Made>, wanted: &[AtomicBool], asked: &mut Noises, clock: f64) {
+    let is_asked = |made: &&Made| matches!(made.spread, Spread::Asked { .. });
+    let mut left = ASKED.saturating_sub(noises.iter().filter(is_asked).count());
+    let wanted = noises.iter_mut().zip(wanted);
+    for (made, _) in wanted.filter(|(_, is_wanted)| is_wanted.load(Ordering::Relaxed)) {
+        if left == 0 {
+            made.spread = Spread::Straight;
+            made.when = clock;
+            continue;
+        }
+        left -= 1;
+        made.spread = Spread::Asked {
+            since: clock,
+            noise: asked.ask(made.noise.at, made.noise.reach),
+        };
     }
 }
 
@@ -159,10 +232,23 @@ struct Scene<'w> {
     clock: f64,
     others: Vec<Other>,
     sides: Vec<Side>,
-    noises: Vec<Made>,
-    heard: Squares<(), 8>,
+    noises: &'w VecDeque<Made>,
+    /// Those that someone is near enough to hear.
+    wanted: &'w [AtomicBool],
+    /// Where they are, and where they come out of a portal.
+    heard: Squares<Source, 8>,
     physics: Option<&'w dyn Physics>,
     ground: Option<&'w Screens>,
+}
+
+/// A place that a noise comes from.
+#[derive(Clone, Copy, Default)]
+struct Source {
+    /// Its number in [`Scene::noises`].
+    noise: u32,
+    at: DVec3,
+    /// Metres it came before.
+    before: f64,
 }
 
 struct Looker<'w> {
@@ -188,17 +274,16 @@ pub fn look(world: &mut World, seconds: f32) {
         player::make_noticeable(world, object);
     }
     let objects = players.objects.clone();
-    let (mut before, mut clock, mut noises) = (0.0, 0.0, Vec::new());
+    let (mut before, mut clock, mut noises) = (0.0, 0.0, VecDeque::new());
     if let Some(mut shared) = world.get_mut::<Shared>(home) {
         before = shared.clock;
         clock = before + f64::from(seconds);
         shared.clock = clock;
         shared.players = players;
-        while (shared.noises.front()).is_some_and(|made| clock - made.when > RINGS) {
-            shared.noises.pop_front();
-        }
-        noises.extend(shared.noises.iter().copied());
+        noises = std::mem::take(&mut shared.noises);
     }
+    let is_answered = world.get::<Noises>(home).is_some_and(Noises::is_answered);
+    ring(&mut noises, is_answered, before, clock);
     let all = world.query::<&SensesComponent>();
     let mut fresh = Vec::new();
     if all.count() != world.query::<(&SensesComponent, &Noticed)>().count() {
@@ -212,9 +297,16 @@ pub fn look(world: &mut World, seconds: f32) {
         let wait = (index % 16) as f64 / 16.0 * LOOK_EVERY;
         world.insert(instance, Noticed::new(clock + wait, before));
     }
-    let (events, watching) = everyone(world, clock, noises, &objects);
-    if let (Some(watching), Some(mut shared)) = (watching, world.get_mut::<Shared>(home)) {
-        shared.watching = watching;
+    let wanted: Vec<AtomicBool> = noises.iter().map(|_| AtomicBool::new(false)).collect();
+    let (events, watching) = everyone(world, clock, &noises, &wanted, &objects);
+    if let Some(mut asked) = world.get_mut::<Noises>(home) {
+        ask(&mut noises, &wanted, &mut asked, clock);
+    }
+    if let Some(mut shared) = world.get_mut::<Shared>(home) {
+        shared.noises = noises;
+        if let Some(watching) = watching {
+            shared.watching = watching;
+        }
     }
     for (on, name, who) in events {
         queue_component_event(world, on, name, vec![DynValue::U64(who.bits())]);
@@ -226,7 +318,8 @@ pub fn look(world: &mut World, seconds: f32) {
 fn everyone(
     world: &World,
     clock: f64,
-    noises: Vec<Made>,
+    noises: &VecDeque<Made>,
+    wanted: &[AtomicBool],
     players: &[Entity],
 ) -> (Vec<Event>, Option<Vec<DVec3>>) {
     let mut due: Vec<Looker> = world
@@ -255,8 +348,8 @@ fn everyone(
     let friends = friends.map_or(&[][..], |side| &others[side.first..][..side.there.len()]);
     let mut watching: Vec<DVec3> = friends.iter().map(|other| other.at).collect();
     watching.extend(players.iter().filter_map(|&player| place(world, player)));
-    let places: Vec<(DVec2, ())> = (noises.iter())
-        .map(|made| (flat(made.noise.at), ()))
+    let places: Vec<(DVec2, Source)> = (sources(world, noises).into_iter())
+        .map(|source| (flat(source.at), source))
         .collect();
     let scene = Scene {
         world,
@@ -264,6 +357,7 @@ fn everyone(
         others,
         sides,
         noises,
+        wanted,
         heard: Squares::new(&places),
         physics: physics_api::world::of(world),
         ground: navigation.as_ref().and_then(|now| now.screens()),
@@ -287,6 +381,36 @@ fn everyone(
         }
     }
     (events, Some(watching))
+}
+
+/// Where the noises come from, those that come out of a portal too.
+fn sources(world: &World, noises: &VecDeque<Made>) -> Vec<Source> {
+    if noises.is_empty() {
+        return Vec::new();
+    }
+    let passages = pulsar_solids::passages(world);
+    let mut sources = Vec::with_capacity(noises.len());
+    for (noise, made) in noises.iter().enumerate() {
+        let source = Source {
+            noise: noise as u32,
+            at: made.noise.at,
+            before: 0.0,
+        };
+        sources.push(source);
+        if matches!(made.spread, Spread::Straight) {
+            continue;
+        }
+        // Whoever would see it through the entry hears it there.
+        sources.extend(passages.iter().filter_map(|passage| {
+            let before = passage.exit.centre.distance(source.at);
+            (before < f64::from(made.noise.reach)).then_some(Source {
+                at: passage.entry.centre,
+                before,
+                ..source
+            })
+        }));
+    }
+    sources
 }
 
 fn flat(at: DVec3) -> DVec2 {
@@ -432,39 +556,70 @@ impl Looker<'_> {
         }
     }
 
-    /// The loudest noise it hears of those made since it last listened.
+    /// The loudest noise it hears of those made since it last listened, and
+    /// where to look for it.
     fn hear(&self, scene: &Scene, here: DVec3, ears: DVec3, team: Team) -> Option<Noise> {
         if scene.noises.is_empty() {
             return None;
         }
         let hearing = f64::from(self.senses.hearing);
-        // How much of the way it carries it has come, and which it is.
-        let mut loudest = [(f64::INFINITY, 0); LISTENED];
+        // How much of the way it carries it has come at least, and which it is.
+        const NONE: (f64, usize) = (f64::INFINITY, usize::MAX);
+        let mut loudest = [NONE; LISTENED];
         scene.heard.near(flat(here), hearing, |held, _| {
-            let made = &scene.noises[held.who as usize];
-            let away = made.noise.at.distance(here);
+            let source = held.what;
+            let which = source.noise as usize;
+            let made = &scene.noises[which];
+            let away = source.before + source.at.distance(here);
             let part = away / f64::from(made.noise.reach);
             let is_friend = made.noise.by == Some(self.owner) || (team != 0 && made.team == team);
-            if away <= hearing && part <= 1.0 && !is_friend && made.when >= self.mind.listened {
-                let place = loudest.partition_point(|&(other, _)| other <= part);
-                if place < LISTENED {
-                    loudest[place..].rotate_right(1);
-                    loudest[place] = (part, held.who as usize);
+            if away > hearing || part > 1.0 || is_friend || made.when < self.mind.listened {
+                return f64::INFINITY;
+            }
+            match made.spread {
+                Spread::New => scene.wanted[which].store(true, Ordering::Relaxed),
+                Spread::Asked { .. } => {}
+                Spread::Found(_) | Spread::Straight => {
+                    // It may come both ways.
+                    let known = loudest.iter().position(|&(_, other)| other == which);
+                    let last = known.unwrap_or(LISTENED - 1);
+                    let place = loudest.partition_point(|&(other, _)| other <= part);
+                    if place <= last {
+                        loudest[place..=last].rotate_right(1);
+                        loudest[place] = (part, which);
+                    }
                 }
             }
             f64::INFINITY
         });
-        loudest
-            .into_iter()
-            .take_while(|&(part, _)| part <= 1.0)
-            .map(|(part, which)| (part, scene.noises[which].noise))
-            .find(|&(part, noise)| {
-                let ignore = [self.owner, noise.by.unwrap_or(self.owner)];
-                // Not from in the ground, when it is made at someone's feet.
-                let from = noise.at + DVec3::Y * 0.5;
-                part * MUFFLED <= 1.0 || scene.is_clear(ears, from, &ignore)
-            })
-            .map(|(_, noise)| noise)
+        let mut best: Option<(f64, Noise)> = None;
+        for (part, which) in loudest {
+            // It is no louder than it would be with nothing in between.
+            if part > best.map_or(1.0, |(best, _)| best) {
+                break;
+            }
+            let Made { noise, spread, .. } = &scene.noises[which];
+            let heard = match spread {
+                Spread::Found(ways) => ways.ways().and_then(|ways| {
+                    let heard = ways.to(ears);
+                    let part = heard.metres / f64::from(noise.reach);
+                    let at = heard.from;
+                    (heard.way <= hearing && part <= 1.0).then_some((part, Noise { at, ..*noise }))
+                }),
+                _ => {
+                    let ignore = [self.owner, noise.by.unwrap_or(self.owner)];
+                    // Not from in the ground, when it is made at someone's feet.
+                    let from = noise.at + DVec3::Y * 0.5;
+                    let is_heard = part * MUFFLED <= 1.0 || scene.is_clear(ears, from, &ignore);
+                    is_heard.then_some((part, *noise))
+                }
+            };
+            best = [best, heard]
+                .into_iter()
+                .flatten()
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+        }
+        best.map(|(_, noise)| noise)
     }
 }
 

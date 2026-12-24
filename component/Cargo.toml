@@ -12,6 +12,8 @@ editor = ["dep:ui_common", "dep:gpui-ce", "pulsar_reflection/prims-gpui"]
 
 [dependencies]
 npcs_behavior = { workspace = true }
+# How a noise spreads: around corners, through doors, walls and portals.
+audio_api = { workspace = true }
 # What stands between an NPC and what it looks at.
 physics_api = { workspace = true }
 npcs_nav = { workspace = true }
