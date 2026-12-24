@@ -12,10 +12,32 @@ A task is a graph inside the behavior, with parameters each card fills in:
 
 ![The Swing Baton task: a Task Input node with a Damage parameter, a wait, and Finish Task](docs/task-graph.png)
 
+*Watch* shows what an NPC does while the level plays, and why:
+
+![The guard's behavior with its Wait card lit. Below: Fight needs Target is set, Look into it needs Noise is set, Patrol could not run](docs/watching.png)
+
 ## What it adds
 
+- **A guard in a minute**: *NPC guard* in the level editor's Create menu is a person who patrols and chases the
+  player when they see them. *NPC* strolls about. Both walk with the animation plugin's example person; give the *Body* another
+  skeletal mesh and animation graph to change that. The first brings the navmesh, which fits the level by itself.
+- **Ready-made behaviors**: `Wander`, `Patrol`, `Guard`, `Chase` and `Flee`, in `plugins/NPCs/behaviors/`. Use one as it is, or
+  copy it into the project and change it.
+- **Watching**: F9 while playing draws, over the nearest NPCs, the way each goes, what it sees and hears, and which part of its
+  behavior runs. The editor shows the same for what is selected. Build & Run has it too; the game players get does not.
+- **Watching one think**: *Watch* in the behavior editor lights up the cards one NPC runs while the level plays, with what it
+  remembers, its last decisions and why nothing that comes first in the tree runs.
+- **Bodies and ground**: a `.navtypes` file says who walks (a person, a troll) and what a metre of mud or road costs. It has an
+  editor; *Bodies and ground* in the Navigation panel opens it.
+
+  ![Two bodies, a person and a troll, drawn with the step and slope they can take, and two grounds with their costs](docs/bodies-and-ground.png)
+
+- **An assistant's hands**: the AI assistant, or a client of the editor's MCP server, reads and writes behaviors, asks an NPC
+  what it does and why, and tests a path.
 - **Behaviors** (`.behavior`): a tree of what an NPC does, read from the top and arranged by the editor. Conditions sit
   on the cards, and an NPC's memory is part of the file.
+- **Good spots**: *Wander*, *Take Cover*, *Get Away* and *Get A View* choose a place that can be reached and go there.
+- **Groups**: one NPC becomes twenty when the game begins, each with a place of its own.
 - **Tasks**: a behavior's own tasks are Blueprint graphs inside it. A Task Input node gives a graph its parameters, and
   every card that uses the task fills them in.
 - **Navmesh**: built from a level's colliders and from ground that can be dug, such as voxel terrain, and kept up to
@@ -28,7 +50,11 @@ A task is a graph inside the behavior, with parameters each card fills in:
 - **Crowds**: thousands walk at once and keep out of each other's way. Corridors and doors full of people clear, steered by
   a small network trained for it; nothing has to be set up.
 - **Senses**: sight, hearing and damage taken, by team, which can fill an NPC's memory. Walls and hills hide what is behind
-  them until they are dug away, and muffle noises. Thousands look and listen for a millisecond or two a frame.
+  them until they are dug away, and muffle noises. Players are noticed without setting anything up. In a multiplayer game players
+  see every NPC near them, a group's too, without setting anything up. In a world on several servers each NPC thinks
+  on the one whose ground it is on, and keeps its round when it walks to the next. Thousands look and listen for a millisecond or two a frame.
+- **One number for what they cost**: *Project Settings > NPCs > Time for NPCs* is the most milliseconds of a frame they
+  take. With more to do than fits, those far from every player look around less often first, and walk on meanwhile.
 
 | Component | What |
 |---|---|
@@ -37,7 +63,8 @@ A task is a graph inside the behavior, with parameters each card fills in:
 | `SensesComponent` | Sees, hears and notices damage |
 | `NoticeableComponent` | Can be seen and heard, and is on a side |
 | `PatrolRouteComponent` | The points of a patrol |
-| `NavmeshComponent` | Makes a box of the level walkable |
+| `NpcGroupComponent` | Makes its NPC a group when the game begins |
+| `NavmeshComponent` | Makes the level walkable, or a box of it |
 | `NavAreaComponent` | Blocks part of the navmesh, or says what kind of ground it is |
 | `NavLinkComponent` | A way across a gap: a jump, a ladder, a door |
 
@@ -61,8 +88,8 @@ git clone --recursive https://github.com/Far-Beyond-Pulsar/Pulsar-Native
 cd Pulsar-Native
 cargo test -p npcs_nav -p npcs_behavior --features npcs_behavior/compile
 cargo bench -p npcs_nav --bench routes --bench crowds --bench sight
-cargo test -p npcs_plugin -p profiling_impl -p scenedb_impl -p pulsar_workspace_hack --features scenedb_impl/gpu --test ground --test crowd --test senses
-cargo test --release -p installed_plugins --test npcs --test npcs_behaviors --test npcs_package --test npcs_voxel
+cargo test -p npcs_plugin -p profiling_impl -p scenedb_impl -p pulsar_workspace_hack --features scenedb_impl/gpu --test ground --test crowd --test senses --test spots
+cargo test --release -p installed_plugins --test npcs --test npcs_behaviors --test npcs_package --test npcs_presets --test npcs_voxel
 ```
 
 The network that steers in a crowd (`nav/steer.net`) is trained by `nav/training/steer.py`, which says how.

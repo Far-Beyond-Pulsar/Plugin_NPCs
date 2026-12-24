@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use glam::{DMat4, DVec2, DVec3};
 use npcs_nav::build::{self, Area, AreaKind};
@@ -22,11 +22,10 @@ use pulsar_scene_model::attachments::{self, ComponentOwner};
 use pulsar_scene_model::hierarchy_transform::world_matrix_of;
 use pulsar_scenedb::{Entity, World};
 
+use crate::budget::Part;
 use crate::components::{NavAreaComponent, NavAreaShape, NavLinkComponent, NavmeshComponent};
 use crate::types::NavTypes;
 
-/// How long a frame may spend cutting tiles.
-const CUT_BUDGET: Duration = Duration::from_millis(1);
 /// Tiles read from a file that one frame puts in place.
 const PLACED_PER_FRAME: usize = 256;
 
@@ -219,7 +218,8 @@ impl Navigation {
         let places: HashMap<Entity, Place> =
             attachments::enabled_components::<NavmeshComponent>(world)
                 .filter_map(|(instance, owner, component)| {
-                    let middle = world_matrix_of(world, owner)?.w_axis.truncate();
+                    let middle = world_matrix_of(world, owner)?.w_axis.truncate()
+                        + DVec3::from_array(component.middle.map(f64::from));
                     let half = DVec3::from_array(
                         component
                             .size
@@ -426,7 +426,7 @@ impl Navigation {
             };
             let (path, name) = (Path::new(&root).join(file), file.to_owned());
             let (send, from) = channel();
-            rayon::spawn(move || {
+            editor_task_queue::pools::spawn_background(move || {
                 let tiles = read_file(&path).unwrap_or_else(|error| {
                     tracing::warn!("{}: {error}", path.display());
                     Vec::new()
@@ -480,7 +480,7 @@ impl Navigation {
     /// Cut areas into the tiles that need it, for as long as a frame allows.
     fn cut(&mut self) {
         profiling::profile_scope!("NPCs::CutTiles");
-        let started = Instant::now();
+        let (started, time) = (Instant::now(), Part::Ground.time());
         for body in &mut self.bodies {
             while let Some(key) = body.dirty.pop_first() {
                 let built = body.built.get(&key).and_then(|built| built.tile.clone());
@@ -509,7 +509,7 @@ impl Navigation {
                     }
                 };
                 body.mesh.set_tile(key, tile);
-                if started.elapsed() >= CUT_BUDGET {
+                if started.elapsed() >= time {
                     return;
                 }
             }
@@ -583,6 +583,24 @@ fn read_file(path: &Path) -> Result<BuiltTiles, String> {
     Ok(read)
 }
 
+/// A file of the project changed: if it is the navigation types, levels that
+/// are open have them from the next frame on.
+pub fn file_changed(world: &mut World, path: &Path) -> usize {
+    if path
+        .file_name()
+        .is_none_or(|name| name != crate::types::FILE)
+    {
+        return 0;
+    }
+    let Some(navigation) = of(world) else {
+        return 0;
+    };
+    let mut navigation = navigation.write();
+    navigation.types = NavTypes::load();
+    navigation.seen = None;
+    1
+}
+
 /// Keep `world`'s navigation matching its level. Call it every frame.
 pub fn follow(world: &mut World) -> Option<Arc<RwLock<Navigation>>> {
     profiling::profile_scope!("NPCs::Navigation");
@@ -640,6 +658,8 @@ fn fingerprint(world: &World) -> u64 {
     for (instance, navmesh) in world.query::<&NavmeshComponent>() {
         let [x, y, z] = navmesh.size;
         add(instance, &floats(&[x, y, z, navmesh.detail]));
+        add(instance, &floats(&navmesh.middle));
+        add(instance, &[u8::from(navmesh.fits_level)]);
         add(instance, navmesh.bodies.as_bytes());
         add(instance, navmesh.tiles_asset.as_bytes());
     }

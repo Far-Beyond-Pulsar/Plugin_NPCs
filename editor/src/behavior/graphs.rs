@@ -342,6 +342,17 @@ pub fn cook_navmesh(context: &CookContext<'_>) -> Result<CookOutput, String> {
     ))
 }
 
+/// The project's bodies and kinds of ground in a packaged game: as they are.
+pub fn cook_types(context: &CookContext<'_>) -> Result<CookOutput, String> {
+    let bytes =
+        engine_fs::virtual_fs::read_file(context.source_path).map_err(|error| error.to_string())?;
+    let path = context.content_path.to_path_buf();
+    Ok(CookOutput::new(
+        vec![CookedFile { path, bytes }],
+        Vec::new(),
+    ))
+}
+
 /// A behavior in a packaged game: the file, its graphs compiled, and what it
 /// uses.
 pub fn cook(context: &CookContext<'_>) -> Result<CookOutput, String> {

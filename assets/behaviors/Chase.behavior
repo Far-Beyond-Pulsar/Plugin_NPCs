@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "id": "pulsar.npcs.chase",
+  "memory": [
+    {
+      "id": "m1",
+      "name": "Target",
+      "type": "object",
+      "filled_by": {
+        "sense": "seen"
+      }
+    }
+  ],
+  "root": "top",
+  "nodes": {
+    "breath": {
+      "kind": "wait",
+      "settings": {
+        "seconds": 1.0,
+        "vary": 0.0
+      }
+    },
+    "caught": {
+      "kind": "send_event",
+      "settings": {
+        "name": "caught"
+      }
+    },
+    "chase": {
+      "kind": "move_to",
+      "name": "Chase",
+      "settings": {
+        "speed": "run",
+        "to": {
+          "memory": "m1"
+        },
+        "within": 1.6
+      }
+    },
+    "hunt": {
+      "kind": "sequence",
+      "name": "Hunt",
+      "children": [
+        "chase",
+        "caught",
+        "breath"
+      ],
+      "conditions": [
+        {
+          "value": "m1",
+          "is": "set",
+          "on_change": "both"
+        }
+      ]
+    },
+    "rest": {
+      "kind": "wait",
+      "settings": {
+        "seconds": 3.0,
+        "vary": 1.5
+      }
+    },
+    "stroll": {
+      "kind": "sequence",
+      "name": "Stroll",
+      "children": [
+        "walk",
+        "rest"
+      ]
+    },
+    "top": {
+      "kind": "selector",
+      "children": [
+        "hunt",
+        "stroll"
+      ]
+    },
+    "walk": {
+      "kind": "wander",
+      "settings": {
+        "around": "home",
+        "range": 10.0,
+        "speed": "walk"
+      },
+      "limits": {
+        "ignore_failure": true
+      }
+    }
+  }
+}

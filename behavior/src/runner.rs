@@ -1,8 +1,8 @@
 //! One NPC running a behavior.
 //!
 //! Nothing happens between events: [`Runner::update`] does work only when a
-//! task ended, a value changed or a time has come. A tree that never waits is
-//! held to [`STEPS`] a frame and goes on in the next.
+//! task ended, a value changed or a time has come ([`Runner::is_due`]). A tree
+//! that never waits is held to [`STEPS`] a frame and goes on in the next.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
@@ -258,6 +258,20 @@ impl Runner {
         self.timers.clear();
     }
 
+    /// Whether [`update`](Self::update) has anything to do once `seconds` have
+    /// passed. If not, it may as well be told of them later.
+    pub fn is_due(&self, seconds: f64) -> bool {
+        let Some(top) = self.states.first() else {
+            return false;
+        };
+        let timer = self.timers.peek();
+        !top.active
+            || !self.changed.is_empty()
+            || !self.finished.is_empty()
+            || !self.work.is_empty()
+            || timer.is_some_and(|Reverse(timer)| timer.at <= self.now + seconds)
+    }
+
     /// Go on for `seconds`.
     pub fn update(&mut self, seconds: f64, host: &mut dyn Host) {
         self.now += seconds;
@@ -433,7 +447,8 @@ impl Runner {
             })
     }
 
-    fn is_cool(&self, card: usize) -> bool {
+    /// Its rest after the last time is over.
+    pub fn is_cool(&self, card: usize) -> bool {
         self.states[card].cool <= self.now
     }
 

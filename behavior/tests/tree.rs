@@ -6,6 +6,7 @@ use std::sync::Arc;
 use npcs_behavior::document::Behavior;
 use npcs_behavior::runner::{Begun, Did, Given, Host, RunId, Runner, Task};
 use npcs_behavior::tree::{self, GraphRef, Value};
+use npcs_behavior::why;
 use serde_json::{Value as Json, json};
 
 /// Starts everything it is asked to and writes it down.
@@ -157,9 +158,13 @@ fn a_cooldown_ends_and_the_branch_takes_over_again() {
             "n3": say("wait"),
         }
     }));
+    assert!(npc.runner.is_due(0.0), "it has not begun");
     assert_eq!(npc.go(0.1), ["+hit"]);
+    assert!(!npc.runner.is_due(60.0), "nothing to decide");
     // Done: from the top again, where it is still cooling down.
     assert_eq!(npc.end("hit", true), ["+wait"]);
+    let due = [1.5, 1.9, 2.1].map(|seconds| npc.runner.is_due(seconds));
+    assert_eq!(due, [false, false, true]);
     assert_eq!(npc.go(1.5), Vec::<String>::new());
     assert_eq!(npc.go(0.6), ["-wait", "+hit"]);
 }
@@ -280,6 +285,48 @@ fn a_tree_that_never_waits_is_held_and_reported() {
         Some(Did::TooBusy)
     );
     assert!(!npc.go(0.1).is_empty(), "it goes on");
+}
+
+#[test]
+fn it_says_what_it_decided_and_why_not_the_rest() {
+    let fight = with(
+        say("fight"),
+        json!({"name": "Fight", "conditions": [{"value": "m1", "is": "set", "on_change": "both"}]}),
+    );
+    let mut npc = Npc::of(json!({
+        "memory": [{"id": "m1", "name": "Target", "type": "object"}],
+        "root": "n1",
+        "nodes": {
+            "n1": {"kind": "selector", "children": ["n2", "n3"]},
+            "n2": fight,
+            "n3": with(say("patrol"), json!({"name": "Patrol"})),
+        }
+    }));
+    let name = |object: u64| format!("Player {object}");
+    npc.runner.watch(true);
+    npc.go(0.1);
+    assert_eq!(
+        why::not_yet(&npc.runner, &name),
+        ["Fight needs Target is set"]
+    );
+    npc.set("Target", Value::Object(3));
+    assert!(why::not_yet(&npc.runner, &name).is_empty());
+    assert_eq!(why::value(&npc.runner.memory()[0], &name), "Player 3");
+    let said = npc.runner.decisions();
+    let said: Vec<_> = said
+        .map(|it| why::say(npc.runner.tree(), it, &name))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "Selector began",
+            "Fight was passed over: it needs Target is set",
+            "Patrol began",
+            "Target changed",
+            "Patrol made way for Fight",
+            "Fight began",
+        ]
+    );
 }
 
 #[test]

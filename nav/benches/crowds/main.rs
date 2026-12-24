@@ -189,6 +189,7 @@ fn ask(one: &Walker, who: usize, near: Near, wanted: DVec2) -> Ask {
         wanted,
         speed: one.speed,
         slow: one.slow,
+        hold: FRAME,
     }
 }
 
@@ -207,12 +208,7 @@ fn step(mesh: &Navmesh, all: &mut [Walker], now: f64) {
         asks.push(ask(one, who, crowd.near(who, one.speed), wanted));
     }
     let mut velocities = vec![DVec2::ZERO; asks.len()];
-    crowd.steer(
-        &asks,
-        FRAME,
-        |ask| wall(&mesh, &all[ask.who]),
-        &mut velocities,
-    );
+    crowd.steer(&asks, |ask| wall(&mesh, &all[ask.who]), &mut velocities);
     for (ask, velocity) in asks.iter().zip(velocities) {
         let one = &mut all[ask.who];
         let to = one.place.point + DVec3::new(velocity.x, 0.0, velocity.y) * FRAME;
@@ -244,12 +240,7 @@ fn cost(count: usize, side: f64) {
         .map(|who| ask(&all[who], who, near[who], wanted[who].unwrap_or_default()))
         .collect();
     let mut velocities = vec![DVec2::ZERO; count];
-    crowd.steer(
-        &asks,
-        FRAME,
-        |ask| wall(&mesh, &all[ask.who]),
-        &mut velocities,
-    );
+    crowd.steer(&asks, |ask| wall(&mesh, &all[ask.who]), &mut velocities);
     let steered = started.elapsed();
     let moved: Vec<_> = all
         .iter()

@@ -595,6 +595,7 @@ fn fifty_cross_in_a_doorway_without_jamming() {
                 wanted,
                 speed,
                 slow: one.slow,
+                hold: frame,
             });
         }
         let wall = |ask: &Ask| {
@@ -602,7 +603,7 @@ fn fifty_cross_in_a_doorway_without_jamming() {
             Some(from + from.normalize_or_zero() * radius)
         };
         let mut chosen = vec![DVec2::ZERO; all.len()];
-        crowd.steer(&asks, frame, wall, &mut chosen);
+        crowd.steer(&asks, wall, &mut chosen);
         for ((one, velocity), ask) in all.iter_mut().zip(chosen).zip(asks) {
             let before = one.place.point;
             let moved = mesh.walk(

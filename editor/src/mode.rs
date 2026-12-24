@@ -18,32 +18,6 @@ pub const NAVIGATION_MODE: ToolModeId = ToolModeId("npcs.navigation");
 pub struct NavigationMode;
 
 /// Read or change what the mode shows; `None` while the level has no navmesh.
-/// The Create menu's NPC: it can walk, sense and be sensed. What it does is
-/// the behavior it is given.
-pub fn create_npc(state: &mut LevelEditorState) -> ui_level_editor::commands::CommandResult {
-    use npcs_component::{
-        AiControllerComponent, NavAgentComponent, NoticeableComponent, SensesComponent,
-    };
-    use ui_level_editor::commands::TypedComponent;
-    let parts = vec![
-        TypedComponent::new(NavAgentComponent::default()),
-        TypedComponent::new(SensesComponent::default()),
-        TypedComponent::new(NoticeableComponent::default()),
-        TypedComponent::new(AiControllerComponent::default()),
-    ];
-    ui_level_editor::extend::add_object(
-        state,
-        "NPC",
-        ui_level_editor::scene_edit::ObjectType::Empty,
-        Default::default(),
-        parts,
-    )
-}
-
-pub fn create_npc_label() -> String {
-    rust_i18n::t!("Npcs.Create").to_string()
-}
-
 pub(crate) fn with_probe<T>(
     state: &LevelEditorState,
     change: impl FnOnce(&mut Probe) -> T,

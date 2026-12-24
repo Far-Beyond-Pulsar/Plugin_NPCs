@@ -7,9 +7,10 @@ use engine_backend::scene::game_hooks::{
 use engine_backend::scene::{ClassSpec, ComponentsBuilder};
 use npcs_component::{
     AiControllerComponent, NavAgentComponent, NavAreaComponent, NavLinkComponent, NavmeshComponent,
-    NoticeableComponent, PatrolRouteComponent, SensesComponent, agent, build as navmesh,
-    controller, senses,
+    NoticeableComponent, NpcGroupComponent, PatrolRouteComponent, SensesComponent, agent,
+    build as navmesh, controller, group, navigation, senses,
 };
+use pulsar_settings::project::ProjectSettingsRegistration;
 use pulsar_world_registry::systems::COMPONENTS;
 use pulsar_world_registry::{Presentation, System};
 
@@ -30,6 +31,11 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         .class::<NavLinkComponent>(ClassSpec::default())
         .class::<NavAgentComponent>(ClassSpec {
             systems: &[AGENTS],
+            one_server: true,
+            ..ClassSpec::default()
+        })
+        .class::<NpcGroupComponent>(ClassSpec {
+            one_server: true,
             ..ClassSpec::default()
         })
         .class::<PatrolRouteComponent>(ClassSpec::default())
@@ -42,8 +48,18 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
                 senses::NOTICEABLE_CLASS_NAME,
             ],
             presentation: Presentation::Facade,
+            one_server: true,
             ..ClassSpec::default()
         });
+
+    // ── Settings ────────────────────────────────────────────────────────────
+
+    // How long NPCs may take of a frame, in the open project.
+    p.add(ProjectSettingsRegistration {
+        origin: p.origin(),
+        name: "npcs.settings",
+        register: npcs_component::budget::register,
+    });
 
     // ── The game's tick ─────────────────────────────────────────────────────
 
@@ -63,10 +79,21 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         name: "npcs.behaviors",
         run: controller::think,
     });
+    // As the server does, where there is one: its clients are told of them.
+    p.add(ScriptPhaseRegistration {
+        origin: p.origin(),
+        name: "npcs.groups",
+        run: |world, _, _| group::gather(world),
+    });
     p.add(AssetChangedRegistration {
         origin: p.origin(),
         name: "npcs.behavior_file",
         on_changed: controller::file_changed,
+    });
+    p.add(AssetChangedRegistration {
+        origin: p.origin(),
+        name: "npcs.types_file",
+        on_changed: navigation::file_changed,
     });
 }
 

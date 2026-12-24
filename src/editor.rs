@@ -6,11 +6,13 @@ use engine_backend::subsystems::render::EditorLinesRegistration;
 use npcs_component::build::{self, NavmeshBuilder};
 use npcs_component::scripts::GraphCompiler;
 use npcs_editor::NavigationMode;
+use npcs_editor::ai_tools;
 use npcs_editor::behavior::{BehaviorProvider, PROVIDER, graphs};
-use npcs_editor::overlay::NavigationOverlay;
+use npcs_editor::create;
+use npcs_editor::overlay::{NavigationOverlay, SelectedOverlay};
 use plugin_manager::PluginEditorProvider;
 use pulsar_world_registry::{ScenePayloadRegistration, SceneSubsystemRegistration};
-use ui_level_editor::extend::{CreateEntry, SaveHook, ToolModeRegistration};
+use ui_level_editor::extend::{AiToolNamespace, CreateEntry, SaveHook, ToolModeRegistration};
 
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     // Navmeshes follow the level's colliders as they are edited.
@@ -43,15 +45,36 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         new: |_| Box::new(NavigationOverlay::default()),
     });
 
+    p.add(EditorLinesRegistration {
+        origin: p.origin(),
+        name: "npcs.selected",
+        new: |_| Box::new(SelectedOverlay::default()),
+    });
+
+    p.add(AiToolNamespace {
+        origin: p.origin(),
+        namespace: ai_tools::AI_TOOL_NAMESPACE,
+    });
+
     p.add(CreateEntry {
         origin: p.origin(),
         id: "npc",
-        menu_label: Some(npcs_editor::mode::create_npc_label),
+        menu_label: Some(create::npc_label),
         environment_label: None,
         quick_add: None,
         offered: None,
         order: 50,
-        create: npcs_editor::mode::create_npc,
+        create: create::npc,
+    });
+    p.add(CreateEntry {
+        origin: p.origin(),
+        id: "npc_guard",
+        menu_label: Some(create::guard_label),
+        environment_label: None,
+        quick_add: None,
+        offered: None,
+        order: 51,
+        create: create::guard,
     });
 
     // `.behavior` files and navmeshes.

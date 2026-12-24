@@ -4,11 +4,13 @@ mod game;
 
 use std::time::{Duration, Instant};
 
+use engine_state::settings::{NS_PROJECT, global_config};
 use game::{FRAME, Game};
 use glam::DVec3;
 use npcs_plugin::npcs_component::NavAgentComponent;
 use npcs_plugin::npcs_component::agent::{self, Goal, Status};
-use pulsar_scenedb::Entity;
+use npcs_plugin::npcs_component::budget;
+use pulsar_scenedb::{AssetViewer, Entity};
 
 /// From 0 to 1, the same every time.
 fn numbers() -> impl FnMut() -> f64 {
@@ -91,6 +93,55 @@ fn forty_pass_each_other_in_a_door() {
     assert!(closest > 0.3, "walked through each other: {closest} m");
 }
 
+#[test]
+fn a_crowd_far_from_the_player_arrives_as_soon_as_one_beside_them() {
+    let arrive = |eye: f64| {
+        let mut game = Game::new(160.0, &[]);
+        game.field.load();
+        game.settle();
+        game.world.set_asset_viewer(AssetViewer {
+            eye: [eye, 2.0, 0.0],
+            forward: [0.0, 0.0, -1.0],
+            tan_half_fov: [1.0, 1.0],
+        });
+        let agents: Vec<(Entity, Entity, DVec3)> = (0..625)
+            .map(|n| {
+                let at = DVec3::new(f64::from(n % 25), 0.0, f64::from(n / 25)) * 4.0;
+                let at = at - DVec3::new(48.0, 0.0, 48.0);
+                let (object, agent) = game.object(at, NavAgentComponent::default());
+                let to = at + DVec3::new(0.0, 0.0, 12.0);
+                agent::move_to(&mut game.world, agent, Goal::Point(to)).unwrap();
+                (object, agent, to)
+            })
+            .collect();
+        let mut frames = 0;
+        let mut moves = 0;
+        let mut before = Vec::new();
+        while agents
+            .iter()
+            .any(|&(_, agent, _)| agent::status(&game.world, agent) == Status::Moving)
+        {
+            agent::drive(&mut game.world, FRAME);
+            let now: Vec<DVec3> = agents.iter().map(|a| game.at(a.0)).collect();
+            moves += now.iter().zip(&before).filter(|(a, b)| a != b).count();
+            before = now;
+            frames += 1;
+            assert!(frames < 1800, "somebody never arrives");
+        }
+        for &(object, agent, to) in &agents {
+            assert_eq!(agent::status(&game.world, agent), Status::Arrived);
+            let off = game.at(object).distance(to);
+            assert!(off < 1.0, "{off} m from where it was sent");
+        }
+        (f64::from(frames) * f64::from(FRAME), moves)
+    };
+    let (near, all) = arrive(0.0);
+    let (far, few) = arrive(3000.0);
+    println!("{near:.1} s in {all} steps beside the player, {far:.1} s in {few} far off");
+    assert!((near - far).abs() < 1.0, "{near:.1} s and {far:.1} s");
+    assert!(few * 5 < all, "{few} of {all} steps");
+}
+
 /// What a frame costs with ten thousand on their way.
 /// `cargo test --release -p npcs_plugin --test crowd -- --ignored --nocapture`
 #[test]
@@ -121,6 +172,25 @@ fn ten_thousand() {
         "all have a way after {frames} frames, {:?}",
         started.elapsed()
     );
+    budget::register(global_config());
+    // As they are where nobody looks, then with someone in the middle.
+    measure(&mut game, "all of them");
+    game.world.set_asset_viewer(AssetViewer {
+        eye: [0.0, 2.0, 0.0],
+        forward: [0.0, 0.0, -1.0],
+        tan_half_fov: [1.0, 1.0],
+    });
+    for ms in [16.0, 4.0, 1.0] {
+        let settings = global_config().owner_handle(NS_PROJECT, budget::OWNER);
+        settings.unwrap().set(budget::FRAME_MS, ms).unwrap();
+        for _ in 0..120 {
+            agent::drive(&mut game.world, FRAME);
+        }
+        measure(&mut game, &format!("with {ms} ms for NPCs"));
+    }
+}
+
+fn measure(game: &mut Game, what: &str) {
     let mut took: Vec<Duration> = (0..120)
         .map(|_| {
             let started = Instant::now();
@@ -129,5 +199,5 @@ fn ten_thousand() {
         })
         .collect();
     took.sort();
-    println!("a frame: median {:?}, most {:?}", took[60], took[119]);
+    println!("{what}: median {:?}, most {:?}", took[60], took[119]);
 }

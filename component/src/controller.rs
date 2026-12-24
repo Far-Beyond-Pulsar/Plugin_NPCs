@@ -1,12 +1,14 @@
 //! Running a behavior on an NPC.
 //!
-//! [`think`] is called in the game's script phase, once a frame: it reads the
-//! behaviors asked for, tells each NPC's tree what ended, lets it decide, and
-//! starts the tasks it chose. What the tasks do is in [`crate::tasks`].
+//! [`think`] is called in the game's script phase, once a frame. It finds on all
+//! cores the NPCs to whom something happened; for those it tells the tree what
+//! ended, lets it decide and starts the tasks it chose. What the tasks do is in [`crate::tasks`].
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Instant;
 
 use engine_backend::scene::game_hooks::ScriptHost;
 use engine_class_derive::{engine_class, world_component};
@@ -15,6 +17,7 @@ use npcs_behavior::document::ValueType;
 use npcs_behavior::runner::Runner;
 use npcs_behavior::tree::{Tree, Value};
 use parking_lot::Mutex;
+use pulsar_class::replication::has_authority;
 use pulsar_events::gamma::{EventDescriptor, FieldType};
 use pulsar_reflection::{ReflectError, ReflectResult};
 use pulsar_scene_model::attachments::ComponentOwner;
@@ -22,14 +25,28 @@ use pulsar_scene_model::world_ext::SceneWorldExt;
 use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::ComponentEventRegistration;
 use pulsar_world_registry::pulsar_script_vm::{EventDecl, EventField, Type};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
+use crate::agent::{is_own, show_to_players};
 use crate::behaviors::{Behaviors, Outcome};
+use crate::budget::Part;
 use crate::senses;
-use crate::tasks::{Game, Tasks};
+use crate::tasks::{self, Game, Tasks};
 
 pub const AI_CONTROLLER_CLASS_NAME: &str = "AiControllerComponent";
+
+/// How many decide between two looks at the clock.
+const AT_LEAST: usize = 16;
+/// How many are asked in one go whether they have something to decide.
+const TOGETHER: usize = 256;
+/// Every NPC is looked over once in this many of its turns: its components may have
+/// changed.
+const LOOKED_OVER: u64 = 32;
+/// Of more NPCs than this, each is asked in one of [`TURNS`] frames.
+const FEW: usize = 1000;
+const TURNS: usize = 3;
 
 pulsar_world_registry::asset_path_type! {
     /// A behavior file.
@@ -59,6 +76,25 @@ fn read_values(json: Json) -> ReflectResult<MemoryValues> {
 #[allow(dead_code)]
 type RegisteredMemoryValues = MemoryValues;
 
+/// The mind of an NPC as a file holds it. What its senses fill in is not here:
+/// they do so again.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Remembered {
+    /// The behavior a script gave it in place of its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub behavior: Option<String>,
+    /// The memory values that are not as they began, null for a cleared one.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub values: BTreeMap<String, Json>,
+}
+
+impl Remembered {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Runs a behavior on its object: it decides what the NPC does, and the
 /// agent beside it walks.
 #[engine_class(category = "NPCs", clone, debug, serialize, deserialize)]
@@ -72,6 +108,13 @@ pub struct AiControllerComponent {
     /// This NPC's own memory values, for those its behavior sets on each NPC.
     #[property]
     pub values: MemoryValues,
+    /// Where it was when its behavior began, once it has: its patrol stays
+    /// there when a saved game is loaded or another server has the NPC.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub began_at: Option<[f64; 16]>,
+    /// What it remembers now, for the same two.
+    #[serde(skip_serializing_if = "Remembered::is_empty")]
+    pub remembers: Remembered,
 }
 
 impl Default for AiControllerComponent {
@@ -80,6 +123,8 @@ impl Default for AiControllerComponent {
             behavior_asset: BehaviorPath::default(),
             starts_by_itself: true,
             values: MemoryValues::default(),
+            began_at: None,
+            remembers: Remembered::default(),
         }
     }
 }
@@ -244,10 +289,44 @@ pub struct Brain {
     revision: u64,
     pub runner: Option<Runner>,
     pub(crate) tasks: Tasks,
+    /// The memory as the behavior began with, and as the component has it.
+    first: Vec<Value>,
+    kept: Vec<Value>,
+    /// The behavior has begun here, so it knows more than the component.
+    knows: bool,
     /// Set before the tree was there, by name.
     early: Vec<(String, Value)>,
+    /// Someone watches it: what it decides is kept. A flag, for the game does
+    /// the keeping: an editor that looks on may be another library.
+    pub(crate) is_watched: bool,
     /// Why it does not run.
     pub problem: Option<String>,
+    /// When it last decided.
+    at: f64,
+    /// Its object's agent and senses then.
+    agent: Option<Entity>,
+    senses: Option<Entity>,
+    /// The revision of the senses that `runner` knows of.
+    known: AtomicU32,
+}
+
+impl Brain {
+    /// The behavior it runs, by its file in the project.
+    pub fn file(&self) -> &str {
+        &self.file
+    }
+
+    /// The cards it is in, from the one below the top down.
+    pub fn branch(&self) -> String {
+        let Some(runner) = &self.runner else {
+            return "does nothing".into();
+        };
+        let cards = &runner.tree().cards;
+        let active = (0..cards.len()).filter(|&card| runner.is_active(card));
+        let named = active.filter(|&card| cards[card].parent.is_some() || cards.len() == 1);
+        let names: Vec<&str> = named.map(|card| &*cards[card].name).collect();
+        names.join(" > ")
+    }
 }
 
 fn with_brain(
@@ -255,9 +334,9 @@ fn with_brain(
     instance: Entity,
     change: impl FnOnce(&mut Brain),
 ) -> Result<(), String> {
-    let Some(starts) = world
+    let Some((starts, wanted)) = world
         .get::<AiControllerComponent>(instance)
-        .map(|controller| controller.starts_by_itself)
+        .map(|it| (it.starts_by_itself, it.remembers.behavior.clone()))
     else {
         return Err(format!("{AI_CONTROLLER_CLASS_NAME} is missing"));
     };
@@ -266,11 +345,13 @@ fn with_brain(
         return Ok(());
     }
     let mut brain = Brain {
-        asked: starts,
+        asked: starts || wanted.is_some(),
+        wanted,
         ..Brain::default()
     };
     change(&mut brain);
     world.insert(instance, brain);
+    show_to_players(world, instance);
     Ok(())
 }
 
@@ -346,24 +427,45 @@ pub fn file_changed(world: &mut World, path: &Path) -> usize {
         .map_or(0, |(_, here)| here.0.clone().lock().changed(path))
 }
 
-/// Let every NPC decide. Call it once a frame, where scripts run.
+/// Let the NPCs decide to whom something happened. Call it once a frame, where
+/// scripts run.
 pub fn think(world: &mut World, scripts: &mut dyn ScriptHost, seconds: f32) {
+    if !has_authority(world) {
+        return;
+    }
     senses::look(world, seconds);
     profiling::profile_scope!("NPCs::Behaviors");
-    let controllers: Vec<(Entity, Entity, bool)> = world
-        .query::<(&AiControllerComponent, &ComponentOwner)>()
-        .map(|(instance, (_, link))| (instance, link.entity(), link.is_enabled()))
-        .collect();
-    let Some(&(home, ..)) = controllers.first() else {
+    let Some((home, _)) = world.query::<&AiControllerComponent>().next() else {
         return;
     };
+    let seconds = f64::from(seconds);
     let shared = behaviors(world, home);
     let mut shared = shared.lock();
-    for (instance, owner, enabled) in controllers {
-        if world.get::<Brain>(instance).is_none() {
+    shared.clock += seconds;
+    shared.frame += 1;
+    let now = Now {
+        clock: shared.clock,
+        seconds,
+        frame: shared.frame,
+        revision: shared.revision(),
+    };
+    if world.query::<&AiControllerComponent>().count() != world.query::<&Brain>().count() {
+        let all = world.query::<&AiControllerComponent>();
+        let new = all.map(|(instance, _)| instance);
+        let new: Vec<Entity> = new
+            .filter(|&instance| world.get::<Brain>(instance).is_none())
+            .collect();
+        for instance in new {
             let _ = with_brain(world, instance, |_| {});
         }
-        let Some(mut held) = world.get_mut::<Brain>(instance) else {
+    }
+    let list = who_is_due(world, &now);
+    let (started, time) = (Instant::now(), Part::Deciding.time());
+    for (index, due) in list.into_iter().enumerate() {
+        if index % AT_LEAST == 0 && index > 0 && started.elapsed() > time {
+            break;
+        }
+        let Some(mut held) = world.get_mut::<Brain>(due.instance) else {
             continue;
         };
         let mut brain = std::mem::take(&mut *held);
@@ -371,25 +473,114 @@ pub fn think(world: &mut World, scripts: &mut dyn ScriptHost, seconds: f32) {
         let mut game = Game {
             world: &mut *world,
             scripts: &mut *scripts,
-            instance,
-            owner,
+            instance: due.instance,
+            owner: due.owner,
         };
-        step(
-            &mut game,
-            &mut brain,
-            &mut shared,
-            enabled,
-            f64::from(seconds),
-        );
+        step(&mut game, &mut brain, &mut shared, due.enabled, &now);
         // A task may have asked for something of its own NPC meanwhile.
-        if let Some(mut held) = world.get_mut::<Brain>(instance) {
+        if let Some(mut held) = world.get_mut::<Brain>(due.instance) {
             brain.early.append(&mut held.early);
             *held = brain;
         }
     }
 }
 
-fn step(game: &mut Game, brain: &mut Brain, shared: &mut Behaviors, enabled: bool, seconds: f64) {
+/// The moment NPCs decide in.
+struct Now {
+    clock: f64,
+    /// Since the last frame.
+    seconds: f64,
+    frame: u64,
+    /// The state of the behaviors' files.
+    revision: u64,
+}
+
+struct Due {
+    instance: Entity,
+    owner: Entity,
+    enabled: bool,
+    since: f64,
+}
+
+/// Those who have something to decide, who waited longest first.
+fn who_is_due(world: &World, now: &Now) -> Vec<Due> {
+    profiling::profile_scope!("NPCs::WhoIsDue");
+    let all: Vec<_> = world
+        .query::<(&AiControllerComponent, &ComponentOwner, &Brain)>()
+        .collect();
+    let turns = if all.len() > FEW { TURNS } else { 1 };
+    let turn = now.frame as usize % turns;
+    let all = all.into_par_iter().with_min_len(TOGETHER).enumerate();
+    let all = all.filter(|(n, (_, (.., brain)))| n % turns == turn || brain.tasks.is_busy());
+    let mut due: Vec<Due> = all
+        .map(|(_, one)| one)
+        .filter(|(_, (controller, link, brain))| {
+            brain.is_due(world, controller, link.entity(), decides(world, link), now)
+        })
+        .map(|(instance, (_, link, brain))| Due {
+            instance,
+            owner: link.entity(),
+            enabled: decides(world, link),
+            since: brain.at,
+        })
+        .collect();
+    due.sort_by(|a, b| a.since.total_cmp(&b.since));
+    due
+}
+
+/// Whether the controller at `link` decides for its NPC here.
+fn decides(world: &World, link: &ComponentOwner) -> bool {
+    link.is_enabled() && is_own(world, link.entity())
+}
+
+impl Brain {
+    /// Whether [`step`] would do anything.
+    fn is_due(
+        &self,
+        world: &World,
+        controller: &AiControllerComponent,
+        owner: Entity,
+        enabled: bool,
+        now: &Now,
+    ) -> bool {
+        let wanted = self.wanted.as_deref();
+        let file = wanted.unwrap_or_else(|| controller.behavior_asset.trim());
+        let runs = enabled && self.asked && !file.is_empty();
+        let stale = self.again || self.file != file || self.revision != now.revision;
+        let Some(runner) = &self.runner else {
+            return runs && (stale || self.problem.is_none());
+        };
+        let elapsed = now.clock - self.at;
+        if !runs
+            || stale
+            || !self.early.is_empty()
+            || runner.is_due(elapsed)
+            || self.tasks.is_due(world, self.agent, now.clock)
+        {
+            return true;
+        }
+        if (now.frame / TURNS as u64 + owner.bits()) % LOOKED_OVER == 0
+            && (self.agent, self.senses)
+                != (tasks::agent_of(world, owner), senses::of(world, owner))
+        {
+            return true;
+        }
+        let Some(senses) = self.senses else {
+            return false;
+        };
+        let known = senses::revision(world, senses);
+        if self.known.swap(known, Ordering::Relaxed) == known {
+            return false;
+        }
+        let memory = runner.tree().memory.iter().zip(runner.memory());
+        memory.into_iter().any(|(slot, before)| {
+            let sense = slot.sense.as_deref();
+            sense.is_some_and(|sense| senses::fill(world, owner, sense, slot.value_type) != *before)
+        })
+    }
+}
+
+fn step(game: &mut Game, brain: &mut Brain, shared: &mut Behaviors, enabled: bool, now: &Now) {
     let Some(controller) = game.world.get::<AiControllerComponent>(game.instance) else {
         return;
     };
@@ -403,6 +594,8 @@ fn step(game: &mut Game, brain: &mut Brain, shared: &mut Behaviors, enabled: boo
         end(game, brain);
     }
     if !runs {
+        // Another server has it now and hands it back as it is then.
+        brain.knows &= is_own(game.world, game.owner);
         return;
     }
     if brain.runner.is_none() || stale {
@@ -419,6 +612,9 @@ fn step(game: &mut Game, brain: &mut Brain, shared: &mut Behaviors, enabled: boo
                         tracing::warn!("{}: {error}", module.path.display());
                     }
                 }
+                if brain.runner.is_none() {
+                    brain.at = now.clock - now.seconds;
+                }
                 begin(game, brain, &file, outcome, shared.revision());
             }
         }
@@ -426,10 +622,16 @@ fn step(game: &mut Game, brain: &mut Brain, shared: &mut Behaviors, enabled: boo
     let Some(runner) = &mut brain.runner else {
         return;
     };
+    runner.watch(brain.is_watched);
     for (name, value) in brain.early.drain(..) {
         if let Err(error) = put(runner, &name, value) {
             tracing::warn!("{file}: {error}");
         }
+    }
+    brain.agent = tasks::agent_of(game.world, game.owner);
+    brain.senses = senses::of(game.world, game.owner);
+    if let Some(senses) = brain.senses {
+        *brain.known.get_mut() = senses::revision(game.world, senses);
     }
     for slot in 0..runner.tree().memory.len() {
         let known = &runner.tree().memory[slot];
@@ -438,14 +640,68 @@ fn step(game: &mut Game, brain: &mut Brain, shared: &mut Behaviors, enabled: boo
             runner.set(slot, value);
         }
     }
-    brain
-        .tasks
-        .ended(game, seconds, |run, ok| runner.finish(run, ok));
-    runner.update(seconds, &mut brain.tasks.host(game));
+    let elapsed = now.clock - brain.at;
+    brain.at = now.clock;
+    let tasks = &mut brain.tasks;
+    tasks.ended(game, now.clock, elapsed, |run, ok| runner.finish(run, ok));
+    runner.update(elapsed, &mut brain.tasks.host(game));
     if runner.is_too_busy() {
         tracing::warn!(
             "{file} never waits: it does more in one frame than it may, and goes on in the next"
         );
+    }
+    keep(game.world, game.instance, brain);
+}
+
+/// Put what the NPC remembers into its component, if that is something else.
+fn keep(world: &mut World, instance: Entity, brain: &mut Brain) {
+    let Some(runner) = &brain.runner else {
+        return;
+    };
+    let own = runner.tree().own;
+    let slots = runner.tree().memory[..own].iter().enumerate();
+    let mut slots = slots.filter(|(_, slot)| slot.sense.is_none());
+    let memory = runner.memory();
+    if brain.kept.len() == own && slots.all(|(n, _)| brain.kept[n] == memory[n]) {
+        return;
+    }
+    let slots = runner.tree().memory[..own].iter().enumerate();
+    let values = slots
+        .filter(|(n, slot)| slot.sense.is_none() && memory[*n] != brain.first[*n])
+        .filter_map(|(n, slot)| Some((slot.name.clone(), write(world, &memory[n])?)))
+        .collect();
+    let remembers = Remembered {
+        behavior: brain.wanted.clone(),
+        values,
+    };
+    brain.kept = memory[..own].to_vec();
+    if let Some(mut controller) = world.get_mut::<AiControllerComponent>(instance)
+        && controller.remembers != remembers
+    {
+        controller.remembers = remembers;
+    }
+}
+
+/// A memory value as files hold it, objects by their id in the level.
+fn write(world: &World, value: &Value) -> Option<Json> {
+    Some(match value {
+        Value::None => Json::Null,
+        Value::Number(number) => (*number).into(),
+        Value::Integer(number) => (*number).into(),
+        Value::YesNo(yes) => (*yes).into(),
+        Value::Text(text) => text.as_str().into(),
+        Value::Object(object) => world.stable_id_of(Entity::from_bits(*object))?.into(),
+        Value::Position(at) => at.to_vec().into(),
+    })
+}
+
+/// What [`write`] wrote; nothing for an object that is not in the level.
+fn read(world: &World, value_type: ValueType, json: &Json) -> Value {
+    match (value_type, json) {
+        (ValueType::Object, Json::String(id)) => world
+            .entity_for(id)
+            .map_or(Value::None, |object| Value::Object(object.bits())),
+        (value_type, json) => Value::read(value_type, json),
     }
 }
 
@@ -456,6 +712,7 @@ fn end(game: &mut Game, brain: &mut Brain) {
 }
 
 fn begin(game: &mut Game, brain: &mut Brain, file: &str, outcome: Outcome, revision: u64) {
+    brain.tasks.begin(game);
     let same = brain.file == file && !brain.again;
     let before = brain
         .runner
@@ -490,19 +747,24 @@ fn begin(game: &mut Game, brain: &mut Brain, file: &str, outcome: Outcome, revis
                 tracing::warn!("{file} has no `{name}` to set on each NPC");
                 continue;
             };
-            let value = match (tree.memory[slot].value_type, json) {
-                (ValueType::Object, Json::String(id)) => {
-                    let object = game.world.entity_for(id);
-                    if object.is_none() {
-                        tracing::warn!("{file}: `{name}` is an object that is not in the level");
-                    }
-                    object.map_or(Value::None, |object| Value::Object(object.bits()))
-                }
-                (value_type, json) => Value::read(value_type, json),
-            };
+            let value = read(game.world, tree.memory[slot].value_type, json);
+            if json.is_string() && !value.is_set() {
+                tracing::warn!("{file}: `{name}` is an object that is not in the level");
+            }
             runner.set(slot, value);
         }
+        brain.first = runner.memory().to_vec();
+        if !brain.knows {
+            for (name, json) in &controller.remembers.values {
+                if let Some(slot) = runner.slot(name) {
+                    let value = read(game.world, tree.memory[slot].value_type, json);
+                    runner.set(slot, value);
+                }
+            }
+        }
     }
+    brain.kept.clear();
+    brain.knows = true;
     if let Some((old, memory)) = before.filter(|_| same) {
         carry(&old, &memory, &mut runner);
     }

@@ -56,7 +56,7 @@ category = "NPCs"
 world_registered = true
 own_gpu_columns = false
 owner = "npcs_component::components"
-disposition = "non-render: the box of the level whose tiles are built (editor) or read from its file (game) into the world's Navigation"
+disposition = "non-render: the box of the level, set by hand or fitted to what is in it, whose tiles are built (editor) or read from its file (game) into the world's Navigation"
 target_contract = "10-actor-plugin-and-schedule-boundaries.md"
 test = "Pulsar-Native plugins/installed/tests/npcs.rs a_navmesh_follows_the_level_and_ships_with_it"
 status = "verified"
@@ -70,6 +70,17 @@ owner = "npcs_component::senses"
 disposition = "non-render: what the senses of others notice of its object; read by senses::look"
 target_contract = "10-actor-plugin-and-schedule-boundaries.md"
 test = "Pulsar-Native plugins/installed/tests/npcs.rs an_npc_sees_hears_and_forgets"
+status = "verified"
+
+[[class]]
+name = "NpcGroupComponent"
+category = "NPCs"
+world_registered = true
+own_gpu_columns = false
+owner = "npcs_component::group"
+disposition = "non-render: how many its object becomes when the game begins; the npcs.groups script phase copies the object and counts it down to one"
+target_contract = "10-actor-plugin-and-schedule-boundaries.md"
+test = "Pulsar-Native plugins/installed/tests/npcs_presets.rs a_new_guard_patrols_and_chases_and_a_group_strolls"
 status = "verified"
 
 [[class]]
@@ -92,4 +103,14 @@ owner = "npcs_component::senses"
 disposition = "non-render: how far its object sees and hears; read by senses::look, whose state (Noticed) is a component on the same entity"
 target_contract = "10-actor-plugin-and-schedule-boundaries.md"
 test = "Pulsar-Native plugins/installed/tests/npcs.rs an_npc_sees_hears_and_forgets"
+status = "verified"
+
+[[site]]
+pattern = "change-cursor"
+file = "plugins/vendor/npcs/component/src/senses/player.rs"
+count = 1
+owner = "npcs_component::senses"
+disposition = "non-render: which objects got a player's input since the last look, so that they are noticed; the cursor is held in the world's Shared senses"
+target_contract = "10-actor-plugin-and-schedule-boundaries.md"
+test = "Pulsar-Native plugins/installed/tests/npcs_presets.rs a_new_guard_patrols_and_chases_and_a_group_strolls"
 status = "verified"

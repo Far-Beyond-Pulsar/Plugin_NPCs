@@ -8,7 +8,7 @@ description = "NPCs (pulsar.npcs): the navmesh, area and link components, a leve
 [features]
 # The property editors of the component's own types, and the builder's work
 # shown as editor tasks.
-editor = ["dep:editor_task_queue", "dep:ui_common", "dep:gpui-ce", "pulsar_reflection/prims-gpui"]
+editor = ["dep:ui_common", "dep:gpui-ce", "pulsar_reflection/prims-gpui"]
 
 [dependencies]
 npcs_behavior = { workspace = true }
@@ -22,13 +22,16 @@ pulsar_world_registry = { workspace = true }
 pulsar_plugins = { workspace = true }
 pulsar_events = { workspace = true }
 pulsar_scene_model = { workspace = true }
+# A copy of an NPC that is an instance of a class is made by the class.
+pulsar_class = { workspace = true }
 # The ground of a terrain, whoever's it is.
 pulsar_solids = { workspace = true }
 engine_state = { workspace = true }
 engine_fs = { workspace = true }
 # The triangles a level shows (`content_triangles`), without the renderer.
 engine_backend = { path = "../../../../crates/core/engine_backend", default-features = false }
-editor_task_queue = { workspace = true, optional = true }
+# Where a navmesh is built: the editor's tasks, or behind a game's frames.
+editor_task_queue = { workspace = true }
 ui_common = { workspace = true, optional = true }
 gpui-ce = { workspace = true, optional = true }
 profiling = { workspace = true }

@@ -7,7 +7,7 @@ name = "NPCs"
 description = "Characters that act on their own: navmeshes and paths, behavior trees, tasks and senses"
 enabled_by_default = true
 provides = [
-    { id = "pulsar.npcs.classes", kind = "class", members = ["NavmeshComponent", "NavAreaComponent", "NavLinkComponent", "NavAgentComponent", "AiControllerComponent", "PatrolRouteComponent", "SensesComponent", "NoticeableComponent"], version = 1 },
+    { id = "pulsar.npcs.classes", kind = "class", members = ["NavmeshComponent", "NavAreaComponent", "NavLinkComponent", "NavAgentComponent", "AiControllerComponent", "PatrolRouteComponent", "SensesComponent", "NoticeableComponent", "NpcGroupComponent"], version = 1 },
 ]
 # The colliders a navmesh is built from, by class name: the plugin links none
 # of physics' crates. Without physics a navmesh has nothing to stand on.
@@ -19,7 +19,10 @@ requires = [
     { id = "pulsar.character.classes", optional = true },
     # Task graphs are edited and compiled as Blueprints; a game carries modules.
     { id = "pulsar.blueprints.api", optional = true },
-    # Play Montage.
+    # Who the player is: whoever has the input for one.
+    { id = "pulsar.input.classes", optional = true },
+    # What shows an NPC from the Create menu; Play Montage.
+    { id = "pulsar.meshes.classes", optional = true },
     { id = "pulsar.animation.classes", optional = true },
 ]
 

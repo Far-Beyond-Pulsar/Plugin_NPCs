@@ -64,6 +64,10 @@ impl<T: Copy + Default, const SIDE: u32> Squares<T, SIDE> {
         squares
     }
 
+    pub fn len(&self) -> usize {
+        self.held.len()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.held.is_empty()
     }

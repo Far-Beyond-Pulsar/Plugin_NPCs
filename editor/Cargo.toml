@@ -23,6 +23,9 @@ graphy-gpui = { path = "../../../../crates/third-party/graphy/crates/graphy-gpui
 plugin_editor_api = { workspace = true, features = ["editor"] }
 plugin_manager = { workspace = true }
 serde_json = { workspace = true }
+anyhow = { workspace = true }
+tool_registry = { workspace = true }
+tool_registry_macros = { workspace = true }
 tracing = { workspace = true }
 ui_common = { workspace = true }
 helio = { workspace = true }

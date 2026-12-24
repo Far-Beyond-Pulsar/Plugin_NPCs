@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "id": "pulsar.npcs.patrol",
+  "memory": [
+    {
+      "id": "m1",
+      "name": "Route",
+      "type": "object",
+      "per_npc": true
+    }
+  ],
+  "root": "top",
+  "nodes": {
+    "patrol": {
+      "kind": "follow_route",
+      "name": "Patrol",
+      "settings": {
+        "route": {
+          "memory": "m1"
+        },
+        "speed": "walk"
+      }
+    },
+    "rest": {
+      "kind": "wait",
+      "settings": {
+        "seconds": 3.0,
+        "vary": 1.5
+      }
+    },
+    "stroll": {
+      "kind": "sequence",
+      "name": "Stroll",
+      "children": [
+        "walk",
+        "rest"
+      ]
+    },
+    "top": {
+      "kind": "selector",
+      "children": [
+        "patrol",
+        "stroll"
+      ]
+    },
+    "walk": {
+      "kind": "wander",
+      "settings": {
+        "around": "home",
+        "range": 10.0,
+        "speed": "walk"
+      },
+      "limits": {
+        "ignore_failure": true
+      }
+    }
+  }
+}
