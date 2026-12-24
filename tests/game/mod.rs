@@ -83,6 +83,7 @@ pulsar_world_registry::inventory::submit! {
         sources: |world, out| {
             out.extend(world.query::<&FieldHere>().map(|(entity, field)| PlacedSource {
                 id: entity.bits(),
+                of: None,
                 source: field.0.clone(),
             }));
         },
