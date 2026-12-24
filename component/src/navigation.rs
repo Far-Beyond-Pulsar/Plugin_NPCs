@@ -426,7 +426,7 @@ impl Navigation {
             };
             let (path, name) = (Path::new(&root).join(file), file.to_owned());
             let (send, from) = channel();
-            rayon::spawn(move || {
+            editor_task_queue::pools::spawn_background(move || {
                 let tiles = read_file(&path).unwrap_or_else(|error| {
                     tracing::warn!("{}: {error}", path.display());
                     Vec::new()
