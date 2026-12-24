@@ -196,6 +196,7 @@ fn copy_object(
     for instance in attachments::instances(world, copy) {
         if let Some(mut controller) = world.get_mut::<AiControllerComponent>(instance) {
             controller.began_at = None;
+            controller.remembers = Default::default();
         }
         if let Some(mut group) = world.get_mut::<NpcGroupComponent>(instance) {
             group.count = 1;

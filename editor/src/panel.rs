@@ -570,6 +570,13 @@ impl Render for NavigationPanel {
                             .child(status.to_string()),
                     )
                     .child(
+                        Button::new("npcs-types")
+                            .small()
+                            .ghost()
+                            .label(t!("Npcs.Types.Open").to_string())
+                            .on_click(|_, window, cx| crate::types::open(window, cx)),
+                    )
+                    .child(
                         Button::new("npcs-another")
                             .small()
                             .ghost()

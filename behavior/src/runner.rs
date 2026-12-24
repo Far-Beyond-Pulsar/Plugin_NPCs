@@ -447,7 +447,8 @@ impl Runner {
             })
     }
 
-    fn is_cool(&self, card: usize) -> bool {
+    /// Its rest after the last time is over.
+    pub fn is_cool(&self, card: usize) -> bool {
         self.states[card].cool <= self.now
     }
 

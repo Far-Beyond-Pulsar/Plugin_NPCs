@@ -4,7 +4,8 @@
 //! ([`editor`]). The canvas shows a graph made from it and hands back what was
 //! done to that graph ([`canvas`]); the panels beside it are [`memory`] and
 //! [`properties`], laid out by [`view`]. A task graph of the behavior is shown
-//! in the tree's place ([`tasks`], [`graphs`]).
+//! in the tree's place ([`tasks`], [`graphs`]). An NPC of the open level can be
+//! watched running it ([`watch`]).
 
 pub mod canvas;
 pub mod editor;
@@ -13,6 +14,7 @@ pub mod memory;
 pub mod properties;
 pub mod tasks;
 pub mod view;
+pub mod watch;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -24,10 +26,15 @@ use rust_i18n::t;
 use ui::dock::PanelView;
 
 use npcs_behavior::document::EXTENSION;
+use npcs_component::types::NavTypes;
+
+use crate::types::TypesEditor;
 
 pub const PROVIDER: &str = "pulsar.npcs.behavior";
 const EDITOR: &str = "behavior-editor";
 const FILE_TYPE: &str = "behavior";
+const TYPES_EDITOR: &str = "navigation-types-editor";
+const TYPES_FILE: &str = "navtypes";
 
 pub struct BehaviorProvider;
 
@@ -63,19 +70,39 @@ impl BuiltinEditorProvider for BehaviorProvider {
                 cook: graphs::cook_navmesh,
                 categories: Vec::new(),
             },
+            FileTypeDefinition {
+                id: FileTypeId::new(TYPES_FILE),
+                extension: "navtypes".to_owned(),
+                display_name: t!("Npcs.Types.Title").to_string(),
+                icon: ui::IconName::Walking,
+                color: gpui::rgb(0xFA_CC15).into(),
+                structure: FileStructure::Standalone,
+                default_content: serde_json::to_value(NavTypes::default()).unwrap_or_default(),
+                // One in a project, made from the Navigation panel.
+                creation_directory: None,
+                cook: graphs::cook_types,
+                categories: Vec::new(),
+            },
         ]
     }
 
     fn editors(&self) -> Vec<EditorMetadata> {
-        vec![EditorMetadata {
-            id: EditorId::new(EDITOR),
-            display_name: t!("Npcs.Behavior.Editor").to_string(),
-            supported_file_types: vec![FileTypeId::new(FILE_TYPE)],
-        }]
+        vec![
+            EditorMetadata {
+                id: EditorId::new(EDITOR),
+                display_name: t!("Npcs.Behavior.Editor").to_string(),
+                supported_file_types: vec![FileTypeId::new(FILE_TYPE)],
+            },
+            EditorMetadata {
+                id: EditorId::new(TYPES_EDITOR),
+                display_name: t!("Npcs.Types.Title").to_string(),
+                supported_file_types: vec![FileTypeId::new(TYPES_FILE)],
+            },
+        ]
     }
 
     fn can_handle(&self, editor_id: &EditorId) -> bool {
-        editor_id.as_str() == EDITOR
+        [EDITOR, TYPES_EDITOR].contains(&editor_id.as_str())
     }
 
     fn create_editor(
@@ -86,6 +113,11 @@ impl BuiltinEditorProvider for BehaviorProvider {
         cx: &mut App,
     ) -> Result<Arc<dyn PanelView>, PluginError> {
         let undo = context.services.undo.clone();
+        if file.extension().is_some_and(|ending| ending == "navtypes") {
+            let editor = cx.new(|cx| TypesEditor::open(file, cx));
+            editor.update(cx, |editor, _| editor.set_undo_service(&undo));
+            return Ok(Arc::new(editor));
+        }
         let editor = cx.new(|cx| editor::BehaviorEditor::open(file, window, cx));
         editor.update(cx, |editor, _| editor.set_undo_service(&undo));
         Ok(Arc::new(editor))
