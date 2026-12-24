@@ -63,8 +63,8 @@ impl NoticeableComponent {}
 
 #[pulsar_scenedb::component_methods]
 impl NoticeableComponent {
-    /// Make a noise here, which carries this many metres and half as far
-    /// through what is solid.
+    /// Make a noise here, which carries this many metres in the open. Walls,
+    /// shut doors and corners on its way make that less.
     #[world_method(category = "NPCs|Senses")]
     fn make_noise(world: &mut World, entity: Entity, reach: f32) -> Result<(), String> {
         let object = attachments::object_of(world, entity);
