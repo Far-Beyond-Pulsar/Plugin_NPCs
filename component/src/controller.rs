@@ -76,6 +76,25 @@ fn read_values(json: Json) -> ReflectResult<MemoryValues> {
 #[allow(dead_code)]
 type RegisteredMemoryValues = MemoryValues;
 
+/// The mind of an NPC as a file holds it. What its senses fill in is not here:
+/// they do so again.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Remembered {
+    /// The behavior a script gave it in place of its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub behavior: Option<String>,
+    /// The memory values that are not as they began, null for a cleared one.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub values: BTreeMap<String, Json>,
+}
+
+impl Remembered {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Runs a behavior on its object: it decides what the NPC does, and the
 /// agent beside it walks.
 #[engine_class(category = "NPCs", clone, debug, serialize, deserialize)]
@@ -93,6 +112,9 @@ pub struct AiControllerComponent {
     /// there when a saved game is loaded or another server has the NPC.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub began_at: Option<[f64; 16]>,
+    /// What it remembers now, for the same two.
+    #[serde(skip_serializing_if = "Remembered::is_empty")]
+    pub remembers: Remembered,
 }
 
 impl Default for AiControllerComponent {
@@ -102,6 +124,7 @@ impl Default for AiControllerComponent {
             starts_by_itself: true,
             values: MemoryValues::default(),
             began_at: None,
+            remembers: Remembered::default(),
         }
     }
 }
@@ -266,8 +289,16 @@ pub struct Brain {
     revision: u64,
     pub runner: Option<Runner>,
     pub(crate) tasks: Tasks,
+    /// The memory as the behavior began with, and as the component has it.
+    first: Vec<Value>,
+    kept: Vec<Value>,
+    /// The behavior has begun here, so it knows more than the component.
+    knows: bool,
     /// Set before the tree was there, by name.
     early: Vec<(String, Value)>,
+    /// Someone watches it: what it decides is kept. A flag, for the game does
+    /// the keeping: an editor that looks on may be another library.
+    pub(crate) is_watched: bool,
     /// Why it does not run.
     pub problem: Option<String>,
     /// When it last decided.
@@ -280,6 +311,11 @@ pub struct Brain {
 }
 
 impl Brain {
+    /// The behavior it runs, by its file in the project.
+    pub fn file(&self) -> &str {
+        &self.file
+    }
+
     /// The cards it is in, from the one below the top down.
     pub fn branch(&self) -> String {
         let Some(runner) = &self.runner else {
@@ -298,9 +334,9 @@ fn with_brain(
     instance: Entity,
     change: impl FnOnce(&mut Brain),
 ) -> Result<(), String> {
-    let Some(starts) = world
+    let Some((starts, wanted)) = world
         .get::<AiControllerComponent>(instance)
-        .map(|controller| controller.starts_by_itself)
+        .map(|it| (it.starts_by_itself, it.remembers.behavior.clone()))
     else {
         return Err(format!("{AI_CONTROLLER_CLASS_NAME} is missing"));
     };
@@ -309,7 +345,8 @@ fn with_brain(
         return Ok(());
     }
     let mut brain = Brain {
-        asked: starts,
+        asked: starts || wanted.is_some(),
+        wanted,
         ..Brain::default()
     };
     change(&mut brain);
@@ -557,6 +594,8 @@ fn step(game: &mut Game, brain: &mut Brain, shared: &mut Behaviors, enabled: boo
         end(game, brain);
     }
     if !runs {
+        // Another server has it now and hands it back as it is then.
+        brain.knows &= is_own(game.world, game.owner);
         return;
     }
     if brain.runner.is_none() || stale {
@@ -583,6 +622,7 @@ fn step(game: &mut Game, brain: &mut Brain, shared: &mut Behaviors, enabled: boo
     let Some(runner) = &mut brain.runner else {
         return;
     };
+    runner.watch(brain.is_watched);
     for (name, value) in brain.early.drain(..) {
         if let Err(error) = put(runner, &name, value) {
             tracing::warn!("{file}: {error}");
@@ -609,6 +649,59 @@ fn step(game: &mut Game, brain: &mut Brain, shared: &mut Behaviors, enabled: boo
         tracing::warn!(
             "{file} never waits: it does more in one frame than it may, and goes on in the next"
         );
+    }
+    keep(game.world, game.instance, brain);
+}
+
+/// Put what the NPC remembers into its component, if that is something else.
+fn keep(world: &mut World, instance: Entity, brain: &mut Brain) {
+    let Some(runner) = &brain.runner else {
+        return;
+    };
+    let own = runner.tree().own;
+    let slots = runner.tree().memory[..own].iter().enumerate();
+    let mut slots = slots.filter(|(_, slot)| slot.sense.is_none());
+    let memory = runner.memory();
+    if brain.kept.len() == own && slots.all(|(n, _)| brain.kept[n] == memory[n]) {
+        return;
+    }
+    let slots = runner.tree().memory[..own].iter().enumerate();
+    let values = slots
+        .filter(|(n, slot)| slot.sense.is_none() && memory[*n] != brain.first[*n])
+        .filter_map(|(n, slot)| Some((slot.name.clone(), write(world, &memory[n])?)))
+        .collect();
+    let remembers = Remembered {
+        behavior: brain.wanted.clone(),
+        values,
+    };
+    brain.kept = memory[..own].to_vec();
+    if let Some(mut controller) = world.get_mut::<AiControllerComponent>(instance)
+        && controller.remembers != remembers
+    {
+        controller.remembers = remembers;
+    }
+}
+
+/// A memory value as files hold it, objects by their id in the level.
+fn write(world: &World, value: &Value) -> Option<Json> {
+    Some(match value {
+        Value::None => Json::Null,
+        Value::Number(number) => (*number).into(),
+        Value::Integer(number) => (*number).into(),
+        Value::YesNo(yes) => (*yes).into(),
+        Value::Text(text) => text.as_str().into(),
+        Value::Object(object) => world.stable_id_of(Entity::from_bits(*object))?.into(),
+        Value::Position(at) => at.to_vec().into(),
+    })
+}
+
+/// What [`write`] wrote; nothing for an object that is not in the level.
+fn read(world: &World, value_type: ValueType, json: &Json) -> Value {
+    match (value_type, json) {
+        (ValueType::Object, Json::String(id)) => world
+            .entity_for(id)
+            .map_or(Value::None, |object| Value::Object(object.bits())),
+        (value_type, json) => Value::read(value_type, json),
     }
 }
 
@@ -654,19 +747,24 @@ fn begin(game: &mut Game, brain: &mut Brain, file: &str, outcome: Outcome, revis
                 tracing::warn!("{file} has no `{name}` to set on each NPC");
                 continue;
             };
-            let value = match (tree.memory[slot].value_type, json) {
-                (ValueType::Object, Json::String(id)) => {
-                    let object = game.world.entity_for(id);
-                    if object.is_none() {
-                        tracing::warn!("{file}: `{name}` is an object that is not in the level");
-                    }
-                    object.map_or(Value::None, |object| Value::Object(object.bits()))
-                }
-                (value_type, json) => Value::read(value_type, json),
-            };
+            let value = read(game.world, tree.memory[slot].value_type, json);
+            if json.is_string() && !value.is_set() {
+                tracing::warn!("{file}: `{name}` is an object that is not in the level");
+            }
             runner.set(slot, value);
         }
+        brain.first = runner.memory().to_vec();
+        if !brain.knows {
+            for (name, json) in &controller.remembers.values {
+                if let Some(slot) = runner.slot(name) {
+                    let value = read(game.world, tree.memory[slot].value_type, json);
+                    runner.set(slot, value);
+                }
+            }
+        }
     }
+    brain.kept.clear();
+    brain.knows = true;
     if let Some((old, memory)) = before.filter(|_| same) {
         carry(&old, &memory, &mut runner);
     }

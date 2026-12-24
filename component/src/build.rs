@@ -830,7 +830,7 @@ fn spawn(
         return;
     }
     let _ = playing;
-    rayon::spawn(move || {
+    editor_task_queue::pools::spawn_background(move || {
         let tell = |why| tracing::warn!("{why}");
         make_all(work, &bodies, ground.as_ref(), &send, || false, tell);
     });

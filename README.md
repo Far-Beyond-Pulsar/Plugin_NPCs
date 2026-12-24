@@ -12,6 +12,10 @@ A task is a graph inside the behavior, with parameters each card fills in:
 
 ![The Swing Baton task: a Task Input node with a Damage parameter, a wait, and Finish Task](docs/task-graph.png)
 
+*Watch* shows what an NPC does while the level plays, and why:
+
+![The guard's behavior with its Wait card lit. Below: Fight needs Target is set, Look into it needs Noise is set, Patrol could not run](docs/watching.png)
+
 ## What it adds
 
 - **A guard in a minute**: *NPC guard* in the level editor's Create menu is a person who patrols and chases the
@@ -21,6 +25,15 @@ A task is a graph inside the behavior, with parameters each card fills in:
   copy it into the project and change it.
 - **Watching**: F9 while playing draws, over the nearest NPCs, the way each goes, what it sees and hears, and which part of its
   behavior runs. The editor shows the same for what is selected. Build & Run has it too; the game players get does not.
+- **Watching one think**: *Watch* in the behavior editor lights up the cards one NPC runs while the level plays, with what it
+  remembers, its last decisions and why nothing that comes first in the tree runs.
+- **Bodies and ground**: a `.navtypes` file says who walks (a person, a troll) and what a metre of mud or road costs. It has an
+  editor; *Bodies and ground* in the Navigation panel opens it.
+
+  ![Two bodies, a person and a troll, drawn with the step and slope they can take, and two grounds with their costs](docs/bodies-and-ground.png)
+
+- **An assistant's hands**: the AI assistant, or a client of the editor's MCP server, reads and writes behaviors, asks an NPC
+  what it does and why, and tests a path.
 - **Behaviors** (`.behavior`): a tree of what an NPC does, read from the top and arranged by the editor. Conditions sit
   on the cards, and an NPC's memory is part of the file.
 - **Good spots**: *Wander*, *Take Cover*, *Get Away* and *Get A View* choose a place that can be reached and go there.

@@ -426,7 +426,7 @@ impl Navigation {
             };
             let (path, name) = (Path::new(&root).join(file), file.to_owned());
             let (send, from) = channel();
-            rayon::spawn(move || {
+            editor_task_queue::pools::spawn_background(move || {
                 let tiles = read_file(&path).unwrap_or_else(|error| {
                     tracing::warn!("{}: {error}", path.display());
                     Vec::new()
@@ -581,6 +581,24 @@ fn read_file(path: &Path) -> Result<BuiltTiles, String> {
         read.push((name, body, detail, tiles));
     }
     Ok(read)
+}
+
+/// A file of the project changed: if it is the navigation types, levels that
+/// are open have them from the next frame on.
+pub fn file_changed(world: &mut World, path: &Path) -> usize {
+    if path
+        .file_name()
+        .is_none_or(|name| name != crate::types::FILE)
+    {
+        return 0;
+    }
+    let Some(navigation) = of(world) else {
+        return 0;
+    };
+    let mut navigation = navigation.write();
+    navigation.types = NavTypes::load();
+    navigation.seen = None;
+    1
 }
 
 /// Keep `world`'s navigation matching its level. Call it every frame.

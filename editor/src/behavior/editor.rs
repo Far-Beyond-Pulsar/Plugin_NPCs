@@ -1,7 +1,7 @@
 //! The open behavior: its document, its history, and every edit of it.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 use gpui::*;
@@ -20,6 +20,7 @@ use super::canvas::{self, BehaviorProfile, Marks};
 use super::graphs::{self, GraphProblem};
 use super::tasks::OpenTask;
 use super::view::Framed;
+use super::watch::Watching;
 
 /// One step of the history: the behavior before and after it.
 #[derive(Clone)]
@@ -81,6 +82,7 @@ pub struct BehaviorEditor {
     /// Behaviors this one runs, read for the checks.
     others: HashMap<String, Option<Behavior>>,
     pub(super) framed: Framed,
+    pub(super) watching: Option<Watching>,
 }
 
 impl EventEmitter<PanelEvent> for BehaviorEditor {}
@@ -126,9 +128,38 @@ pub(super) fn graph_theme(cx: &App) -> Theme {
 }
 
 /// A behavior is a few kilobytes: reading it here is no wait.
-fn load(file: &std::path::Path) -> Result<Behavior, String> {
+pub(crate) fn load(file: &Path) -> Result<Behavior, String> {
     let text = engine_fs::virtual_fs::read_to_string(file).map_err(|error| error.to_string())?;
     Behavior::load(&text).map_err(|error| error.to_string())
+}
+
+/// The behaviors open in a tab, for what changes one from outside.
+static OPEN: Mutex<Vec<(PathBuf, WeakEntity<BehaviorEditor>)>> = Mutex::new(Vec::new());
+
+fn open_editor(file: &Path) -> Option<WeakEntity<BehaviorEditor>> {
+    let mut open = OPEN.lock().unwrap_or_else(|held| held.into_inner());
+    open.retain(|(_, editor)| editor.is_upgradable());
+    let editor = open.iter().find(|(path, _)| path == file);
+    editor.map(|(_, editor)| editor.clone())
+}
+
+pub(crate) fn is_open(file: &Path) -> bool {
+    open_editor(file).is_some()
+}
+
+/// Make the open `file` hold `behavior`, as one step, and save it.
+pub(crate) fn replace(file: &Path, behavior: Behavior, cx: &mut App) -> Result<(), String> {
+    let gone = || "its editor was closed; try again".to_owned();
+    let editor = open_editor(file).ok_or_else(gone)?;
+    let write = editor.update(cx, |editor, cx| {
+        if editor.is_dirty() {
+            return Err("it is open with changes that are not saved".to_owned());
+        }
+        editor.edit("Replace behavior", None, cx, |held| *held = behavior);
+        editor.save(cx);
+        editor.failed.clone().map_or(Ok(()), Err)
+    });
+    write.unwrap_or_else(|_| Err(gone()))
 }
 
 impl BehaviorEditor {
@@ -166,7 +197,12 @@ impl BehaviorEditor {
             catalog,
             others: HashMap::new(),
             framed: Framed::default(),
+            watching: None,
         };
+        let open = (editor.file.clone(), cx.entity().downgrade());
+        OPEN.lock()
+            .unwrap_or_else(|held| held.into_inner())
+            .push(open);
         editor.refresh(cx);
         editor.make_workspace(window, cx);
         editor
@@ -276,31 +312,7 @@ impl BehaviorEditor {
             .catalog
             .write()
             .unwrap_or_else(|held| held.into_inner()) = canvas::catalog(&self.behavior);
-        let bad = self
-            .problems
-            .iter()
-            .filter_map(|problem| problem.node.clone())
-            .collect();
-        let mut graph = canvas::show(
-            &self.behavior,
-            &Marks {
-                bad,
-                active: Vec::new(),
-            },
-        );
-        let behavior = self.behavior.clone();
-        self.canvas.update(cx, |canvas, cx| {
-            // Shown once for the cards' sizes, then where they belong.
-            canvas.merge_graph(graph.clone(), cx);
-            let size = |id: &str| {
-                let rect = canvas.scene().node(id).map(|card| card.rect());
-                rect.map_or((120.0, 40.0), |rect| {
-                    (f64::from(rect.width()), f64::from(rect.height()))
-                })
-            };
-            canvas::arrange(&mut graph, &behavior, &size);
-            canvas.merge_graph(graph, cx);
-        });
+        self.draw(cx);
         let gone = match &self.selected {
             Selected::Nothing => false,
             Selected::Card(id) => !self.behavior.nodes.contains_key(id),
@@ -316,8 +328,37 @@ impl BehaviorEditor {
         cx.notify();
     }
 
+    /// Put the tree on the canvas, arranged.
+    pub(super) fn draw(&mut self, cx: &mut Context<Self>) {
+        let bad = self
+            .problems
+            .iter()
+            .filter_map(|problem| problem.node.clone())
+            .collect();
+        let mut graph = canvas::show(
+            &self.behavior,
+            &Marks {
+                bad,
+                active: self.active_cards(),
+            },
+        );
+        let behavior = self.behavior.clone();
+        self.canvas.update(cx, |canvas, cx| {
+            // Shown once for the cards' sizes, then where they belong.
+            canvas.merge_graph(graph.clone(), cx);
+            let size = |id: &str| {
+                let rect = canvas.scene().node(id).map(|card| card.rect());
+                rect.map_or((120.0, 40.0), |rect| {
+                    (f64::from(rect.width()), f64::from(rect.height()))
+                })
+            };
+            canvas::arrange(&mut graph, &behavior, &size);
+            canvas.merge_graph(graph, cx);
+        });
+    }
+
     /// The file as the project names it.
-    fn own(&self) -> String {
+    pub(super) fn own(&self) -> String {
         let root = engine_state::get_project_path().map(PathBuf::from);
         let own = root
             .as_ref()
