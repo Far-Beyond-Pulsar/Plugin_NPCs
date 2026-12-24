@@ -238,7 +238,8 @@ pub fn shown(world: &World, owners: &HashMap<Entity, DMat4>) -> HashMap<Entity, 
     };
     let mut found: HashMap<Entity, Vec<[Vec3; 3]>> = HashMap::new();
     let mut current: Option<(Entity, Option<(Entity, DMat4)>)> = None;
-    content_triangles(world, &mut |object, corners| {
+    let wanted = |object| claimed(object).is_some();
+    content_triangles(world, &wanted, &mut |object, corners| {
         if current.is_none_or(|(last, _)| last != object) {
             let place = claimed(object).and_then(|owner| {
                 let matrix =
