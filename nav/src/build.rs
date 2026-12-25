@@ -14,8 +14,8 @@ use crate::body::{Body, Grid, TILE_CELLS};
 use crate::columns::Columns;
 use crate::tile::{NO_POLYGON, PLAIN_GROUND, Polygon, Tile, TileKey};
 
-/// Something solid: triangles around `origin`, seen from outside
-/// counter-clockwise.
+/// Something solid: triangles around `origin`, in space ([`crate::ball`]),
+/// seen from outside counter-clockwise.
 #[derive(Clone, Debug, Default)]
 pub struct Solid {
     pub origin: DVec3,
@@ -73,7 +73,7 @@ pub(crate) fn first_hit(
 /// An upright volume that changes the ground inside it.
 #[derive(Clone, Debug)]
 pub struct Area {
-    /// Its outline from above, convex, metres along X and Z.
+    /// Its outline from above, convex, metres along the map's X and Z.
     pub outline: Vec<glam::DVec2>,
     pub low: f64,
     pub high: f64,
@@ -139,9 +139,10 @@ struct Input<'a> {
     mesh: TriMesh,
     /// Ground told in columns, and the tangent of the steepest walkable.
     columns: Option<(&'a Columns, f32)>,
-    /// The planes around each filled solid: which way is out, and how far.
-    filled: Vec<Vec<(Vec3, f32)>>,
-    within: Vec<(Vec3, Vec3)>,
+    /// The planes around each filled solid in space: which way is out, and
+    /// how far.
+    filled: Vec<Vec<(DVec3, f64)>>,
+    within: Vec<(DVec3, DVec3)>,
 }
 
 /// The triangles that reach into the tile, from its corner and base.
@@ -157,9 +158,21 @@ fn gather<'a, 'c>(
     let (mut bottom, mut top) = (f64::MAX, f64::MIN);
     let mut hulls: Vec<Vec<(DVec3, f64)>> = Vec::new();
     for solid in solids {
+        if grid.ball.is_some() {
+            let near = gather_around(grid, key, solid, &mut |on: [DVec3; 3]| {
+                let on = on.map(|at| at - origin);
+                bottom = on.iter().fold(bottom, |least, at| least.min(at.y));
+                top = on.iter().fold(top, |most, at| most.max(at.y));
+                corners.push(on);
+            });
+            if near && solid.filled {
+                hulls.push(planes(solid, solid.origin));
+            }
+            continue;
+        }
         if let Some((from, to)) = solid.bounds().filter(|_| solid.filled) {
             if to.x >= low.x && from.x <= high.x && to.z >= low.y && from.z <= high.y {
-                hulls.push(planes(solid, solid.origin - origin));
+                hulls.push(planes(solid, solid.origin));
             }
         }
         let at = solid.origin - origin;
@@ -207,23 +220,78 @@ fn gather<'a, 'c>(
     }
     // Room above the highest ground for a body to stand in.
     let top = (top + f64::from(grid.height)) * rise;
-    let filled = hulls
-        .into_iter()
-        .map(|sides| {
-            sides
-                .into_iter()
-                .map(|(out, reach)| (out.as_vec3(), (reach - out.dot(lift)) as f32))
-                .collect()
-        })
-        .collect();
     Some(Input {
         base: base as i32,
         top: top as f32,
         mesh,
         columns,
-        filled,
+        filled: hulls,
         within: Vec::new(),
     })
+}
+
+/// The triangles of a solid near a tile of a ball, as they lie on its map.
+/// Straight sides are bent there, so long ones are cut up first. Whether it
+/// is near at all.
+fn gather_around(
+    grid: &Grid,
+    key: TileKey,
+    solid: &Solid,
+    add: &mut impl FnMut([DVec3; 3]),
+) -> bool {
+    let (low, high) = reach(grid, key);
+    let middle = (low + high) * 0.5;
+    let middle = DVec3::new(middle.x, 0.0, middle.y);
+    let half = DVec3::new(high.x - middle.x, 0.0, high.y - middle.z);
+    let way = grid.to_space(middle).normalize();
+    // Around the tile's column, however high it is.
+    let radius = grid.ball.map_or(0.0, |ball| ball.radius);
+    let far = half.length() / radius.max(1.0);
+    let is_near = |points: &[DVec3]| {
+        let centre = points.iter().sum::<DVec3>() / points.len() as f64;
+        let reach = points
+            .iter()
+            .map(|at| at.distance(centre))
+            .fold(0.0, f64::max);
+        let up = centre.dot(way);
+        up > 0.0 && centre.reject_from(way).length() <= up * far.min(1.5).tan() + reach
+            || centre.length() <= reach
+    };
+    let corner = |i: u32| {
+        let vertex = solid.vertices.get(i as usize)?;
+        Some(solid.origin + vertex.as_dvec3()).filter(|v| v.is_finite())
+    };
+    let all: Vec<DVec3> = (0..solid.vertices.len() as u32)
+        .filter_map(corner)
+        .collect();
+    if all.is_empty() || !is_near(&all) {
+        return false;
+    }
+    // Bent by less than half a rise.
+    let longest = 2.0 * (radius * f64::from(grid.rise)).sqrt();
+    let mut todo: Vec<[DVec3; 3]> = Vec::new();
+    for &[a, b, c] in &solid.triangles {
+        let (Some(a), Some(b), Some(c)) = (corner(a), corner(b), corner(c)) else {
+            continue;
+        };
+        todo.push([a, b, c]);
+        while let Some([a, b, c]) = todo.pop() {
+            if !is_near(&[a, b, c]) {
+                continue;
+            }
+            let longer = a.distance(b).max(b.distance(c)).max(c.distance(a));
+            if longer > longest {
+                let [ab, bc, ca] = [(a + b) * 0.5, (b + c) * 0.5, (c + a) * 0.5];
+                todo.extend([[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]);
+                continue;
+            }
+            let on = [a, b, c].map(|at| grid.beside(middle, at));
+            if let [Some(a), Some(b), Some(c)] = on {
+                add([a, b, c]);
+            }
+        }
+    }
+    true
 }
 
 /// The planes of a convex solid's sides.
@@ -321,13 +389,28 @@ pub fn tile<'a>(
     let Some(mut input) = gather(grid, key, solids, ground) else {
         return Ok(None);
     };
-    input.mesh.mark_walkable_triangles(slope);
-    let at = key.origin(grid) + DVec3::Y * f64::from(input.base) * f64::from(grid.rise);
-    input.within = within
-        .iter()
-        .map(|(low, high)| ((*low - at).as_vec3(), (*high - at).as_vec3()))
-        .collect();
+    if grid.ball.is_none() {
+        input.mesh.mark_walkable_triangles(slope);
+    } else {
+        mark_walkable_around(grid, key, &mut input, slope.tan());
+    }
+    input.within = within.to_vec();
     raster(grid, key, &input, areas, Ground::Built)
+}
+
+/// Mark what is not too steep, as it lies on the ground and not on the map.
+fn mark_walkable_around(grid: &Grid, key: TileKey, input: &mut Input, steepest: f32) {
+    let stretch = grid.stretch(key);
+    let mesh = &mut input.mesh;
+    for (triangle, area) in mesh.indices.iter().zip(&mut mesh.area_types) {
+        let [a, b, c] = triangle.to_array().map(|v| mesh.vertices[v as usize]);
+        let out = (b - a).cross(c - a);
+        let height = f64::from(a.y) + f64::from(input.base) * f64::from(grid.rise);
+        let up = Vec2::new(out.x, out.z) / out.y;
+        if out.y > 0.0 && stretch.slope(up) <= steepest * grid.wider(height) {
+            *area = AreaType::DEFAULT_WALKABLE;
+        }
+    }
 }
 
 /// The tile at `key` with `areas` cut out of it or changed: what a game does
@@ -342,34 +425,43 @@ pub fn cut<'a>(
     if built(key).is_none() {
         return Ok(None);
     }
-    let around: Vec<_> = (-1..=1)
-        .flat_map(|z| (-1..=1).map(move |x| (x, z)))
-        .filter_map(|(x, z)| {
-            Some((
-                x,
-                z,
-                built(TileKey {
-                    x: key.x + x,
-                    z: key.z + z,
-                })?,
-            ))
-        })
-        .collect();
+    let mut around = Vec::new();
+    for (x, z) in (-1..=1).flat_map(|z| (-1..=1).map(move |x| (x, z))) {
+        let next = TileKey {
+            x: key.x + x,
+            z: key.z + z,
+        };
+        let there = match (grid.has(next), x, z) {
+            (true, ..) => next,
+            // Over the edge of a ball's face.
+            (_, _, 0) => grid.across(key, usize::from(x > 0)).0,
+            (_, 0, _) => grid.across(key, 2 + usize::from(z > 0)).0,
+            _ => continue,
+        };
+        around.extend(built(there).map(|tile| (next, there, tile)));
+    }
     let base = around
         .iter()
         .map(|(.., tile)| tile.base)
         .min()
         .unwrap_or_default();
-    let size = f32::from(TILE_CELLS) * grid.cell;
     let mut mesh = TriMesh::default();
     let mut top = 0.0f32;
-    for (x, z, tile) in around {
+    for (next, there, tile) in around {
         let first = mesh.vertices.len() as u32;
         // Half a rise down, so a height on a rise's edge does not go up one.
         let lift = ((tile.base - base) as f32 - 0.5) * grid.rise;
-        let aside = Vec3A::new(x as f32 * size, lift, z as f32 * size);
+        let aside = (next.origin(grid) - key.origin(grid)).as_vec3a() + Vec3A::Y * lift;
         for vertex in &tile.surface {
-            let vertex = Vec3A::from_array(*vertex) + aside;
+            let vertex = Vec3A::from_array(if next == there {
+                *vertex
+            } else {
+                let on = there.origin(grid) + Vec3::from_array(*vertex).as_dvec3();
+                let height = vertex[1];
+                let on = grid.carry(next.origin(grid), DVec3::new(on.x, 0.0, on.z));
+                let on = (on - next.origin(grid)).as_vec3();
+                [on.x, height, on.z]
+            }) + aside;
             top = top.max(vertex.y);
             mesh.vertices
                 .push(vertex.max(Vec3A::new(f32::MIN, 0.0, f32::MIN)));
@@ -399,19 +491,19 @@ pub fn cut<'a>(
     )
 }
 
-/// Take away the ground outside every box.
-fn keep_within(cells: &mut CompactHeightfield, within: &[(Vec3, Vec3)]) {
-    let low = Vec3::from(cells.aabb.min);
+/// Take away the ground outside every box. `at` is where the tile is.
+fn keep_within(grid: &Grid, at: DVec3, cells: &mut CompactHeightfield, within: &[(DVec3, DVec3)]) {
+    let low = at + Vec3::from(cells.aabb.min).as_dvec3();
     for z in 0..cells.height {
         for x in 0..cells.width {
             for span in cells.cell_at(x, z).index_range() {
                 let rise = f32::from(cells.spans[span].y) * cells.cell_height;
-                let point = low
-                    + Vec3::new(
-                        (f32::from(x) + 0.5) * cells.cell_size,
-                        rise,
-                        (f32::from(z) + 0.5) * cells.cell_size,
-                    );
+                let aside = Vec3::new(
+                    (f32::from(x) + 0.5) * cells.cell_size,
+                    rise,
+                    (f32::from(z) + 0.5) * cells.cell_size,
+                );
+                let point = grid.to_space(low + aside.as_dvec3());
                 if !within
                     .iter()
                     .any(|(from, to)| point.cmpge(*from).all() && point.cmple(*to).all())
@@ -424,8 +516,13 @@ fn keep_within(cells: &mut CompactHeightfield, within: &[(Vec3, Vec3)]) {
 }
 
 /// Take away the ground inside solids that are filled.
-fn empty_insides(cells: &mut CompactHeightfield, filled: &[Vec<(Vec3, f32)>]) {
-    let low = Vec3::from(cells.aabb.min);
+fn empty_insides(
+    grid: &Grid,
+    at: DVec3,
+    cells: &mut CompactHeightfield,
+    filled: &[Vec<(DVec3, f64)>],
+) {
+    let low = at + Vec3::from(cells.aabb.min).as_dvec3();
     for z in 0..cells.height {
         for x in 0..cells.width {
             for span in cells.cell_at(x, z).index_range() {
@@ -433,7 +530,7 @@ fn empty_insides(cells: &mut CompactHeightfield, filled: &[Vec<(Vec3, f32)>]) {
                 let above = Vec3::new(f32::from(x) + 0.5, 0.0, f32::from(z) + 0.5)
                     * cells.cell_size
                     + Vec3::Y * (f32::from(cells.spans[span].y) + 1.5) * cells.cell_height;
-                let point = low + above;
+                let point = grid.to_space(low + above.as_dvec3());
                 if filled
                     .iter()
                     .any(|sides| sides.iter().all(|(out, reach)| out.dot(point) < *reach))
@@ -465,6 +562,8 @@ fn raster(
         z: key.z,
         why,
     };
+    let at = key.origin(grid) + DVec3::Y * f64::from(input.base) * f64::from(grid.rise);
+    let radius = grid.stretch(key).radius;
     let border = border(grid);
     let edge = f32::from(border) * grid.cell;
     let size = f32::from(TILE_CELLS) * grid.cell;
@@ -481,7 +580,7 @@ fn raster(
     .map_err(|error| failed(error.to_string()))?;
     // Into the empty field: triangles find their place among what is there.
     if let Some((columns, slope)) = input.columns {
-        columns.fill(grid, &mut field, input.base, slope);
+        columns.fill(grid, key, &mut field, input.base, slope);
     }
     field
         .rasterize_triangles(&input.mesh, grid.step)
@@ -495,13 +594,13 @@ fn raster(
         .into_compact(grid.height, grid.step)
         .map_err(|error| failed(error.to_string()))?;
     if !input.filled.is_empty() {
-        empty_insides(&mut cells, &input.filled);
+        empty_insides(grid, at, &mut cells, &input.filled);
     }
     if ground == Ground::Built {
-        cells.erode_walkable_area(grid.radius);
+        cells.erode_walkable_area(radius);
     }
     if !input.within.is_empty() {
-        keep_within(&mut cells, &input.within);
+        keep_within(grid, at, &mut cells, &input.within);
     }
     // Kinds of ground first, so a blocked volume wins where they overlap.
     for blocked in [false, true] {
@@ -510,7 +609,7 @@ fn raster(
             .filter(|area| (area.kind == AreaKind::Blocked) == blocked)
         {
             let grown = if blocked {
-                f32::from(grid.radius) * grid.cell
+                f32::from(radius) * grid.cell
             } else {
                 0.0
             };

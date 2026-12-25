@@ -24,6 +24,7 @@ pub struct PolygonId {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Place {
     pub polygon: PolygonId,
+    /// On the map of its tile ([`crate::ball`]).
     pub point: DVec3,
 }
 
@@ -32,6 +33,7 @@ pub struct Place {
 pub struct Crossing {
     /// The caller's name for it; a path says which it takes.
     pub id: u64,
+    /// In space, as `to` is.
     pub from: DVec3,
     pub to: DVec3,
     pub both_ways: bool,
@@ -43,7 +45,8 @@ pub struct Crossing {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Link {
     pub to: PolygonId,
-    /// The two ends of the opening; for a crossing, where it starts and lands.
+    /// The two ends of the opening on the map it leaves from; for a crossing,
+    /// where it starts and lands.
     pub opening: [DVec3; 2],
     pub crossing: Option<(u64, f32)>,
 }
@@ -160,8 +163,9 @@ impl Navmesh {
         });
         self.index.insert(key, slot as u32);
         for side in 0..4 {
-            if let Some(&other) = self.index.get(&key.beside(side)) {
-                self.join(slot as u32, side, other);
+            let (other, theirs, turned) = self.grid.across(key, side);
+            if let Some(&other) = self.index.get(&other) {
+                self.join(slot as u32, side, other, theirs, turned);
             }
         }
         self.connect_crossings(Some(key));
@@ -223,7 +227,8 @@ impl Navmesh {
         // Crossings that led here from further away stay, and lead nowhere
         // (`links`), until they are connected again.
         for side in 0..4 {
-            self.unlink(gone.key.beside(side), |link| link.to.slot == slot);
+            let (other, ..) = self.grid.across(gone.key, side);
+            self.unlink(other, |link| link.to.slot == slot);
         }
     }
 
@@ -271,19 +276,35 @@ impl Navmesh {
 
     /// Link two tiles where both have ground at the same height. An edge on
     /// the border alone is not enough: a wall may run exactly along it.
-    fn join(&mut self, slot: u32, side: usize, other: u32) {
+    /// `turned`: cells along the other one's side count the other way.
+    fn join(&mut self, slot: u32, side: usize, other: u32, their_side: usize, turned: bool) {
         let (Some(here), Some(there)) = (self.loaded(slot), self.loaded(other)) else {
             return;
         };
         let (cell, rise) = (f64::from(self.grid.cell), f64::from(self.grid.rise));
-        let corner = here.key.origin(&self.grid);
-        let across = if side % 2 == 1 {
-            self.grid.tile_size()
-        } else {
-            0.0
+        // A height at a cell of a tile's side, on its map.
+        let point = |key: TileKey, side: usize, along: f64, height: f32| {
+            let across = if side % 2 == 1 {
+                self.grid.tile_size()
+            } else {
+                0.0
+            };
+            let (x, z) = if side < 2 {
+                (across, along)
+            } else {
+                (along, across)
+            };
+            key.origin(&self.grid) + DVec3::new(x, f64::from(height) * rise, z)
         };
         let mut found = Vec::new();
-        let theirs = Self::edges_on(there, side ^ 1);
+        let mut theirs = Self::edges_on(there, their_side);
+        if turned {
+            for (_, up, span, heights) in &mut theirs {
+                *up = !*up;
+                *span = [TILE_CELLS - span[1], TILE_CELLS - span[0]];
+                heights.reverse();
+            }
+        }
         for (mine, up, span, heights) in Self::edges_on(here, side) {
             for &(their, their_up, their_span, their_heights) in &theirs {
                 let (low, high) = (span[0].max(their_span[0]), span[1].min(their_span[1]));
@@ -299,19 +320,25 @@ impl Navmesh {
                 if gap.abs() > f32::from(self.grid.step.max(1)) {
                     continue;
                 }
-                let point = |c: u16| {
-                    let along = f64::from(c) * cell;
-                    let (x, z) = if side < 2 {
-                        (across, along)
-                    } else {
-                        (along, across)
-                    };
-                    corner + DVec3::new(x, f64::from(at(span, heights, f32::from(c))) * rise, z)
+                // The same opening on the map of whoever leaves by it.
+                let ends = |theirs: bool, up: bool| {
+                    let mut ends = [low, high].map(|c| {
+                        let height = at(span, heights, f32::from(c));
+                        let (key, side) = if theirs {
+                            (there.key, their_side)
+                        } else {
+                            (here.key, side)
+                        };
+                        let c = if theirs && turned { TILE_CELLS - c } else { c };
+                        point(key, side, f64::from(c) * cell, height)
+                    });
+                    if !up {
+                        ends.reverse();
+                    }
+                    ends
                 };
-                let ends = [point(low), point(high)];
-                let facing = |up: bool| if up { ends } else { [ends[1], ends[0]] };
-                found.push((slot, mine, other, their, facing(up)));
-                found.push((other, their, slot, mine, facing(their_up)));
+                found.push((slot, mine, other, their, ends(false, up)));
+                found.push((other, their, slot, mine, ends(true, their_up)));
             }
         }
         for (from, polygon, to, target, opening) in found {
@@ -330,10 +357,7 @@ impl Navmesh {
     /// Attach the crossings that have an end near `changed`, or all of them.
     fn connect_crossings(&mut self, changed: Option<TileKey>) {
         let near = |point: DVec3| {
-            changed.is_none_or(|key| {
-                let at = TileKey::at(&self.grid, point);
-                (at.x - key.x).abs() <= 1 && (at.z - key.z).abs() <= 1
-            })
+            changed.is_none_or(|key| self.keys_around(point).any(|around| around == key))
         };
         let affected: Vec<Crossing> = self
             .crossings
@@ -343,12 +367,8 @@ impl Navmesh {
             .collect();
         for crossing in affected {
             for end in [crossing.from, crossing.to] {
-                let at = TileKey::at(&self.grid, end);
-                for (x, z) in (-1..=1).flat_map(|z| (-1..=1).map(move |x| (x, z))) {
-                    let key = TileKey {
-                        x: at.x + x,
-                        z: at.z + z,
-                    };
+                let around: Vec<TileKey> = self.keys_around(end).collect();
+                for key in around {
                     self.unlink(key, |link| {
                         link.crossing.is_some_and(|(id, _)| id == crossing.id)
                     });
@@ -356,7 +376,7 @@ impl Navmesh {
             }
             let ground = |point| {
                 self.nearest(
-                    point,
+                    self.grid.to_map(point),
                     CROSSING_REACH,
                     CROSSING_REACH + f64::from(self.grid.step) * f64::from(self.grid.rise),
                 )
@@ -380,6 +400,23 @@ impl Navmesh {
                 attach(to, from);
             }
         }
+    }
+
+    /// The tile a point in space is on, and those around it.
+    fn keys_around(&self, point: DVec3) -> impl Iterator<Item = TileKey> + use<> {
+        let maps = self
+            .grid
+            .maps(self.grid.to_map(point), self.grid.tile_size());
+        let grid = self.grid;
+        maps.flat_map(move |map| {
+            let at = TileKey::at(&grid, map);
+            (-1..=1).flat_map(move |z| {
+                (-1..=1).map(move |x| TileKey {
+                    x: at.x + x,
+                    z: at.z + z,
+                })
+            })
+        })
     }
 
     pub fn ground(&self, id: PolygonId) -> Option<u8> {
@@ -417,6 +454,23 @@ impl Navmesh {
         found
             .flat_map(move |(loaded, _)| loaded.links[usize::from(id.polygon)].iter().copied())
             .filter(|link| self.is_valid(link.to))
+    }
+
+    /// Whether two polygons are on the same map.
+    pub(crate) fn is_one_map(&self, a: PolygonId, b: PolygonId) -> bool {
+        let origin = |id: PolygonId| self.loaded(id.slot).map(|loaded| loaded.origin);
+        self.grid.ball.is_none()
+            || matches!((origin(a), origin(b)), (Some(a), Some(b)) if self.grid.is_one_map(a, b))
+    }
+
+    /// A point of the map `id` is not on, on the map it is on.
+    pub(crate) fn carry(&self, id: PolygonId, at: DVec2) -> DVec2 {
+        match self.loaded(id.slot) {
+            Some(loaded) if self.grid.ball.is_some() => {
+                flat(self.grid.carry(loaded.origin, DVec3::new(at.x, 0.0, at.y)))
+            }
+            _ => at,
+        }
     }
 
     /// The middle of a polygon's corners.
@@ -462,7 +516,16 @@ impl Navmesh {
         })
     }
 
-    /// The point of a polygon's ground nearest `at`, seen from above.
+    /// The point of a polygon's ground nearest `to`, both in space.
+    pub(crate) fn nearest_on(&self, id: PolygonId, to: DVec3) -> Option<DVec3> {
+        let middle = self.centre(id)?;
+        // From round the ball no point of it is much nearer than another.
+        let on = self.grid.beside(middle, to).unwrap_or(middle);
+        self.on_polygon(id, flat(on))
+            .map(|on| self.grid.to_space(on))
+    }
+
+    /// The point of a polygon's ground nearest `at`, on its map.
     pub(crate) fn on_polygon(&self, id: PolygonId, at: DVec2) -> Option<DVec3> {
         let (loaded, polygon) = self.resolve(id)?;
         let local = (at - flat(loaded.origin)).as_vec2();
@@ -472,8 +535,11 @@ impl Navmesh {
     }
 
     /// How far along the ray it first meets walkable ground, in lengths of
-    /// `direction`.
+    /// `direction`. Both are in space.
     pub fn hit(&self, from: DVec3, direction: DVec3) -> Option<f64> {
+        if self.grid.ball.is_some() {
+            return self.hit_ball(from, direction);
+        }
         let size = self.grid.tile_size();
         let tiles = self.slots.iter().filter_map(|(_, loaded)| loaded.as_ref());
         let hits = tiles.filter_map(|loaded| {
@@ -500,9 +566,55 @@ impl Navmesh {
         hits.reduce(f64::min)
     }
 
+    fn hit_ball(&self, from: DVec3, direction: DVec3) -> Option<f64> {
+        let tiles = self.slots.iter().filter_map(|(_, loaded)| loaded.as_ref());
+        let hits = tiles.filter_map(|loaded| {
+            let corner = |v: usize| {
+                let local = Vec3::from_array(loaded.tile.surface[v]).as_dvec3();
+                self.grid.to_space(loaded.origin + local)
+            };
+            // Only what the ray passes near.
+            let count = loaded.tile.surface.len();
+            let some = (0..count).step_by(1 + count / 8).map(corner);
+            let middle = some.clone().sum::<DVec3>() / some.clone().count().max(1) as f64;
+            let reach = some.map(|v| v.distance(middle)).fold(0.0, f64::max);
+            let away = (middle - from).cross(direction).length() / direction.length();
+            if away > reach + self.grid.tile_size() {
+                return None;
+            }
+            let corners: Vec<DVec3> = (0..count).map(corner).collect();
+            let triangles = loaded.tile.triangles.iter();
+            let triangles = triangles.map(|t| t.map(|v| corners[v as usize]));
+            first_hit(triangles, from, direction)
+        });
+        // Triangles are straight where the ground is round.
+        let mut hit = hits.reduce(f64::min)?;
+        for _ in 0..3 {
+            let at = from + direction * hit;
+            let map = self.grid.to_map(at);
+            let Some(ground) = self.nearest(map, 0.5, self.grid.tile_size()) else {
+                break;
+            };
+            let down = -direction.dot(at.normalize());
+            if down > 0.1 * direction.length() {
+                hit += (map.y - ground.point.y) / down;
+            }
+        }
+        Some(hit)
+    }
+
     /// The walkable point closest to `point`, at most `reach` metres away
-    /// sideways and `rise` up or down.
+    /// sideways and `rise` up or down. Both are on a map.
     pub fn nearest(&self, point: DVec3, reach: f64, rise: f64) -> Option<Place> {
+        let maps = self.grid.maps(point, reach);
+        let found = maps.filter_map(|point| self.nearest_on_map(point, reach, rise));
+        found
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, place)| place)
+    }
+
+    /// The same on the one map `point` is on, and how far it is, squared.
+    fn nearest_on_map(&self, point: DVec3, reach: f64, rise: f64) -> Option<(f64, Place)> {
         let edge = DVec3::new(reach, 0.0, reach);
         let (low, high) = (
             TileKey::at(&self.grid, point - edge),
@@ -548,7 +660,7 @@ impl Navmesh {
                 }
             }
         }
-        best.map(|(_, place)| place)
+        best
     }
 }
 

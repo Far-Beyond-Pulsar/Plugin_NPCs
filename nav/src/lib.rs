@@ -1,6 +1,7 @@
 //! Navigation: where a body can walk, and how it gets from here to there.
 //!
 //! - [`body`]: who walks, and the grid their tiles are built on;
+//! - [`ball`]: ground that goes all the way round a planet;
 //! - [`build`]: solid triangles into a [`tile::Tile`], one tile at a time;
 //! - [`columns`]: ground that is told in columns, for `build` too;
 //! - [`mesh`]: the tiles that are loaded, joined at their borders;
@@ -15,10 +16,12 @@
 //! - [`sight`]: what the ground hides;
 //! - [`file`]: the `.navmesh` a level ships with.
 //!
-//! Positions are world metres in `f64`, +Y up. A tile keeps its own in cells,
+//! Positions are world metres in `f64`, +Y up; around a planet they are as
+//! [`ball`] has them. A tile keeps its own in cells,
 //! so a tile a thousand kilometres out is as exact as one at the origin.
 
 pub mod avoid;
+pub mod ball;
 pub mod body;
 pub mod build;
 pub mod columns;
@@ -34,6 +37,7 @@ pub mod tile;
 pub mod walk;
 mod ways;
 
+pub use ball::Ball;
 pub use body::{Body, Grid};
 pub use columns::Columns;
 pub use mesh::{Navmesh, Place};

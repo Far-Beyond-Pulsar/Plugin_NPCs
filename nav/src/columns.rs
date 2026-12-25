@@ -2,8 +2,10 @@
 //! instead of as triangles: where each cell of a tile's grid is solid, from
 //! below upwards.
 
+use std::f64::consts::FRAC_PI_2;
 use std::ops::Range;
 
+use glam::{DVec3, Vec2};
 use rerecast::{AreaType, Heightfield, Span};
 
 use crate::body::{Grid, TILE_CELLS};
@@ -34,6 +36,20 @@ pub fn wanted(grid: &Grid, key: TileKey) -> ([f64; 2], f64, u32) {
     (low.to_array(), f64::from(grid.cell), side(grid) as u32)
 }
 
+/// The columns it wants for a tile of a ball, as the engine's round areas
+/// have them: the face, the lowest of its two angles, the angle a column
+/// spans and how many there are along each. They come first angle first, so
+/// they have to be [`Columns::swapped`].
+pub fn wanted_around(grid: &Grid, key: TileKey) -> Option<(u8, [f64; 2], f64, u32)> {
+    let (low, cell, side) = wanted(grid, key);
+    let (_, [x, z]) = grid.angles(DVec3::new(low[0], 0.0, low[1]))?;
+    let middle = key.origin(grid) + DVec3::new(0.5, 0.0, 0.5) * grid.tile_size();
+    let (face, _) = grid.angles(middle)?;
+    let ball = grid.ball?;
+    let angle = cell / grid.tile_size() / f64::from(ball.tiles) * FRAC_PI_2;
+    Some((face, [z, x], angle, side))
+}
+
 pub(crate) fn side(grid: &Grid) -> usize {
     usize::from(TILE_CELLS + 2 * build::border(grid))
 }
@@ -58,6 +74,18 @@ impl Columns {
             bottom = whole((ceiling / rise + HAIR).floor());
         }
         self.ends.push(self.runs.len() as u32);
+    }
+
+    /// The same with x and z the other way round.
+    pub fn swapped(&self) -> Self {
+        let side = self.ends.len().isqrt();
+        let mut swapped = Self::default();
+        for column in 0..self.ends.len() {
+            let from = self.column(column % side * side + column / side);
+            swapped.runs.extend_from_slice(&self.runs[from]);
+            swapped.ends.push(swapped.runs.len() as u32);
+        }
+        swapped
     }
 
     /// Whether nothing is solid.
@@ -117,13 +145,21 @@ impl Columns {
         }
         let over = ends[0].1 + ends[1].1;
         // Heights are whole rises, so one of them may be rounding.
-        let up = ((ends[1].0 - ends[0].0).abs() - 1).max(0);
-        up as f32 / over.max(1) as f32
+        let up = ends[1].0 - ends[0].0;
+        ((up.abs() - 1).max(0) * up.signum()) as f32 / over.max(1) as f32
     }
 
     /// Put it into an empty `field` whose height 0 is `base` rises up, ground
     /// steeper than `slope` (a tangent) not walkable.
-    pub(crate) fn fill(&self, grid: &Grid, field: &mut Heightfield, base: i32, slope: f32) {
+    pub(crate) fn fill(
+        &self,
+        grid: &Grid,
+        key: TileKey,
+        field: &mut Heightfield,
+        base: i32,
+        slope: f32,
+    ) {
+        let stretch = grid.stretch(key);
         let side = side(grid);
         if self.ends.len() != side * side
             || (usize::from(field.width), usize::from(field.height)) != (side, side)
@@ -142,7 +178,8 @@ impl Columns {
             let mut above = None;
             for run in self.runs[self.column(column)].iter().rev() {
                 let [x, z] = [0, 1].map(|axis| self.climb(side, at, axis, run[1], reach));
-                let area = if x.hypot(z) > steepest {
+                let higher = grid.wider(f64::from(run[1]) * f64::from(grid.rise));
+                let area = if stretch.slope(Vec2::new(x, z)) > steepest * higher {
                     AreaType::NOT_WALKABLE
                 } else {
                     AreaType::DEFAULT_WALKABLE

@@ -1,9 +1,11 @@
 //! Which ground hangs together: whether there is any way from here to there
 //! is known before it is looked for.
 
+use std::collections::HashSet;
+
 use glam::DVec3;
 
-use crate::mesh::{Navmesh, Place, PolygonId, flat};
+use crate::mesh::{Navmesh, Place, PolygonId};
 use crate::path::Costs;
 use crate::tile::{NO_POLYGON, Tile, TileKey};
 
@@ -178,24 +180,44 @@ impl Navmesh {
         if self.island(goal.polygon)? == island {
             return None;
         }
-        let away = |place: Place| place.point.distance_squared(goal.point);
-        let mut best = start;
-        let middle = TileKey::at(self.grid(), goal.point);
-        for ring in 0.. {
-            // Whatever is in it is at least this far.
-            let near = f64::from(ring - 1).max(0.0) * self.grid().tile_size();
-            if near * near >= away(best) {
-                break;
-            }
-            for key in around(middle, ring) {
-                if let Some(place) = self.closest_in_tile(key, island, goal.point) {
-                    if away(place) < away(best) {
-                        best = place;
-                    }
+        let grid = self.grid();
+        let to = grid.to_space(goal.point);
+        let away = |place: Place| grid.to_space(place.point).distance_squared(to);
+        let mut best = (start, away(start));
+        let look = |key: TileKey, best: &mut (Place, f64)| {
+            if let Some(place) = self.closest_in_tile(key, island, to) {
+                let away = away(place);
+                if away < best.1 {
+                    *best = (place, away);
                 }
             }
+        };
+        let middle = TileKey::at(grid, goal.point);
+        if grid.ball.is_some() {
+            // Ring by ring over the edges of the faces.
+            let (mut known, mut ring) = (HashSet::from([middle]), vec![middle]);
+            // Corner to corner across the narrowest tile.
+            let least = grid.tile_size() * 0.4;
+            let mut near = 0.0;
+            while !ring.is_empty() && near * near < best.1 {
+                ring.iter().for_each(|&key| look(key, &mut best));
+                let beside = ring
+                    .iter()
+                    .flat_map(|&key| (0..4).map(move |side| grid.across(key, side).0));
+                ring = beside.filter(|&key| known.insert(key)).collect();
+                near += if near == 0.0 { 1e-3 } else { least };
+            }
+            return Some(best.0);
         }
-        Some(best)
+        for ring in 0.. {
+            // Whatever is in it is at least this far.
+            let near = f64::from(ring - 1).max(0.0) * grid.tile_size();
+            if near * near >= best.1 {
+                break;
+            }
+            around(middle, ring).for_each(|key| look(key, &mut best));
+        }
+        Some(best.0)
     }
 
     fn closest_in_tile(&self, key: TileKey, island: u32, to: DVec3) -> Option<Place> {
@@ -211,12 +233,13 @@ impl Navmesh {
             .filter(|(_, part)| parts.islands[usize::from(**part)] == island);
         on.filter_map(|(index, _)| {
             let polygon = self.id(slot, index as u16);
-            let point = self.on_polygon(polygon, flat(to))?;
-            Some(Place { polygon, point })
+            let on = self.nearest_on(polygon, to)?;
+            Some((polygon, on.distance_squared(to), on))
         })
-        .min_by(|a, b| {
-            let away = |place: &Place| place.point.distance_squared(to);
-            away(a).total_cmp(&away(b))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .and_then(|(polygon, _, on)| {
+            let point = self.grid().beside(self.centre(polygon)?, on)?;
+            Some(Place { polygon, point })
         })
     }
 }

@@ -483,8 +483,8 @@ fn a_move_stays_on_the_ground_and_slides_along_its_rim() {
         along.blocked && (9.3..9.7).contains(&along.place.point.x) && along.place.point.z > 6.5,
         "{along:?}"
     );
-    assert!(!mesh.is_straight(here, at(15.0, 0.0, 9.0)));
-    assert!(mesh.is_straight(here, at(5.0, 0.0, 17.0)));
+    assert!(!mesh.is_straight(here, at(15.0, 0.0, 9.0), 100.0));
+    assert!(mesh.is_straight(here, at(5.0, 0.0, 17.0), 100.0));
     // Many short moves end where one long one does, and never off the mesh.
     let mut one = here;
     for _ in 0..200 {
