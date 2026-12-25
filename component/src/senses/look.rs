@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use atomic_refcell::AtomicRefMut;
-use audio_api::Noises;
+use audio_api::{Cause, Noises};
 use glam::{DVec2, DVec3};
 use npcs_nav::sight::Screens;
 use npcs_nav::squares::Squares;
@@ -161,6 +161,42 @@ pub fn noise(world: &mut World, noise: Noise) {
     }
 }
 
+/// Let the noises be heard that the level's sounds made: a character's steps,
+/// what falls, an alarm.
+///
+/// Whoever is on no team is nobody's enemy, and nobody minds their steps or
+/// what they run into: a crowd of them would go and look for each other.
+fn take_made(world: &mut World, home: Entity) {
+    if !world.get::<Noises>(home).is_some_and(Noises::is_made) {
+        return;
+    }
+    let made = world.get_mut::<Noises>(home);
+    let made = made.map_or_else(VecDeque::new, |mut noises| noises.take_made());
+    for made in made {
+        let other = match made.cause {
+            Cause::Hit(other) => Some(other),
+            Cause::Step | Cause::Sound => None,
+        };
+        let teams = [Some(made.by), other].into_iter().flatten();
+        let teams = teams.filter_map(|who| Some((who, team(&noticeable(world, who)?.team))));
+        // What a character runs into is heard as theirs.
+        let who = teams.max_by_key(|&(_, team)| team != 0);
+        let by = match (made.cause, who) {
+            (Cause::Step, None) | (Cause::Step | Cause::Hit(_), Some((_, 0))) => continue,
+            (_, who) => who.map_or(made.by, |(who, _)| who),
+        };
+        let (at, reach) = (made.at, made.reach);
+        noise(
+            world,
+            Noise {
+                at,
+                reach,
+                by: Some(by),
+            },
+        );
+    }
+}
+
 /// Keep the noises that ring, at `clock`, and let those be heard that it is
 /// known of by now how they spread. The last look was at `before`.
 fn ring(noises: &mut VecDeque<Made>, is_answered: bool, before: f64, clock: f64) {
@@ -274,6 +310,7 @@ pub fn look(world: &mut World, seconds: f32) {
         player::make_noticeable(world, object);
     }
     let objects = players.objects.clone();
+    take_made(world, home);
     let (mut before, mut clock, mut noises) = (0.0, 0.0, VecDeque::new());
     if let Some(mut shared) = world.get_mut::<Shared>(home) {
         before = shared.clock;
