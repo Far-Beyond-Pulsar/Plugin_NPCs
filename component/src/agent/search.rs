@@ -221,7 +221,7 @@ fn stage(body: &ForBody, from: DVec3, goal: DVec3) -> Option<(DVec3, Search)> {
     });
     all.find_map(|metres| {
         let at = from.normalize().slerp(ahead, metres / far) * from.length();
-        let place = mesh.nearest(grid.to_map(at), STEP_BACK * 0.5, f64::INFINITY)?;
+        let place = mesh.nearest(grid.to_map(at), REACH * 2.0, f64::INFINITY)?;
         mesh.is_joined(start, place).then(|| {
             let search = Search::between(mesh, start, place);
             (grid.to_space(place.point), search)

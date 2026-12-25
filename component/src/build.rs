@@ -49,8 +49,10 @@ const LONGEST_WAIT: Duration = Duration::from_secs(30);
 /// How long a game waits for them before it checks its saved tiles: one that
 /// lacks a collider would be built again without it.
 const WAIT_FOR_MESHES: Duration = Duration::from_secs(10);
-/// Tiles one task builds; the next task takes in what changed meanwhile.
+/// Tiles one task builds; the next task takes in what changed meanwhile, and
+/// on planets which are nearest now.
 const BATCH: usize = 512;
+const FEW: usize = 128;
 /// A navmesh that fits the level reaches this far from what has a collider,
 /// and in steps this large, metres: it is seldom that it has to grow.
 const ROOM: DVec3 = DVec3::new(1.0, 3.0, 1.0);
@@ -59,9 +61,10 @@ const FIT_STEP: DVec3 = DVec3::new(32.0, 8.0, 32.0);
 /// object: what lies further is for one of its own.
 const AROUND_NPC: DVec3 = DVec3::new(96.0, 96.0, 96.0);
 const FARTHEST: DVec3 = DVec3::new(1024.0, 4096.0, 1024.0);
-/// On a planet a navmesh covers what is this near to an NPC, and to the
-/// straight way to where it goes; to the first part of that when it is further
+/// On a planet a navmesh covers what is so near to an NPC, and to the straight
+/// way to where it goes; to the first part of that when it is further
 /// than `FAR_TO_GO`.
+const AROUND_WALKER: f64 = 64.0;
 const AROUND_WAY: f64 = 32.0;
 pub(crate) const FAR_TO_GO: f64 = 1024.0;
 const FIRST_PART: f64 = 768.0;
@@ -233,9 +236,14 @@ pub struct NavmeshBuilder {
 #[derive(Default)]
 struct Cover {
     /// Where the people are, and their ways.
-    cubes: HashSet<Cube>,
+    cubes: Cubes,
     tiles: Arc<HashSet<TileKey>>,
+    /// How far each tile is from someone, or along their way, metres.
+    order: HashMap<TileKey, u32>,
 }
+
+/// Each with how far along someone's way it is, metres.
+type Cubes = HashMap<Cube, u32>;
 
 /// A cube of a planet's space with someone in it, or someone's way through it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -250,15 +258,18 @@ impl Cube {
         Self { at, is_way }
     }
 
+    fn middle(&self) -> DVec3 {
+        DVec3::from_array(self.at.map(|n| n as f64 * CUBE))
+    }
+
     fn tiles(&self, grid: &Grid, further: f64) -> Vec<TileKey> {
-        let middle = DVec3::from_array(self.at.map(|n| n as f64 * CUBE));
         let reach = if self.is_way {
             AROUND_WAY
         } else {
-            AROUND_NPC.x
+            AROUND_WALKER
         };
         let to_corner = CUBE * 0.75_f64.sqrt();
-        grid.near(middle, reach + to_corner + further)
+        grid.near(self.middle(), reach + to_corner + further)
     }
 }
 
@@ -483,29 +494,37 @@ impl NavmeshBuilder {
         self.covered = Some((now, revision));
         let cubes = self.where_people_are(world, &navigation.read());
         for (body, (cubes, cover)) in cubes.into_iter().zip(&mut self.covers).enumerate() {
-            if cubes == cover.cubes {
+            let is_same = cubes.len() == cover.cubes.len();
+            if is_same && cubes.keys().all(|cube| cover.cubes.contains_key(cube)) {
                 continue;
             }
             let grid = self.bodies[body].grid();
-            let all = |further: f64| -> HashSet<TileKey> {
-                let tiles = cubes.iter().flat_map(|cube| cube.tiles(&grid, further));
-                tiles.collect()
-            };
-            let (mut tiles, stay) = (all(0.0), all(LET_GO));
+            let mut order = HashMap::new();
+            for (cube, &along) in &cubes {
+                for key in cube.tiles(&grid, 0.0) {
+                    let far = along + grid.away(key, cube.middle()) as u32;
+                    let known = order.entry(key).or_insert(far);
+                    *known = far.min(*known);
+                }
+            }
+            let mut tiles: HashSet<TileKey> = order.keys().copied().collect();
+            let stay = cubes.keys().flat_map(|cube| cube.tiles(&grid, LET_GO));
+            let stay: HashSet<TileKey> = stay.collect();
             tiles.extend(cover.tiles.iter().filter(|key| stay.contains(key)));
             let other = tiles.symmetric_difference(&cover.tiles);
             self.dirty.extend(other.map(|&key| (body, key)));
             *cover = Cover {
                 cubes,
                 tiles: Arc::new(tiles),
+                order,
             };
         }
     }
 
     /// The cubes of each body's planet that its people are in, and that their
     /// ways lead through.
-    fn where_people_are(&self, world: &World, navigation: &Navigation) -> Vec<HashSet<Cube>> {
-        let mut cubes = vec![HashSet::new(); self.bodies.len()];
+    fn where_people_are(&self, world: &World, navigation: &Navigation) -> Vec<Cubes> {
+        let mut cubes = vec![Cubes::new(); self.bodies.len()];
         let npcs = attachments::enabled_components::<NavAgentComponent>(world);
         for (instance, npc, agent) in npcs {
             let at = world_matrix_of(world, npc).map(|matrix| matrix.w_axis.truncate());
@@ -518,7 +537,7 @@ impl NavmeshBuilder {
                 continue;
             }
             let (here, cubes) = (ground.to_space(at), &mut cubes[body]);
-            cubes.insert(Cube::new(here, false));
+            cubes.insert(Cube::new(here, false), 0);
             let Some(goal) = agent::goal_on(world, instance, &ground) else {
                 continue;
             };
@@ -532,7 +551,12 @@ impl NavmeshBuilder {
             };
             let steps = (far * part / CUBE).ceil();
             let on_way = |step: u32| from.slerp(to, f64::from(step) / steps * part) * radius;
-            cubes.extend((1..=steps as u32).map(|step| Cube::new(on_way(step), true)));
+            for step in 1..=steps as u32 {
+                let along = step * CUBE as u32;
+                let known = cubes.entry(Cube::new(on_way(step), true));
+                let known = known.or_insert(along);
+                *known = along.min(*known);
+            }
         }
         cubes
     }
@@ -833,9 +857,25 @@ impl NavmeshBuilder {
         }
         let held = self.look_again.is_some() && self.hold.is_some_and(|until| now < until);
         if self.running.is_none() && !self.dirty.is_empty() && !held {
-            let batch = take(&mut self.dirty);
+            let batch = self.take_dirty();
             self.running = self.build(navigation, batch, playing);
         }
+    }
+
+    /// The next tiles to look at. Ground comes to planets while people walk:
+    /// there it is a few at a time, the nearest first.
+    fn take_dirty(&mut self) -> Vec<(usize, TileKey)> {
+        if self.covers.iter().all(|cover| cover.order.is_empty()) {
+            return take(&mut self.dirty);
+        }
+        let far = |&(body, key): &(usize, TileKey)| self.covers[body].order.get(&key);
+        let mut all: Vec<_> = self.dirty.iter().copied().collect();
+        all.sort_by_key(|tile| far(tile).copied().unwrap_or(u32::MAX));
+        all.truncate(FEW);
+        for tile in &all {
+            self.dirty.remove(tile);
+        }
+        all
     }
 
     /// Start a job for the tiles of `batch` that need one.

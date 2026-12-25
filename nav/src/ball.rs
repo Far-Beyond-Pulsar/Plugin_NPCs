@@ -358,9 +358,13 @@ impl Grid {
 
     /// Whether [`Self::near`] has this tile.
     pub fn is_near(&self, key: TileKey, space: DVec3, reach: f64) -> bool {
-        let size = self.tile_size();
-        let middle = key.origin(self) + DVec3::new(0.5, 0.0, 0.5) * size;
-        self.around_to(self.to_space(middle), space) <= reach + size
+        self.away(key, space) <= reach + self.tile_size()
+    }
+
+    /// Metres round the ball from the middle of a tile to a point in space.
+    pub fn away(&self, key: TileKey, space: DVec3) -> f64 {
+        let middle = key.origin(self) + DVec3::new(0.5, 0.0, 0.5) * self.tile_size();
+        self.around_to(self.to_space(middle), space)
     }
 
     /// How much longer a way is at `height` than at height 0.
