@@ -86,6 +86,7 @@ pub struct ForBody {
     pub(crate) built: HashMap<TileKey, Built>,
     /// Tiles whose areas have to be cut again.
     dirty: BTreeSet<TileKey>,
+    pub(crate) ground: Ground,
     planet: Option<OnPlanet>,
 }
 
@@ -93,8 +94,6 @@ pub struct ForBody {
 struct OnPlanet {
     object: Entity,
     radius: f64,
-    number: u32,
-    at: Placement,
     /// The tiles it is to have.
     covers: Arc<HashSet<TileKey>>,
     /// Some of them are still to come.
@@ -104,6 +103,11 @@ struct OnPlanet {
 impl ForBody {
     fn new(kind: For, types: &NavTypes) -> Self {
         Self {
+            ground: Ground {
+                planet: None,
+                at: Placement::IDENTITY,
+                grid: kind.grid(),
+            },
             mesh: Navmesh::new(kind.grid(), types.costs()),
             name: kind.name,
             body: kind.body,
@@ -113,8 +117,6 @@ impl ForBody {
             planet: kind.planet.map(|(object, radius)| OnPlanet {
                 object,
                 radius,
-                number: 0,
-                at: Placement::IDENTITY,
                 covers: Arc::default(),
                 arriving: true,
             }),
@@ -135,17 +137,9 @@ impl ForBody {
         self.planet.as_ref().map(|on| on.object)
     }
 
-    pub(crate) fn ground(&self) -> Ground {
-        Ground {
-            planet: self.planet.as_ref().map(|on| on.number),
-            at: (self.planet.as_ref()).map_or(Placement::IDENTITY, |on| on.at),
-            grid: *self.mesh.grid(),
-        }
-    }
-
     /// Both ends are in the world.
     pub fn search(&self, from: DVec3, to: DVec3) -> Result<Search, PathProblem> {
-        let ground = self.ground();
+        let ground = &self.ground;
         self.search_in_space(ground.to_space(from), ground.to_space(to))
     }
 
@@ -156,7 +150,7 @@ impl ForBody {
     /// The place on it nearest to one in the world, at most `reach` metres
     /// away sideways and `rise` up or down.
     pub fn nearest(&self, world: DVec3, reach: f64, rise: f64) -> Option<Place> {
-        let ground = self.ground();
+        let ground = &self.ground;
         let on = ground.grid.to_map(ground.to_space(world));
         self.mesh.nearest(on, reach, rise)
     }
@@ -173,13 +167,13 @@ impl ForBody {
 
     /// Where in the world is what is in its space, as the points of a way.
     pub fn to_world(&self, space: DVec3) -> DVec3 {
-        self.ground().to_world(space)
+        self.ground.to_world(space)
     }
 
     /// How far along a ray of the world it first meets walkable ground, in
     /// lengths of `direction`.
     pub fn hit(&self, from: DVec3, direction: DVec3) -> Option<f64> {
-        let ground = self.ground();
+        let ground = &self.ground;
         let direction = match ground.planet {
             Some(_) => ground.at.rotation.inverse() * direction,
             None => direction,
@@ -366,7 +360,7 @@ impl Navigation {
     pub fn route(&self, body: &str, from: DVec3, to: DVec3) -> Result<Route, PathProblem> {
         let body = self.body_at(body, from).ok_or(PathProblem::StartOffMesh)?;
         let mut route = body.search(from, to)?.finish(&body.mesh)?;
-        let ground = body.ground();
+        let ground = &body.ground;
         for at in &mut route.points {
             at.point = ground.to_world(at.point);
         }
@@ -529,7 +523,7 @@ impl Navigation {
             })
             .collect();
         for body in &mut self.bodies {
-            let (ground, on) = (body.ground(), body.planet());
+            let (ground, on) = (&body.ground, body.planet());
             let own = crossings.iter().filter(|(planet, _)| *planet == on);
             let own = own.map(|(_, crossing)| Crossing {
                 from: ground.to_space(crossing.from),
@@ -613,10 +607,11 @@ impl Navigation {
 
     /// Take the planets' navmeshes where the planets are.
     fn place_planets(&mut self) {
-        for on in self.bodies.iter_mut().filter_map(|b| b.planet.as_mut()) {
+        for body in &mut self.bodies {
+            let Some(on) = body.planet() else { continue };
             let mut planets = (0..).zip(self.planets.all());
-            if let Some((number, planet)) = planets.find(|(_, known)| known.object == on.object) {
-                (on.number, on.at) = (number, planet.at);
+            if let Some((number, planet)) = planets.find(|(_, known)| known.object == on) {
+                (body.ground.planet, body.ground.at) = (Some(number), planet.at);
             }
         }
     }

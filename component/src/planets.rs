@@ -6,6 +6,8 @@
 //! ([`npcs_nav::ball`]). Everything else about an agent is the same on a
 //! planet and in the level; where things are is told by its [`Ground`].
 
+use std::sync::LazyLock;
+
 use glam::{DQuat, DVec2, DVec3, EulerRot};
 use npcs_nav::{Body, Grid, Place};
 use pulsar_gravity::{Gravity, wells};
@@ -197,6 +199,9 @@ pub(crate) struct Ground {
     pub grid: Grid,
 }
 
+/// What whoever has no navmesh walks on.
+pub(crate) static LEVEL: LazyLock<Ground> = LazyLock::new(Ground::level);
+
 impl Ground {
     pub fn level() -> Self {
         Self {
@@ -206,14 +211,14 @@ impl Ground {
         }
     }
 
-    pub fn to_space(self, world: DVec3) -> DVec3 {
+    pub fn to_space(&self, world: DVec3) -> DVec3 {
         match self.planet {
             None => world,
             Some(_) => self.at.to_local(world),
         }
     }
 
-    pub fn to_world(self, space: DVec3) -> DVec3 {
+    pub fn to_world(&self, space: DVec3) -> DVec3 {
         match self.planet {
             None => space,
             Some(_) => self.at.to_world(space),

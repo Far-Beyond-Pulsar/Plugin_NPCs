@@ -606,6 +606,10 @@ impl Navmesh {
     /// The walkable point closest to `point`, at most `reach` metres away
     /// sideways and `rise` up or down. Both are on a map.
     pub fn nearest(&self, point: DVec3, reach: f64, rise: f64) -> Option<Place> {
+        if self.grid.ball.is_none() {
+            let found = self.nearest_on_map(point, reach, rise);
+            return found.map(|(_, place)| place);
+        }
         let maps = self.grid.maps(point, reach);
         let found = maps.filter_map(|point| self.nearest_on_map(point, reach, rise));
         found

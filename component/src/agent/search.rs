@@ -59,7 +59,7 @@ pub(super) fn search(
     world: &World,
     navigation: &Navigation,
     shared: &mut Shared,
-    walkers: &mut [Walker],
+    walkers: &mut [Vec<Walker>],
     seconds: f32,
 ) {
     profiling::profile_scope!("NPCs::Paths");
@@ -68,7 +68,7 @@ pub(super) fn search(
         known.age < LOOK_AGAIN_ELSEWHERE
     });
     let mut due = Vec::new();
-    for walker in walkers {
+    for walker in walkers.iter_mut().flatten() {
         walker.going.since += walker.seconds as f32;
         let Some(body) = walker.body else {
             continue;
@@ -149,7 +149,7 @@ fn search_due(
     let going = &mut *walker.going;
     let goal = going.goal.filter(|_| going.crossing.is_none())?;
     let mesh = navigation.mesh(walker.body?)?;
-    let ground = &walker.ground;
+    let ground = walker.ground;
     let target = match goal {
         Goal::Point(point) => going.point.or(Some(ground.to_space(point))),
         Goal::Object(object) => position(world, object).map(|at| ground.to_space(at)),

@@ -149,8 +149,16 @@ impl Grid {
     }
 
     /// Where a point of a map is.
+    #[inline]
     pub fn to_space(&self, map: DVec3) -> DVec3 {
-        let (Some(ball), Some((face, angles))) = (self.ball, self.angles(map)) else {
+        match &self.ball {
+            None => map,
+            Some(ball) => self.out(ball, map),
+        }
+    }
+
+    fn out(&self, ball: &Ball, map: DVec3) -> DVec3 {
+        let Some((face, angles)) = self.angles(map) else {
             return map;
         };
         let [out, x, z] = FACES[usize::from(face)];
@@ -159,10 +167,11 @@ impl Grid {
     }
 
     /// Where on the maps a point is.
+    #[inline]
     pub fn to_map(&self, space: DVec3) -> DVec3 {
         let Some(ball) = &self.ball else { return space };
-        self.on_face(ball, face_of(space), space)
-            .unwrap_or_default()
+        let map = self.on_face(ball, face_of(space), space);
+        map.unwrap_or_default()
     }
 
     /// Where a point would be on a face's map if that went on past its edge;
@@ -291,10 +300,15 @@ impl Grid {
 
     /// Up at a point in space, and the ways x and z of the ground run there:
     /// level and at right angles, x as it runs on the map the point is on.
+    #[inline]
     pub fn frame(&self, space: DVec3) -> [DVec3; 3] {
         if self.ball.is_none() {
             return [DVec3::Y, DVec3::X, DVec3::Z];
         }
+        Self::frame_on_ball(space)
+    }
+
+    fn frame_on_ball(space: DVec3) -> [DVec3; 3] {
         let up = space.normalize();
         let x = FACES[face_of(space)][1].reject_from(up).normalize();
         [up, x, x.cross(up)]
@@ -302,10 +316,15 @@ impl Grid {
 
     /// Where on the map `here` is on one gets by going `by` metres over the
     /// ground, along its x and z there.
+    #[inline]
     pub fn stepped(&self, here: DVec3, by: DVec2) -> DVec3 {
         if self.ball.is_none() {
             return here + DVec3::new(by.x, 0.0, by.y);
         }
+        self.stepped_on_ball(here, by)
+    }
+
+    fn stepped_on_ball(&self, here: DVec3, by: DVec2) -> DVec3 {
         let from = self.to_space(here);
         let [_, x, z] = self.frame(from);
         let there = self.beside(here, from + x * by.x + z * by.y);
@@ -314,10 +333,15 @@ impl Grid {
 
     /// The metres over the ground from `here` to a place near it, on any map,
     /// along the ground's x and z at `here`.
+    #[inline]
     pub fn way(&self, here: DVec3, there: DVec3) -> DVec2 {
         if self.ball.is_none() {
             return flat(there - here);
         }
+        self.way_on_ball(here, there)
+    }
+
+    fn way_on_ball(&self, here: DVec3, there: DVec3) -> DVec2 {
         let from = self.to_space(here);
         let [_, x, z] = self.frame(from);
         let way = self.to_space(there) - from;

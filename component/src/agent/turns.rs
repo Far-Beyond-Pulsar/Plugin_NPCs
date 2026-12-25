@@ -33,15 +33,15 @@ const NEAR: f64 = 15.0;
 const SLOWEST: f64 = 16.0;
 
 /// Someone as the others see them.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Seen {
     pub one: One,
-    /// Where on a planet they are.
-    pub on: Option<Spot>,
+    /// Where on a planet they are: nobody in the level pays for it.
+    pub on: Option<Box<Spot>>,
 }
 
 /// A place on a planet and how one goes there, in the planet's space.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Spot {
     pub planet: u32,
     pub at: DVec3,
@@ -66,10 +66,12 @@ impl Seen {
 
     /// `one`, who is at `at` in the space of `ground`.
     pub fn new(one: One, ground: &Ground, at: DVec3) -> Self {
-        let on = ground.planet.map(|planet| Spot {
-            planet,
-            at,
-            velocity: ground.across(at, one.mover.velocity),
+        let on = ground.planet.map(|planet| {
+            Box::new(Spot {
+                planet,
+                at,
+                velocity: ground.across(at, one.mover.velocity),
+            })
         });
         Self { one, on }
     }

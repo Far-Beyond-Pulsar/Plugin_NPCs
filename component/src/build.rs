@@ -532,13 +532,13 @@ impl NavmeshBuilder {
             let (Some(at), Some(body)) = (at, on) else {
                 continue;
             };
-            let ground = navigation.bodies[body].ground();
+            let ground = &navigation.bodies[body].ground;
             if ground.planet.is_none() {
                 continue;
             }
             let (here, cubes) = (ground.to_space(at), &mut cubes[body]);
             cubes.insert(Cube::new(here, false), 0);
-            let Some(goal) = agent::goal_on(world, instance, &ground) else {
+            let Some(goal) = agent::goal_on(world, instance, ground) else {
                 continue;
             };
             let radius = here.length();

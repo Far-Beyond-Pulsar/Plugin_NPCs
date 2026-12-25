@@ -36,7 +36,7 @@ use serde_json::json;
 use crate::budget::Part;
 use crate::components::NAV_LINK_CLASS_NAME;
 use crate::navigation::{self, Navigation, REACH};
-use crate::planets::Ground;
+use crate::planets::{Ground, LEVEL};
 use search::{LOOK_AGAIN, Shared, search};
 use turns::{Pass, Pause, Seen, Slot, Turns};
 
@@ -445,9 +445,7 @@ struct Walker<'w> {
     /// Where its object is, in the world, and whether it has a parent.
     pose: TransformValue,
     has_parent: bool,
-    ground: Ground,
-    /// Where the ground was when the object was put there.
-    then: Placement,
+    ground: &'w Ground,
     /// Where it is in the space of its ground.
     position: DVec3,
     radius: f64,
@@ -505,24 +503,22 @@ fn go_on(world: &World, navigation: &Navigation, seconds: f32) -> Vec<Done> {
     let (turns, shared) = (&mut together.turns, &mut together.shared);
     turns.follow(world);
     let mut walkers = gather(world, navigation, turns, f64::from(seconds));
-    let (all, doing) = turns
-        .slots
-        .iter()
-        .map(|slot| (slot.seen, slot.doing))
-        .unzip();
+    let slots = &turns.slots;
+    let doing = slots.iter().map(|slot| slot.doing).collect();
     let others = &mut together.others;
     let (crowd, ()) = rayon::join(
-        || crowd(world, navigation, others, all, seconds),
+        || crowd(world, navigation, others, slots, seconds),
         || search(world, navigation, shared, &mut walkers, seconds),
     );
     let everyone = Everyone { crowd, doing };
     profiling::profile_scope!("NPCs::Steps");
-    let done: Vec<Done> = walkers
-        .par_chunks_mut(TOGETHER)
+    let mut done: Vec<Done> = walkers
+        .par_iter_mut()
         .map(|walkers| step(world, navigation, &everyone, turns, walkers))
         .collect();
-    for (who, seen, doing, pause) in done.iter().flat_map(|done| &done.turns) {
-        turns.set(*who, *seen, *doing, *pause);
+    drop(walkers);
+    for (who, seen, doing, pause) in done.iter_mut().flat_map(|done| done.turns.drain(..)) {
+        turns.set(who, seen, doing, pause);
     }
     turns.took(started.elapsed(), Part::Walking.time());
     done
@@ -589,18 +585,16 @@ fn give_up(world: &mut World, why: &str) {
     }
 }
 
-/// Those whose turn it is.
+/// Those whose turn it is, by [`TOGETHER`]: nobody is moved in memory after.
 fn gather<'w>(
     world: &'w World,
-    navigation: &Navigation,
+    navigation: &'w Navigation,
     turns: &mut Turns,
     seconds: f64,
-) -> Vec<Walker<'w>> {
+) -> Vec<Vec<Walker<'w>>> {
     profiling::profile_scope!("NPCs::Gather");
     let gone = AtomicBool::new(false);
-    let slots = turns.slots.par_iter_mut().enumerate();
-    let slots = slots.with_min_len(TOGETHER);
-    let walkers = slots.filter_map(|(who, slot)| {
+    let gather = |(who, slot): (usize, &mut Slot)| {
         let instance = slot.instance;
         let (waited, still) = match slot.pass(seconds) {
             Pass::Wait => {
@@ -630,6 +624,11 @@ fn gather<'w>(
         walker.look(navigation);
         (slot.seen, slot.doing) = walker.seen();
         Some(walker)
+    };
+    let all = turns.slots.par_chunks_mut(TOGETHER).enumerate();
+    let walkers = all.map(|(chunk, slots)| {
+        let slots = (chunk * TOGETHER..).zip(slots);
+        slots.filter_map(&gather).collect()
     });
     let walkers = walkers.collect();
     turns.stale = gone.into_inner();
@@ -649,14 +648,14 @@ fn go_on_as_before(world: &World, navigation: &Navigation, slot: &mut Slot, seco
     let (Some(body), Some(here), None) = (body, going.place, &going.crossing) else {
         return;
     };
-    let (mesh, ground) = (&body.mesh, body.ground());
+    let (mesh, ground) = (&body.mesh, &body.ground);
     let object = link.entity();
     let Some((pose, has_parent)) = stands(world, object) else {
         return;
     };
     // Something else moved it, or its ground is not there any more: its next
     // turn sees to that.
-    let then = going.then(&pose, &ground);
+    let then = going.then(&pose, ground);
     let is_there = (ground.over(here, going.lift)).abs_diff_eq(on_its_ground(then, &pose), 1e-4);
     if !link.is_enabled() || !is_there || !mesh.is_valid(here.polygon) {
         return;
@@ -671,17 +670,17 @@ fn go_on_as_before(world: &World, navigation: &Navigation, slot: &mut Slot, seco
         let way = ground.grid.turned(here.point, moved.point, way);
         slot.seen.one.mover.velocity = way;
         (on.at, on.velocity) = (at, ground.across(at, way));
-        going.turn(&ground, here, moved);
+        going.turn(ground, here, moved);
     }
     let facing = ground.across(at, slot.seen.one.mover.velocity);
     let pose = ground.put(then.at, pose, at, facing, most);
-    going.is_put(&ground, &pose);
+    going.is_put(ground, &pose);
     write(world, object, pose, has_parent);
 }
 
 /// An agent whose planet moves goes along with it, whatever else it does.
 fn stand_on(world: &World, navigation: &Navigation, slot: &Slot) {
-    let planet = slot.seen.on.map(|on| on.planet as usize);
+    let planet = slot.seen.on.as_ref().map(|on| on.planet as usize);
     let planet = planet.and_then(|planet| navigation.planets.all().get(planet));
     if !planet.is_some_and(|planet| planet.moved) {
         return;
@@ -698,11 +697,11 @@ fn stand_on(world: &World, navigation: &Navigation, slot: &Slot) {
     else {
         return;
     };
-    let ground = body.ground();
-    let then = going.then(&pose, &ground);
+    let ground = &body.ground;
+    let then = going.then(&pose, ground);
     let at = on_its_ground(then, &pose);
     let pose = ground.put(then.at, pose, at, DVec3::ZERO, 0.0);
-    going.is_put(&ground, &pose);
+    going.is_put(ground, &pose);
     write(world, link.entity(), pose, false);
 }
 
@@ -770,7 +769,7 @@ fn stands(world: &World, object: Entity) -> Option<(TransformValue, bool)> {
 impl<'w> Walker<'w> {
     fn new(
         world: &World,
-        navigation: &Navigation,
+        navigation: &'w Navigation,
         instance: Entity,
         agent: &'w NavAgentComponent,
         owner: Entity,
@@ -789,11 +788,11 @@ impl<'w> Walker<'w> {
         let (pose, has_parent) = stands(world, owner).unwrap_or((nowhere, false));
         let body = navigation.index_at(&agent.body, DVec3::from_array(pose.position));
         going.change_ground(body);
-        let ground = body.map_or_else(Ground::level, |body| navigation.bodies[body].ground());
-        let then = going.then(&pose, &ground);
+        let ground = body.map_or(&*LEVEL, |body| &navigation.bodies[body].ground);
+        let then = going.then(&pose, ground);
         if going.round.is_some() || then.is_planet {
             let stood = Round {
-                ground,
+                ground: *ground,
                 world: DVec3::from_array(pose.position),
                 then: then.at,
             };
@@ -818,7 +817,6 @@ impl<'w> Walker<'w> {
             pose,
             has_parent,
             ground,
-            then: then.at,
             position: on_its_ground(then, &pose),
             radius,
             height,
@@ -838,7 +836,7 @@ impl<'w> Walker<'w> {
             floor: self.ground.height(self.position) - going.lift,
             height: self.height,
         };
-        let one = Seen::new(one, &self.ground, self.position);
+        let one = Seen::new(one, self.ground, self.position);
         let doing = Doing {
             is_going: going.goal.is_some(),
             stands_for: going.stands.then_some(going.aim),
@@ -849,7 +847,7 @@ impl<'w> Walker<'w> {
     /// See where it is, and how it came there.
     fn look(&mut self, navigation: &Navigation) {
         let going = &mut *self.going;
-        let ground = &self.ground;
+        let ground = self.ground;
         going.velocity = going.before.map_or(DVec2::ZERO, |before| {
             ground.along(self.position, self.position - before) / self.seconds
         });
@@ -974,10 +972,23 @@ fn crowd(
     world: &World,
     navigation: &Navigation,
     others: &mut Others,
-    mut all: Vec<Seen>,
+    agents: &[Slot],
     seconds: f32,
 ) -> Crowd {
     profiling::profile_scope!("NPCs::Crowd");
+    let has_planets = !navigation.planets.all().is_empty();
+    let on_ball = |seen: &Seen| {
+        let on = seen.on.as_ref()?;
+        Some(OnBall {
+            ball: on.planet,
+            at: on.at,
+        })
+    };
+    let mut all: Vec<One> = agents.iter().map(|slot| slot.seen.one).collect();
+    let mut on: Vec<Option<OnBall>> = Vec::new();
+    if has_planets {
+        on.extend(agents.iter().map(|slot| on_ball(&slot.seen)));
+    }
     others.since += seconds;
     if others.since >= LOOK_AROUND {
         others.since = 0.0;
@@ -1015,22 +1026,16 @@ fn crowd(
             floor: ground.height(position),
             height: 1.8,
         };
-        all.push(Seen::new(one, &ground, position));
+        all.push(one);
+        if has_planets {
+            on.push(on_ball(&Seen::new(one, &ground, position)));
+        }
     }
-    let ones = all.iter().map(|seen| seen.one).collect();
-    if navigation.planets.all().is_empty() {
-        return Crowd::new(ones);
+    if !has_planets {
+        return Crowd::new(all);
     }
     let grids = navigation.planets.all().iter().map(|planet| planet.grid());
-    let on = all.iter().map(|seen| {
-        let on = seen.on?;
-        Some(OnBall {
-            ball: on.planet,
-            at: on.at,
-        })
-    });
-    let (grids, on): (Vec<_>, Vec<_>) = (grids.collect(), on.collect());
-    Crowd::around(&grids, ones, &on)
+    Crowd::around(&grids.collect::<Vec<_>>(), all, &on)
 }
 
 /// Whether an object is moved here.
@@ -1131,7 +1136,8 @@ fn step(
         report(walker, &mut done.events);
         let ground = walker.ground;
         // Those whose planet moved go along, whatever they do.
-        let is_left = ground.planet.is_some() && walker.then != ground.at;
+        let then = |going: &Going| going.round.as_ref().map(|round| round.then);
+        let is_left = then(&walker.going).is_some_and(|then| then != ground.at);
         let act = match act {
             Act::Nothing if is_left && !walker.going.is_character && !walker.has_parent => {
                 Act::Place {
@@ -1155,14 +1161,15 @@ fn step(
             Act::Place { at, facing } => {
                 walker.position = at;
                 let most = walker.agent.turn_rate.max(0.0) * walker.still as f32;
-                let pose = ground.put(walker.then, walker.pose, at, facing, most);
-                walker.going.is_put(&ground, &pose);
-                (walker.pose, walker.then) = (pose, ground.at);
+                let then = then(&walker.going).unwrap_or(ground.at);
+                let pose = ground.put(then, walker.pose, at, facing, most);
+                walker.going.is_put(ground, &pose);
+                walker.pose = pose;
                 moves.push((walker.owner, under_parent(world, walker, pose)));
             }
         }
         let (mut one, doing) = walker.seen();
-        one.go(&ground, velocity);
+        one.go(ground, velocity);
         let is_going = walker.going.goal.is_some() || velocity != DVec2::ZERO;
         let mut pause = Pause::default();
         if !walker.going.is_character {
@@ -1321,7 +1328,7 @@ fn step_on(
         return Act::Nothing;
     }
     going.place = Some(moved);
-    going.turn(&ground, here, moved);
+    going.turn(ground, here, moved);
     let at = ground.over(moved, going.lift);
     let facing = if wanted == DVec2::ZERO {
         DVec3::ZERO
