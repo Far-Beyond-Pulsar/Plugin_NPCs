@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use atomic_refcell::{AtomicRefCell, AtomicRefMut};
+use character_api::Character;
 use engine_class_derive::{engine_class, world_component};
 use glam::{DVec2, DVec3, Vec3};
 use npcs_nav::avoid::{Mover, patience};
@@ -26,12 +27,9 @@ use pulsar_scene_model::{Parent, Transform, TransformValue};
 use pulsar_scenedb::{Entity, World};
 use pulsar_solids::Placement;
 use pulsar_world_registry::pulsar_script_vm::{EventDecl, EventField, Type};
-use pulsar_world_registry::{
-    ComponentEventRegistration, queue_component_event, set_component_property,
-};
+use pulsar_world_registry::{ComponentEventRegistration, queue_component_event};
 use rayon::iter::{IndexedParallelIterator, IntoParallelRefMutIterator, ParallelIterator};
 use rayon::slice::ParallelSliceMut;
-use serde_json::json;
 
 use crate::budget::Part;
 use crate::components::NAV_LINK_CLASS_NAME;
@@ -44,7 +42,7 @@ mod search;
 mod turns;
 
 pub const NAV_AGENT_CLASS_NAME: &str = "NavAgentComponent";
-const CHARACTER: &str = "CharacterComponent";
+const CHARACTER: &str = Character::CLASS;
 
 /// How far a followed object moves before the way to it is looked for again.
 const FOLLOW: f64 = 0.5;
@@ -485,9 +483,12 @@ pub fn drive(world: &mut World, seconds: f32) {
         return;
     };
     let done = go_on(world, &navigation.read(), seconds);
+    let characters = Character::resolve();
     for done in done {
         for (owner, velocity, speed) in done.characters {
-            walk(world, owner, velocity, speed);
+            if let Some(characters) = characters {
+                walk(world, characters, owner, velocity, speed);
+            }
         }
         for (on, name, fields) in done.events {
             queue_component_event(world, on, name, fields);
@@ -1392,21 +1393,21 @@ fn write(world: &World, object: Entity, pose: TransformValue, has_parent: bool) 
     write_transforms(world, &[(object, pose)]);
 }
 
-/// Ask a character to walk.
-fn walk(world: &mut World, owner: Entity, velocity: DVec3, speed: f64) {
+/// Ask the character of `owner` to walk.
+fn walk(world: &mut World, characters: Character, owner: Entity, velocity: DVec3, speed: f64) {
     if velocity.length() < 0.01 || speed <= 0.0 {
         return;
     }
-    let share = velocity / speed;
-    let mut set = |property: &str, value: serde_json::Value| {
-        if let Err(error) = set_component_property(world, owner, CHARACTER, 0, property, value) {
-            tracing::warn!("nav agent: {CHARACTER}.{property}: {error}");
-        }
+    let Some(character) = characters.on(world, owner) else {
+        return;
     };
+    let share = (velocity / speed).as_vec3();
     // The character walks at its own speed: this one's, while it is sent
     // somewhere.
-    set("walk_speed", json!(speed));
-    set("world_input", json!(share.to_array()));
+    characters.walk_speed.set(world, character, speed as f32);
+    characters
+        .world_input
+        .set(world, character, share.to_array());
 }
 
 fn flat(at: DVec3) -> DVec2 {
