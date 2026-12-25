@@ -95,6 +95,7 @@ fn forty_pass_each_other_in_a_door() {
 
 #[test]
 fn a_crowd_far_from_the_player_arrives_as_soon_as_one_beside_them() {
+    budget::take_the_time_it_needs();
     let arrive = |eye: f64| {
         let mut game = Game::new(160.0, &[]);
         game.field.load();

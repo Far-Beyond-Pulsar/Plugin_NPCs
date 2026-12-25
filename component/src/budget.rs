@@ -7,6 +7,7 @@
 //! less often and walk on meanwhile ([`crate::agent`]). There is a least that costs: ten thousand on their
 //! way take a little over a millisecond on four cores, however little is given.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use engine_state::settings::{
@@ -20,6 +21,14 @@ pub const FRAME_MS: &str = "frame_ms";
 const DEFAULT_MS: f64 = 8.0;
 const LEAST_MS: f64 = 0.5;
 const MOST_MS: f64 = 16.0;
+
+static UNLIMITED: AtomicBool = AtomicBool::new(false);
+
+/// Have every frame of this process take the time it needs, so that what NPCs
+/// do is the same on a slow machine: for a test of what they do.
+pub fn take_the_time_it_needs() {
+    UNLIMITED.store(true, Ordering::Relaxed);
+}
 
 /// What NPCs do in a frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +57,9 @@ impl Part {
 
     /// How long this may take of a frame in the open project.
     pub fn time(self) -> Duration {
+        if UNLIMITED.load(Ordering::Relaxed) {
+            return Duration::from_secs(3600);
+        }
         self.of(frame(global_config()))
     }
 
