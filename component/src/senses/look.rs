@@ -29,6 +29,7 @@ use super::{
 use crate::agent;
 use crate::budget::Part;
 use crate::navigation;
+use crate::planets::Ups;
 
 /// Seconds between two looks of one NPC.
 const LOOK_EVERY: f64 = 0.15;
@@ -275,6 +276,7 @@ struct Scene<'w> {
     heard: Squares<Source, 8>,
     physics: Option<&'w dyn Physics>,
     ground: Option<&'w Screens>,
+    ups: Ups,
 }
 
 /// A place that a noise comes from.
@@ -378,7 +380,8 @@ fn everyone(
     due.sort_unstable_by(|a, b| a.mind.next_look.total_cmp(&b.mind.next_look));
     let navigation = navigation::of(world);
     let navigation = navigation.as_ref().map(|navigation| navigation.read());
-    let (others, sides) = others(world);
+    let ups = Ups::of(world);
+    let (others, sides) = others(world, &ups);
     let friends = sides
         .iter()
         .find(|side| side.team == Some(team(PLAYER_TEAM)));
@@ -398,6 +401,7 @@ fn everyone(
         heard: Squares::new(&places),
         physics: physics_api::world::of(world),
         ground: navigation.as_ref().and_then(|now| now.screens()),
+        ups,
     };
     let (started, time) = (Instant::now(), Part::Looking.time());
     let mut events = Vec::new();
@@ -455,7 +459,7 @@ fn flat(at: DVec3) -> DVec2 {
 }
 
 /// Everyone who can be an enemy, team by team.
-fn others(world: &World) -> (Vec<Other>, Vec<Side>) {
+fn others(world: &World, ups: &Ups) -> (Vec<Other>, Vec<Side>) {
     profiling::profile_scope!("NPCs::WhoIsThere");
     let mut sizes: Vec<(Team, usize)> = Vec::new();
     let mut found = Vec::new();
@@ -481,7 +485,8 @@ fn others(world: &World) -> (Vec<Other>, Vec<Side>) {
             let object = link.entity();
             // Nobody is near who is nowhere.
             let at = place(world, object).unwrap_or(DVec3::NAN);
-            let up = |metres: f32| at + DVec3::Y * f64::from(metres);
+            let up = ups.at(at);
+            let up = |metres: f32| at + up * f64::from(metres);
             let other = Other {
                 object,
                 at,
@@ -515,12 +520,13 @@ impl Looker<'_> {
         };
         let here = matrix.w_axis.truncate();
         let me = noticeable(scene.world, self.owner);
-        let eyes = here + DVec3::Y * f64::from(me.map_or(1.6, |me| me.eye_height));
+        let up = scene.ups.at(here);
+        let eyes = here + up * f64::from(me.map_or(1.6, |me| me.eye_height));
         let team = me.map_or(0, |me| team(&me.team));
         let before: Vec<Entity> = self.mind.seen.iter().map(|known| known.who).collect();
 
         let facing = -matrix.z_axis.truncate();
-        self.see(scene, eyes, facing, team);
+        self.see(scene, eyes, up, facing, team);
         if let Some(noise) = self.hear(scene, here, eyes, team) {
             self.mind.heard = Some((noise.at, noise.by, scene.clock));
             events.push((self.instance, HEARD, noise.by.unwrap_or(self.owner)));
@@ -542,13 +548,15 @@ impl Looker<'_> {
     }
 
     /// Look at the enemies before it.
-    fn see(&mut self, scene: &Scene, eyes: DVec3, facing: DVec3, team: Team) {
+    fn see(&mut self, scene: &Scene, eyes: DVec3, up: DVec3, ahead: DVec3, team: Team) {
         let (senses, owner) = (self.senses, self.owner);
         let sight = f64::from(senses.sight);
         let always = f64::from(senses.always_within).powi(2);
         // Seen from above: a guard sees what stands on a box before it.
         let from = flat(eyes);
-        let facing = flat(facing).normalize_or_zero();
+        let facing = flat(ahead).normalize_or_zero();
+        let (is_level, ahead) = (up == DVec3::Y, ahead.reject_from_normalized(up));
+        let ahead = ahead.normalize_or_zero();
         let edge = (f64::from(senses.angle.min(360.0)) * 0.5)
             .to_radians()
             .cos();
@@ -558,10 +566,18 @@ impl Looker<'_> {
             side.there.near(from, sight, |held, aside| {
                 let (other, height) = held.what;
                 let away = aside + (height - eyes.y).powi(2);
-                if other != team
-                    && away <= sight * sight
-                    && (away <= always || facing.dot(held.at - from) >= edge * aside.sqrt())
-                {
+                if other == team || away > sight * sight {
+                    return f64::INFINITY;
+                }
+                let is_before = || {
+                    if is_level {
+                        return facing.dot(held.at - from) >= edge * aside.sqrt();
+                    }
+                    let way = DVec3::new(held.at.x, height, held.at.y) - eyes;
+                    let way = way.reject_from_normalized(up);
+                    ahead.dot(way) >= edge * way.length()
+                };
+                if away <= always || is_before() {
                     found.push((away, &scene.others[side.first + held.who as usize]));
                 }
                 f64::INFINITY
@@ -646,7 +662,7 @@ impl Looker<'_> {
                 _ => {
                     let ignore = [self.owner, noise.by.unwrap_or(self.owner)];
                     // Not from in the ground, when it is made at someone's feet.
-                    let from = noise.at + DVec3::Y * 0.5;
+                    let from = noise.at + scene.ups.at(noise.at) * 0.5;
                     let is_heard = part * MUFFLED <= 1.0 || scene.is_clear(ears, from, &ignore);
                     is_heard.then_some((part, *noise))
                 }

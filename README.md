@@ -45,6 +45,8 @@ A task is a graph inside the behavior, with parameters each card fills in:
   gaps.
 - **Living ground**: while playing, the tiles over ground that is dug or built on are built again off the frame, and
   NPCs on their way find another one. It works on whatever answers the engine's `pulsar_solids`.
+- **Planets**: whatever pulls toward its middle is walked on all the way round. A navmesh that fits its level needs nothing
+  set: ground is built around the people on a planet and along their ways, and goes along when the planet moves and turns.
 - **Long routes**: an NPC is sent across the whole level like across a room. A kilometre is planned in about half a
   millisecond, a goal nobody can reach is known before it is looked for, and NPCs who go to one place share the way.
 - **Crowds**: thousands walk at once and keep out of each other's way. Corridors and doors full of people clear, steered by

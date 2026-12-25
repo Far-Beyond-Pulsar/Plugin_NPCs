@@ -12,9 +12,9 @@ use atomic_refcell::{AtomicRefCell, AtomicRefMut};
 use engine_class_derive::{engine_class, world_component};
 use glam::{DVec2, DVec3, Vec3};
 use npcs_nav::avoid::{Mover, patience};
-use npcs_nav::crowd::{Ask, Crowd, One};
+use npcs_nav::crowd::{Ask, Crowd, OnBall, One};
 use npcs_nav::walk::{Onward, Route, WALL};
-use npcs_nav::{Navmesh, PathProblem, Place, Search};
+use npcs_nav::{Navmesh, PathProblem, Place, Search, TileKey};
 use pulsar_class::replication::{Copied, Replicated, has_authority};
 use pulsar_events::gamma::{DynValue, EventDescriptor, FieldType};
 use pulsar_scene_model::attachments::{self, ComponentAttachments, ComponentMeta, ComponentOwner};
@@ -24,6 +24,7 @@ use pulsar_scene_model::hierarchy_transform::{
 use pulsar_scene_model::motion::Course;
 use pulsar_scene_model::{Parent, Transform, TransformValue};
 use pulsar_scenedb::{Entity, World};
+use pulsar_solids::Placement;
 use pulsar_world_registry::pulsar_script_vm::{EventDecl, EventField, Type};
 use pulsar_world_registry::{
     ComponentEventRegistration, queue_component_event, set_component_property,
@@ -35,8 +36,9 @@ use serde_json::json;
 use crate::budget::Part;
 use crate::components::NAV_LINK_CLASS_NAME;
 use crate::navigation::{self, Navigation, REACH};
+use crate::planets::{Ground, LEVEL};
 use search::{LOOK_AGAIN, Shared, search};
-use turns::{Pass, Pause, Slot, Turns, nowhere};
+use turns::{Pass, Pause, Seen, Slot, Turns};
 
 mod search;
 mod turns;
@@ -210,7 +212,7 @@ pub enum Status {
     Failed(String),
 }
 
-/// On its way across a gap.
+/// On its way across a gap, in the space of its ground.
 struct Crossing {
     from: DVec3,
     to: DVec3,
@@ -223,15 +225,24 @@ struct Crossing {
 #[derive(Default)]
 struct OnItsWay(AtomicRefCell<Going>);
 
+/// Its places are in the space of its ground ([`Ground`]).
 #[derive(Default)]
 struct Going {
     goal: Option<Goal>,
+    /// Where on its ground a goal is that is a point.
+    point: Option<DVec3>,
+    /// The number of its navmesh.
+    body: Option<usize>,
+    /// What there is to know besides of one that is on a planet.
+    round: Option<Box<Round>>,
     trip: Trip,
     status: Status,
     route: Option<Route>,
     search: Option<Box<Search>>,
     /// Where the way being walked, or looked for, leads.
     aim: DVec3,
+    /// That is not the goal, but as far on the way there as there is ground.
+    is_stage: bool,
     /// Seconds since the last search began, and the navmesh it was in.
     since: f32,
     revision: u64,
@@ -259,7 +270,38 @@ struct Going {
     is_character: bool,
 }
 
+/// Someone on a planet.
+struct Round {
+    ground: Ground,
+    /// Where its object was last, in the world, and where the planet was when
+    /// it came there: until it moves by itself it stands on it as it did.
+    world: DVec3,
+    then: Placement,
+}
+
 impl Going {
+    /// It is on the navmesh number `body` now. What it knew was of another.
+    fn change_ground(&mut self, body: Option<usize>) {
+        let before = self.body;
+        self.body = body.or(before);
+        if before.is_none() || self.body == before {
+            return;
+        }
+        (self.place, self.before, self.point) = (None, None, None);
+        (self.route, self.search, self.crossing) = (None, None, None);
+        (self.since, self.stands, self.is_stage) = (LOOK_AGAIN, false, false);
+        (self.wanted, self.chosen, self.pace) = (DVec2::ZERO, DVec2::ZERO, DVec2::ZERO);
+    }
+
+    /// What it knows of ways over the ground at `from` holds at `to`.
+    fn turn(&mut self, ground: &Ground, from: Place, to: Place) {
+        if ground.planet.is_some() {
+            for way in [&mut self.wanted, &mut self.chosen, &mut self.pace] {
+                *way = ground.grid.turned(from.point, to.point, *way);
+            }
+        }
+    }
+
     fn end(&mut self, status: Status) {
         self.status = status;
         (self.goal, self.route, self.search, self.crossing) = (None, None, None, None);
@@ -306,6 +348,7 @@ pub fn travel(world: &mut World, instance: Entity, goal: Goal, trip: Trip) -> Re
         if going.goal != Some(goal) {
             // The old way is walked until the new one is found.
             (going.goal, going.status, going.search) = (Some(goal), Status::Moving, None);
+            (going.point, going.is_stage) = (None, false);
             (going.since, going.stuck) = (LOOK_AGAIN, 0.0);
             (going.revision, going.reported, going.stands) = (0, false, false);
         }
@@ -342,10 +385,21 @@ pub(crate) fn is_moving(world: &World, instance: Entity) -> bool {
 
 /// The points ahead of the agent of `instance`, for whoever draws them.
 pub fn ahead(world: &World, instance: Entity) -> Vec<DVec3> {
-    world
-        .get::<OnItsWay>(instance)
-        .and_then(|going| Some(going.0.borrow().route.as_ref()?.ahead().collect()))
-        .unwrap_or_default()
+    let Some(going) = world.get::<OnItsWay>(instance) else {
+        return Vec::new();
+    };
+    let going = going.0.borrow();
+    let ahead = going.route.iter().flat_map(Route::ahead);
+    ahead.map(|to| going.to_world(to)).collect()
+}
+
+/// Where on `ground`, which it is on, the agent of `instance` is going.
+pub(crate) fn goal_on(world: &World, instance: Entity, ground: &Ground) -> Option<DVec3> {
+    let going = world.get::<OnItsWay>(instance)?.0.borrow();
+    match going.goal? {
+        Goal::Point(point) => Some(going.point.unwrap_or_else(|| ground.to_space(point))),
+        Goal::Object(object) => position(world, object).map(|at| ground.to_space(at)),
+    }
 }
 
 /// What the agents of a level keep from one frame to the next, together.
@@ -359,7 +413,8 @@ pub(crate) struct Together {
 /// The characters that nothing here moves, players first of all.
 struct Others {
     since: f32,
-    seen: HashMap<Entity, Option<DVec3>>,
+    /// Each with where it was: on which planet, and in the space of that.
+    seen: HashMap<Entity, Option<(Option<u32>, DVec3)>>,
 }
 
 impl Default for Others {
@@ -390,6 +445,8 @@ struct Walker<'w> {
     /// Where its object is, in the world, and whether it has a parent.
     pose: TransformValue,
     has_parent: bool,
+    ground: &'w Ground,
+    /// Where it is in the space of its ground.
     position: DVec3,
     radius: f64,
     height: f64,
@@ -397,8 +454,15 @@ struct Walker<'w> {
 
 /// What to do to an object.
 enum Act {
-    Walk { velocity: DVec2, speed: f64 },
-    Place { at: DVec3, facing: DVec2 },
+    Walk {
+        velocity: DVec2,
+        speed: f64,
+    },
+    /// Both in the space of its ground.
+    Place {
+        at: DVec3,
+        facing: DVec3,
+    },
     Nothing,
 }
 
@@ -439,24 +503,22 @@ fn go_on(world: &World, navigation: &Navigation, seconds: f32) -> Vec<Done> {
     let (turns, shared) = (&mut together.turns, &mut together.shared);
     turns.follow(world);
     let mut walkers = gather(world, navigation, turns, f64::from(seconds));
-    let (all, doing) = turns
-        .slots
-        .iter()
-        .map(|slot| (slot.one, slot.doing))
-        .unzip();
+    let slots = &turns.slots;
+    let doing = slots.iter().map(|slot| slot.doing).collect();
     let others = &mut together.others;
     let (crowd, ()) = rayon::join(
-        || crowd(world, others, all, seconds),
+        || crowd(world, navigation, others, slots, seconds),
         || search(world, navigation, shared, &mut walkers, seconds),
     );
     let everyone = Everyone { crowd, doing };
     profiling::profile_scope!("NPCs::Steps");
-    let done: Vec<Done> = walkers
-        .par_chunks_mut(TOGETHER)
+    let mut done: Vec<Done> = walkers
+        .par_iter_mut()
         .map(|walkers| step(world, navigation, &everyone, turns, walkers))
         .collect();
-    for (who, one, doing, pause) in done.iter().flat_map(|done| &done.turns) {
-        turns.set(*who, *one, *doing, *pause);
+    drop(walkers);
+    for (who, seen, doing, pause) in done.iter_mut().flat_map(|done| done.turns.drain(..)) {
+        turns.set(who, seen, doing, pause);
     }
     turns.took(started.elapsed(), Part::Walking.time());
     done
@@ -483,8 +545,12 @@ fn say_courses(world: &mut World) {
                 left -= std::mem::replace(&mut at, *to).distance(*to);
                 is_near
             };
-            let up = DVec3::Y * going.lift;
-            let way: Vec<_> = route.ahead().map(|to| to + up).take_while(near).collect();
+            let over = |to: DVec3| match &going.round {
+                None => to + DVec3::Y * going.lift,
+                Some(round) => to + round.ground.up(to) * going.lift,
+            };
+            let way = route.ahead().map(over).take_while(near);
+            let way: Vec<_> = way.map(|to| going.to_world(to)).collect();
             Some((way, speed, agent.acceleration))
         })
     };
@@ -519,21 +585,22 @@ fn give_up(world: &mut World, why: &str) {
     }
 }
 
-/// Those whose turn it is.
+/// Those whose turn it is, by [`TOGETHER`]: nobody is moved in memory after.
 fn gather<'w>(
     world: &'w World,
-    navigation: &Navigation,
+    navigation: &'w Navigation,
     turns: &mut Turns,
     seconds: f64,
-) -> Vec<Walker<'w>> {
+) -> Vec<Vec<Walker<'w>>> {
     profiling::profile_scope!("NPCs::Gather");
     let gone = AtomicBool::new(false);
-    let slots = turns.slots.par_iter_mut().enumerate();
-    let slots = slots.with_min_len(TOGETHER);
-    let walkers = slots.filter_map(|(who, slot)| {
+    let gather = |(who, slot): (usize, &mut Slot)| {
         let instance = slot.instance;
         let (waited, still) = match slot.pass(seconds) {
-            Pass::Wait => return None,
+            Pass::Wait => {
+                stand_on(world, navigation, slot);
+                return None;
+            }
             Pass::GoOn(still) => {
                 go_on_as_before(world, navigation, slot, still);
                 return None;
@@ -545,18 +612,23 @@ fn gather<'w>(
         let Some(((agent, link), going)) = agent.zip(link).zip(world.get::<OnItsWay>(instance))
         else {
             gone.store(true, Ordering::Relaxed);
-            slot.one = nowhere();
+            slot.seen = Seen::NOWHERE;
             return None;
         };
         if !link.is_enabled() {
-            (slot.one, slot.doing) = (nowhere(), Doing::default());
+            (slot.seen, slot.doing) = (Seen::NOWHERE, Doing::default());
             return None;
         }
         let mut walker = Walker::new(world, navigation, instance, agent, link.entity(), going);
         (walker.who, walker.seconds, walker.still) = (who, waited, still);
         walker.look(navigation);
-        (slot.one, slot.doing) = walker.seen();
+        (slot.seen, slot.doing) = walker.seen();
         Some(walker)
+    };
+    let all = turns.slots.par_chunks_mut(TOGETHER).enumerate();
+    let walkers = all.map(|(chunk, slots)| {
+        let slots = (chunk * TOGETHER..).zip(slots);
+        slots.filter_map(&gather).collect()
     });
     let walkers = walkers.collect();
     turns.stale = gone.into_inner();
@@ -564,7 +636,7 @@ fn gather<'w>(
 }
 
 /// Between its turns, an agent goes on over the ground as it last did.
-fn go_on_as_before(world: &World, navigation: &Navigation, slot: &Slot, seconds: f64) {
+fn go_on_as_before(world: &World, navigation: &Navigation, slot: &mut Slot, seconds: f64) {
     let on = slot.instance;
     let agent = world.get::<NavAgentComponent>(on);
     let link = world.get::<ComponentOwner>(on);
@@ -572,30 +644,115 @@ fn go_on_as_before(world: &World, navigation: &Navigation, slot: &Slot, seconds:
         return;
     };
     let going = &mut *going.0.borrow_mut();
-    let mesh = navigation.body_index(&agent.body);
-    let mesh = mesh.and_then(|body| navigation.mesh(body));
-    let (Some(mesh), Some(here), None) = (mesh, going.place, &going.crossing) else {
+    let body = going.body.and_then(|body| navigation.bodies.get(body));
+    let (Some(body), Some(here), None) = (body, going.place, &going.crossing) else {
         return;
     };
+    let (mesh, ground) = (&body.mesh, &body.ground);
     let object = link.entity();
     let Some((pose, has_parent)) = stands(world, object) else {
         return;
     };
     // Something else moved it, or its ground is not there any more: its next
     // turn sees to that.
-    let is_there =
-        (here.point + DVec3::Y * going.lift).abs_diff_eq(DVec3::from_array(pose.position), 1e-4);
+    let then = going.then(&pose, ground);
+    let is_there = (ground.over(here, going.lift)).abs_diff_eq(on_its_ground(then, &pose), 1e-4);
     if !link.is_enabled() || !is_there || !mesh.is_valid(here.polygon) {
         return;
     }
-    let way = slot.one.mover.velocity;
-    let to = here.point + DVec3::new(way.x, 0.0, way.y) * seconds;
-    let moved = mesh.walk(here, to).place;
+    let way = slot.seen.one.mover.velocity;
+    let moved = mesh.walk(here, ground.grid.stepped(here.point, way * seconds));
+    let moved = moved.place;
     going.place = Some(moved);
-    let at = moved.point + DVec3::Y * going.lift;
+    let at = ground.over(moved, going.lift);
     let most = agent.turn_rate.max(0.0) * seconds as f32;
-    let pose = put(world, object, pose, has_parent, at, way, most);
-    write_transforms(world, &[(object, pose)]);
+    if let Some(on) = &mut slot.seen.on {
+        let way = ground.grid.turned(here.point, moved.point, way);
+        slot.seen.one.mover.velocity = way;
+        (on.at, on.velocity) = (at, ground.across(at, way));
+        going.turn(ground, here, moved);
+    }
+    let facing = ground.across(at, slot.seen.one.mover.velocity);
+    let pose = ground.put(then.at, pose, at, facing, most);
+    going.is_put(ground, &pose);
+    write(world, object, pose, has_parent);
+}
+
+/// An agent whose planet moves goes along with it, whatever else it does.
+fn stand_on(world: &World, navigation: &Navigation, slot: &Slot) {
+    let planet = slot.seen.on.as_ref().map(|on| on.planet as usize);
+    let planet = planet.and_then(|planet| navigation.planets.all().get(planet));
+    if !planet.is_some_and(|planet| planet.moved) {
+        return;
+    }
+    let link = world.get::<ComponentOwner>(slot.instance);
+    let going = world.get::<OnItsWay>(slot.instance);
+    let Some((link, going)) = link.zip(going) else {
+        return;
+    };
+    let going = &mut *going.0.borrow_mut();
+    let body = going.body.and_then(|body| navigation.bodies.get(body));
+    let (Some(body), Some((pose, false)), true) =
+        (body, stands(world, link.entity()), link.is_enabled())
+    else {
+        return;
+    };
+    let ground = &body.ground;
+    let then = going.then(&pose, ground);
+    let at = on_its_ground(then, &pose);
+    let pose = ground.put(then.at, pose, at, DVec3::ZERO, 0.0);
+    going.is_put(ground, &pose);
+    write(world, link.entity(), pose, false);
+}
+
+/// Where the ground was when its object was put where it is.
+#[derive(Clone, Copy)]
+struct Then {
+    is_planet: bool,
+    at: Placement,
+}
+
+/// Where an object is in the space of its ground, that was there `then`.
+fn on_its_ground(then: Then, pose: &TransformValue) -> DVec3 {
+    let world = DVec3::from_array(pose.position);
+    if then.is_planet {
+        then.at.to_local(world)
+    } else {
+        world
+    }
+}
+
+impl Going {
+    fn then(&self, pose: &TransformValue, ground: &Ground) -> Then {
+        let world = DVec3::from_array(pose.position);
+        let stood = self.round.as_ref().filter(|round| round.world == world);
+        Then {
+            is_planet: ground.planet.is_some(),
+            at: stood.map_or(ground.at, |round| round.then),
+        }
+    }
+
+    /// Its object is at `pose` now.
+    fn is_put(&mut self, ground: &Ground, pose: &TransformValue) {
+        if ground.planet.is_none() {
+            self.round = None;
+            return;
+        }
+        let round = Round {
+            ground: *ground,
+            world: DVec3::from_array(pose.position),
+            then: ground.at,
+        };
+        match &mut self.round {
+            Some(known) => **known = round,
+            known => *known = Some(Box::new(round)),
+        }
+    }
+
+    fn to_world(&self, space: DVec3) -> DVec3 {
+        let round = self.round.as_ref();
+        round.map_or(space, |round| round.ground.to_world(space))
+    }
 }
 
 /// Where an object stands in the world, and whether it has a parent.
@@ -612,7 +769,7 @@ fn stands(world: &World, object: Entity) -> Option<(TransformValue, bool)> {
 impl<'w> Walker<'w> {
     fn new(
         world: &World,
-        navigation: &Navigation,
+        navigation: &'w Navigation,
         instance: Entity,
         agent: &'w NavAgentComponent,
         owner: Entity,
@@ -624,14 +781,28 @@ impl<'w> Walker<'w> {
         }
         let speed = agent.speed(going.trip.running.unwrap_or(agent.running));
         let close = going.trip.stop_within.unwrap_or(agent.stop_within);
-        let body = navigation.body_index(&agent.body);
-        let size = body.map(|body| navigation.bodies[body].body);
-        let (radius, height) = size.map_or((0.3, 1.8), |b| (b.radius.into(), b.height.into()));
         let nowhere = TransformValue {
             position: [f64::NAN; 3],
             ..TransformValue::default()
         };
         let (pose, has_parent) = stands(world, owner).unwrap_or((nowhere, false));
+        let body = navigation.index_at(&agent.body, DVec3::from_array(pose.position));
+        going.change_ground(body);
+        let ground = body.map_or(&*LEVEL, |body| &navigation.bodies[body].ground);
+        let then = going.then(&pose, ground);
+        if going.round.is_some() || then.is_planet {
+            let stood = Round {
+                ground: *ground,
+                world: DVec3::from_array(pose.position),
+                then: then.at,
+            };
+            going.round = then.is_planet.then(|| Box::new(stood));
+        }
+        if let (None, Some(Goal::Point(point))) = (going.point, going.goal) {
+            going.point = Some(ground.to_space(point));
+        }
+        let size = body.map(|body| navigation.bodies[body].body);
+        let (radius, height) = size.map_or((0.3, 1.8), |b| (b.radius.into(), b.height.into()));
         Self {
             who: 0,
             seconds: 0.0,
@@ -645,14 +816,15 @@ impl<'w> Walker<'w> {
             going,
             pose,
             has_parent,
-            position: DVec3::from_array(pose.position),
+            ground,
+            position: on_its_ground(then, &pose),
             radius,
             height,
         }
     }
 
     /// As the others see it.
-    fn seen(&self) -> (One, Doing) {
+    fn seen(&self) -> (Seen, Doing) {
         let going = &*self.going;
         let one = One {
             mover: Mover {
@@ -661,9 +833,10 @@ impl<'w> Walker<'w> {
                 radius: self.radius,
                 gives_way: self.agent.avoids_others && going.crossing.is_none(),
             },
-            floor: self.position.y - going.lift,
+            floor: self.ground.height(self.position) - going.lift,
             height: self.height,
         };
+        let one = Seen::new(one, self.ground, self.position);
         let doing = Doing {
             is_going: going.goal.is_some(),
             stands_for: going.stands.then_some(going.aim),
@@ -674,8 +847,9 @@ impl<'w> Walker<'w> {
     /// See where it is, and how it came there.
     fn look(&mut self, navigation: &Navigation) {
         let going = &mut *self.going;
+        let ground = self.ground;
         going.velocity = going.before.map_or(DVec2::ZERO, |before| {
-            flat(self.position - before) / self.seconds
+            ground.along(self.position, self.position - before) / self.seconds
         });
         if going.before.replace(self.position).is_none() {
             // Not all of a crowd in the same frame.
@@ -686,14 +860,28 @@ impl<'w> Walker<'w> {
             && going.crossing.is_none()
         {
             let left = going.place.filter(|place| {
-                place.point + DVec3::Y * going.lift == self.position && mesh.is_valid(place.polygon)
+                // Through a planet's frame and back it is not the last digit.
+                let slack = if ground.planet.is_some() { 1e-5 } else { 0.0 };
+                let put = ground.over(*place, going.lift);
+                put.abs_diff_eq(self.position, slack) && mesh.is_valid(place.polygon)
             });
             // Where it was put, unless something else moved it.
             if left.is_none() {
-                going.place = place(mesh, going.place, self.position, self.height);
-            }
-            if let (None, Some(place)) = (left, going.place) {
-                going.lift = self.position.y - place.point.y;
+                let at = ground.grid.to_map(self.position);
+                let known = going.place.filter(|place| mesh.is_valid(place.polygon));
+                // It does not step over to the first ground that is there.
+                let is_early = known.is_none()
+                    && mesh.tile(TileKey::at(mesh.grid(), at)).is_none()
+                    && self.body.is_some_and(|body| {
+                        navigation.is_coming(body, self.position, self.position)
+                    });
+                going.place = None;
+                if !is_early {
+                    going.place = place(mesh, known, at, self.height);
+                }
+                if let Some(place) = going.place {
+                    going.lift = at.y - place.point.y;
+                }
             }
         }
     }
@@ -709,12 +897,16 @@ fn position(world: &World, object: Entity) -> Option<DVec3> {
     world_matrix_of(world, object).map(|matrix| matrix.w_axis.truncate())
 }
 
-/// Where on the navmesh `position` is, knowing where it was.
+/// Where on the navmesh `position` is, a place of its map, knowing where it
+/// was.
 fn place(mesh: &Navmesh, before: Option<Place>, position: DVec3, height: f64) -> Option<Place> {
     if let Some(before) = before.filter(|before| mesh.is_valid(before.polygon)) {
-        let moved = mesh.walk(before, position).place;
-        let off = moved.point - position;
-        if flat(off).length() < 0.05 && off.y.abs() < height {
+        let grid = mesh.grid();
+        let to = grid.beside(before.point, grid.to_space(position));
+        let moved = mesh.walk(before, to.unwrap_or(position)).place;
+        let aside = grid.way(position, moved.point).length();
+        let above = moved.point.y - position.y;
+        if aside < 0.05 && above.abs() < height {
             return Some(moved);
         }
     }
@@ -776,8 +968,27 @@ impl Everyone {
 }
 
 /// The agents with the characters that nothing here moves.
-fn crowd(world: &World, others: &mut Others, mut all: Vec<One>, seconds: f32) -> Crowd {
+fn crowd(
+    world: &World,
+    navigation: &Navigation,
+    others: &mut Others,
+    agents: &[Slot],
+    seconds: f32,
+) -> Crowd {
     profiling::profile_scope!("NPCs::Crowd");
+    let has_planets = !navigation.planets.all().is_empty();
+    let on_ball = |seen: &Seen| {
+        let on = seen.on.as_ref()?;
+        Some(OnBall {
+            ball: on.planet,
+            at: on.at,
+        })
+    };
+    let mut all: Vec<One> = agents.iter().map(|slot| slot.seen.one).collect();
+    let mut on: Vec<Option<OnBall>> = Vec::new();
+    if has_planets {
+        on.extend(agents.iter().map(|slot| on_ball(&slot.seen)));
+    }
     others.since += seconds;
     if others.since >= LOOK_AROUND {
         others.since = 0.0;
@@ -798,22 +1009,33 @@ fn crowd(world: &World, others: &mut Others, mut all: Vec<One>, seconds: f32) ->
         let Some(position) = position(world, owner) else {
             continue;
         };
-        let velocity = before.map_or(DVec2::ZERO, |before| {
-            flat(position - before) / f64::from(seconds)
+        let ground = navigation.planets.ground_at(position);
+        let position = ground.to_space(position);
+        let known = before.filter(|(planet, _)| *planet == ground.planet);
+        let velocity = known.map_or(DVec2::ZERO, |(_, before)| {
+            ground.along(position, position - before) / f64::from(seconds)
         });
-        *before = Some(position);
-        all.push(One {
+        *before = Some((ground.planet, position));
+        let one = One {
             mover: Mover {
                 position: flat(position),
                 velocity,
                 radius: 0.4,
                 gives_way: false,
             },
-            floor: position.y,
+            floor: ground.height(position),
             height: 1.8,
-        });
+        };
+        all.push(one);
+        if has_planets {
+            on.push(on_ball(&Seen::new(one, &ground, position)));
+        }
     }
-    Crowd::new(all)
+    if !has_planets {
+        return Crowd::new(all);
+    }
+    let grids = navigation.planets.all().iter().map(|planet| planet.grid());
+    Crowd::around(&grids.collect::<Vec<_>>(), all, &on)
 }
 
 /// Whether an object is moved here.
@@ -831,11 +1053,12 @@ type Event = (Entity, &'static str, Vec<DynValue>);
 /// What a step leaves to do with the world to itself.
 #[derive(Default)]
 struct Done {
-    /// Characters walk by themselves: which way, and how fast they can.
-    characters: Vec<(Entity, DVec2, f64)>,
+    /// Characters walk by themselves: which way in the world, and how fast
+    /// they can.
+    characters: Vec<(Entity, DVec3, f64)>,
     events: Vec<Event>,
     /// How each stands now, by its number, and how long it pauses.
-    turns: Vec<(usize, One, Doing, Pause)>,
+    turns: Vec<(usize, Seen, Doing, Pause)>,
 }
 
 /// Move some of the walkers.
@@ -911,26 +1134,47 @@ fn step(
             }
         };
         report(walker, &mut done.events);
-        let (mut one, doing) = walker.seen();
-        one.mover.velocity = walker.going.pace;
+        let ground = walker.ground;
+        // Those whose planet moved go along, whatever they do.
+        let then = |going: &Going| going.round.as_ref().map(|round| round.then);
+        let is_left = then(&walker.going).is_some_and(|then| then != ground.at);
+        let act = match act {
+            Act::Nothing if is_left && !walker.going.is_character && !walker.has_parent => {
+                Act::Place {
+                    at: walker.position,
+                    facing: DVec3::ZERO,
+                }
+            }
+            act => act,
+        };
+        let mut velocity = walker.going.pace;
         match act {
-            Act::Nothing => one.mover.velocity = DVec2::ZERO,
+            Act::Nothing => velocity = DVec2::ZERO,
             Act::Walk { velocity, speed } => {
-                done.characters.push((walker.owner, velocity, speed));
+                let way = ground.across(walker.position, velocity);
+                let way = match ground.planet {
+                    Some(_) => ground.at.rotation * way,
+                    None => way,
+                };
+                done.characters.push((walker.owner, way, speed));
             }
             Act::Place { at, facing } => {
-                one.mover.position = flat(at);
-                one.floor = at.y - walker.going.lift;
+                walker.position = at;
                 let most = walker.agent.turn_rate.max(0.0) * walker.still as f32;
-                let (object, has_parent) = (walker.owner, walker.has_parent);
-                let pose = put(world, object, walker.pose, has_parent, at, facing, most);
-                moves.push((object, pose));
+                let then = then(&walker.going).unwrap_or(ground.at);
+                let pose = ground.put(then, walker.pose, at, facing, most);
+                walker.going.is_put(ground, &pose);
+                walker.pose = pose;
+                moves.push((walker.owner, under_parent(world, walker, pose)));
             }
         }
-        let is_going = walker.going.goal.is_some() || one.mover.velocity != DVec2::ZERO;
+        let (mut one, doing) = walker.seen();
+        one.go(ground, velocity);
+        let is_going = walker.going.goal.is_some() || velocity != DVec2::ZERO;
         let mut pause = Pause::default();
         if !walker.going.is_character {
-            pause = turns.pause(walker.position, is_going.then_some(walker.speed));
+            let at = DVec3::from_array(walker.pose.position);
+            pause = turns.pause(at, is_going.then_some(walker.speed));
             if walker.going.crossing.is_some() {
                 pause.turn = pause.step;
             }
@@ -950,9 +1194,16 @@ fn aim(
 ) -> Step {
     let (who, seconds) = (walker.who, walker.seconds);
     let (speed, close) = (walker.speed, walker.close);
+    let (ground, position) = (walker.ground, walker.position);
     let going = &mut *walker.going;
+    let goal = going.point.filter(|_| !going.is_stage);
+    let goal = goal.unwrap_or(going.aim);
+    let is_coming = || match walker.body {
+        Some(body) => navigation.is_coming(body, position, goal),
+        None => navigation.is_arriving(),
+    };
     let Some(mesh) = walker.body.and_then(|body| navigation.mesh(body)) else {
-        if going.goal.is_some() && !navigation.is_arriving() {
+        if going.goal.is_some() && !is_coming() {
             going.end(Status::Failed(format!(
                 "the level has no navmesh for `{}`",
                 walker.agent.body
@@ -964,25 +1215,26 @@ fn aim(
         let way = crossing.to - crossing.from;
         crossing.done = (crossing.done + speed * seconds / way.length().max(0.01)).min(1.0);
         // Over a gap in an arc; up a ladder straight.
-        let aside = flat(way).length();
-        let arc = if aside > way.y.abs() {
+        let up = ground.up(crossing.from);
+        let rise = way.dot(up);
+        let level = way - up * rise;
+        let aside = level.length();
+        let arc = if aside > rise.abs() {
             (aside * 0.25).min(1.0)
         } else {
             0.0
         };
-        let mut at = crossing.from + way * crossing.done;
-        at.y += arc * 4.0 * crossing.done * (1.0 - crossing.done);
+        let at = crossing.from
+            + way * crossing.done
+            + up * (arc * 4.0 * crossing.done * (1.0 - crossing.done));
         if crossing.done >= 1.0 {
             going.crossing = None;
             going.place = None;
         }
-        return Step::Do(Act::Place {
-            at,
-            facing: flat(way),
-        });
+        return Step::Do(Act::Place { at, facing: level });
     }
     let Some(here) = going.place else {
-        if going.goal.is_some() && !navigation.is_arriving() && going.since >= LOOK_AGAIN {
+        if going.goal.is_some() && !is_coming() && going.since >= LOOK_AGAIN {
             going.end(Status::Failed(PathProblem::StartOffMesh.to_string()));
         }
         return Step::Do(Act::Nothing);
@@ -995,22 +1247,22 @@ fn aim(
                 let brakes = (1.4 * f64::from(walker.agent.acceleration.max(0.1)) * left).sqrt();
                 let slowing = (left / 0.3).min(brakes).clamp(0.3, speed.max(0.3));
                 let slowing = slowing.min(speed);
-                wanted = flat(to - here.point).normalize_or_zero() * slowing;
+                wanted = ground.grid.way(here.point, to).normalize_or_zero() * slowing;
                 // Around a goal others already stand on.
                 let near = left < walker.radius * 3.0 + close;
                 if going.slow >= 1.5 && (near || everyone.joins_others(who, going.aim)) {
-                    end_of_way(going);
+                    end_of_way(going, is_coming());
                 }
             }
             Onward::Cross { id, from, to } => {
-                if flat(from - here.point).length() > close {
-                    wanted = flat(from - here.point).normalize_or_zero() * speed;
+                let way = ground.along(from, from - ground.over(here, 0.0));
+                if way.length() > close {
+                    wanted = way.normalize_or_zero() * speed;
                 } else {
                     route.crossed();
-                    let up = DVec3::Y * going.lift;
                     going.crossing = Some(Crossing {
-                        from: walker.position,
-                        to: to + up,
+                        from: position,
+                        to: to + ground.up(to) * going.lift,
                         done: 0.0,
                     });
                     events.push((
@@ -1018,13 +1270,14 @@ fn aim(
                         LINK_USED,
                         vec![DynValue::U64(walker.owner.bits())],
                     ));
+                    let up = ground.up(from);
                     return Step::Do(Act::Place {
-                        at: walker.position,
-                        facing: flat(to - from),
+                        at: position,
+                        facing: (to - from).reject_from_normalized(up),
                     });
                 }
             }
-            Onward::There => end_of_way(going),
+            Onward::There => end_of_way(going, is_coming()),
         }
         if going.goal.is_none() {
             wanted = DVec2::ZERO;
@@ -1041,7 +1294,7 @@ fn step_on(
     here: Place,
     wanted: DVec2,
 ) -> Act {
-    let (who, seconds) = (walker.who, walker.seconds);
+    let (who, seconds, ground) = (walker.who, walker.seconds, walker.ground);
     let going = &mut *walker.going;
     let mut velocity = going.chosen;
     going.slow = patience(going.slow, going.velocity, wanted, seconds);
@@ -1061,10 +1314,10 @@ fn step_on(
         velocity = going.pace + (velocity - going.pace).clamp_length_max(most);
     }
     // Never over the rim, whoever pushes.
-    let to = here.point + DVec3::new(velocity.x, 0.0, velocity.y) * walker.still;
+    let to = ground.grid.stepped(here.point, velocity * walker.still);
     let moved = mesh.walk(here, to).place;
     // As fast as that took it: along a wall there is less of it left.
-    going.pace = flat(moved.point - here.point) / walker.still;
+    going.pace = ground.grid.way(here.point, moved.point) / walker.still;
     if going.is_character {
         return Act::Walk {
             velocity: going.pace,
@@ -1075,23 +1328,29 @@ fn step_on(
         return Act::Nothing;
     }
     going.place = Some(moved);
-    Act::Place {
-        at: moved.point + DVec3::Y * going.lift,
-        facing: if wanted == DVec2::ZERO {
-            DVec2::ZERO
-        } else {
-            velocity
-        },
-    }
+    going.turn(ground, here, moved);
+    let at = ground.over(moved, going.lift);
+    let facing = if wanted == DVec2::ZERO {
+        DVec3::ZERO
+    } else {
+        ground.across(ground.over(here, 0.0), velocity)
+    };
+    Act::Place { at, facing }
 }
 
 /// The way is walked: arrived, unless it only led near.
-fn end_of_way(going: &mut Going) {
+fn end_of_way(going: &mut Going, is_coming: bool) {
     // Following, a new way is on its way when the target has moved on.
     if going.search.is_some() {
         return;
     }
     let near = going.route.as_ref().is_some_and(|route| route.path.partial);
+    if near && is_coming || !near && going.is_stage {
+        // The rest of the way may be there in a moment, and there is a next
+        // part of it.
+        (going.route, going.since) = (None, LOOK_AGAIN);
+        return;
+    }
     going.stands = true;
     going.end(if near {
         Status::Failed("there is no way there".into())
@@ -1115,34 +1374,30 @@ fn report(walker: &mut Walker, events: &mut Vec<Event>) {
     }
 }
 
-/// The transform, under its parent, that puts an object that stands at `pose`
-/// at `at`, turned by at most `most` degrees to `facing`.
-fn put(
-    world: &World,
-    object: Entity,
-    mut pose: TransformValue,
-    has_parent: bool,
-    at: DVec3,
-    facing: DVec2,
-    most: f32,
-) -> TransformValue {
-    pose.position = at.to_array();
-    if facing.length() > 0.01 {
-        let wanted = (-facing.x).atan2(-facing.y).to_degrees() as f32;
-        let turn = (wanted - pose.rotation[1] + 180.0).rem_euclid(360.0) - 180.0;
-        pose.rotation[1] += turn.clamp(-most, most);
+/// The transform, under its parent, of the object of `walker` at `pose`.
+fn under_parent(world: &World, walker: &Walker, pose: TransformValue) -> TransformValue {
+    if walker.has_parent {
+        local_for_entity(world, walker.owner, pose)
+    } else {
+        pose
     }
-    if has_parent {
-        pose = local_for_entity(world, object, pose);
-    }
-    pose
+}
+
+fn write(world: &World, object: Entity, pose: TransformValue, has_parent: bool) {
+    let pose = if has_parent {
+        local_for_entity(world, object, pose)
+    } else {
+        pose
+    };
+    write_transforms(world, &[(object, pose)]);
 }
 
 /// Ask a character to walk.
-fn walk(world: &mut World, owner: Entity, velocity: DVec2, speed: f64) {
+fn walk(world: &mut World, owner: Entity, velocity: DVec3, speed: f64) {
     if velocity.length() < 0.01 || speed <= 0.0 {
         return;
     }
+    let share = velocity / speed;
     let mut set = |property: &str, value: serde_json::Value| {
         if let Err(error) = set_component_property(world, owner, CHARACTER, 0, property, value) {
             tracing::warn!("nav agent: {CHARACTER}.{property}: {error}");
@@ -1151,8 +1406,7 @@ fn walk(world: &mut World, owner: Entity, velocity: DVec2, speed: f64) {
     // The character walks at its own speed: this one's, while it is sent
     // somewhere.
     set("walk_speed", json!(speed));
-    let share = velocity / speed;
-    set("world_input", json!([share.x, 0.0, share.y]));
+    set("world_input", json!(share.to_array()));
 }
 
 fn flat(at: DVec3) -> DVec2 {

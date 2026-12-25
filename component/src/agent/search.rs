@@ -14,13 +14,19 @@ use rayon::iter::{ParallelBridge, ParallelIterator};
 
 use super::{FOLLOW, Goal, Going, Status, Walker, position};
 use crate::budget::Part;
-use crate::navigation::Navigation;
+use crate::navigation::{ForBody, Navigation, REACH};
 
 /// How many polygons a search looks at before another has its turn.
 const SEARCH_AT_ONCE: usize = 1024;
 /// Seconds between looking for a better way while the level or the target
 /// moves.
 pub(super) const LOOK_AGAIN: f32 = 0.5;
+/// A way further than ground is built goes in stages of so many metres, and
+/// less by so many where nobody can stand. The next is looked for when so much
+/// is left of one.
+const STAGE: f64 = 512.0;
+const STEP_BACK: f64 = 32.0;
+const NEXT_STAGE: f64 = 256.0;
 /// The same once the way being walked is gone: the ground on it was dug.
 const LOOK_AGAIN_LOST: f32 = 0.05;
 /// The same when the ground changed, but not where the way leads: there may be
@@ -53,7 +59,7 @@ pub(super) fn search(
     world: &World,
     navigation: &Navigation,
     shared: &mut Shared,
-    walkers: &mut [Walker],
+    walkers: &mut [Vec<Walker>],
     seconds: f32,
 ) {
     profiling::profile_scope!("NPCs::Paths");
@@ -62,7 +68,7 @@ pub(super) fn search(
         known.age < LOOK_AGAIN_ELSEWHERE
     });
     let mut due = Vec::new();
-    for walker in walkers {
+    for walker in walkers.iter_mut().flatten() {
         walker.going.since += walker.seconds as f32;
         let Some(body) = walker.body else {
             continue;
@@ -143,15 +149,21 @@ fn search_due(
     let going = &mut *walker.going;
     let goal = going.goal.filter(|_| going.crossing.is_none())?;
     let mesh = navigation.mesh(walker.body?)?;
+    let ground = walker.ground;
     let target = match goal {
-        Goal::Point(point) => Some(point),
-        Goal::Object(object) => position(world, object),
+        Goal::Point(point) => going.point.or(Some(ground.to_space(point))),
+        Goal::Object(object) => position(world, object).map(|at| ground.to_space(at)),
     };
     let Some(target) = target else {
         going.search = None;
         return None;
     };
-    let moved = target.distance(going.aim) > FOLLOW;
+    let is_far = ground.is_far(walker.position, target);
+    let moved = if is_far && going.is_stage {
+        ground.grid.around_to(walker.position, going.aim) < NEXT_STAGE
+    } else {
+        is_far != going.is_stage || target.distance(going.aim) > FOLLOW
+    };
     let changed = going.revision != mesh.revision();
     let route = going.route.as_ref();
     let wait = if changed && (lost || route.is_some_and(|route| route.is_stale(mesh))) {
@@ -169,15 +181,52 @@ fn search_due(
 
 fn begin_search(navigation: &Navigation, walker: &mut Walker, to: DVec3) {
     let going = &mut *walker.going;
-    let Some(body) = walker.body.and_then(|body| navigation.bodies.get(body)) else {
+    let Some((number, body)) = (walker.body).zip(walker.body.map(|body| &navigation.bodies[body]))
+    else {
         return;
     };
-    (going.since, going.aim, going.revision) = (0.0, to, body.mesh.revision());
-    match body.search(walker.position, to) {
-        Ok(search) => going.search = Some(Box::new(search)),
-        Err(_) if navigation.is_arriving() => {}
-        Err(problem) => going.end(Status::Failed(problem.to_string())),
+    (going.since, going.revision) = (0.0, body.mesh.revision());
+    let is_coming = || navigation.is_coming(number, walker.position, to);
+    if !walker.ground.is_far(walker.position, to) {
+        match body.search_in_space(walker.position, to) {
+            Ok(search) => {
+                (going.search, going.aim) = (Some(Box::new(search)), to);
+                going.is_stage = false;
+                return;
+            }
+            Err(_) if is_coming() => {}
+            Err(problem) => return going.end(Status::Failed(problem.to_string())),
+        }
     }
+    // As far as there is ground to go on, until there is more of it.
+    going.is_stage = true;
+    let on_planet = body.planet().is_some();
+    let way = on_planet.then(|| stage(body, walker.position, to));
+    match way.flatten() {
+        Some((at, search)) => (going.search, going.aim) = (Some(Box::new(search)), at),
+        None if is_coming() => going.aim = walker.position,
+        None => going.end(Status::Failed("there is no way there".into())),
+    }
+}
+
+/// Where to go first on a planet when `goal` is out of reach yet: as far along the straight
+/// way there as there is ground to go on.
+fn stage(body: &ForBody, from: DVec3, goal: DVec3) -> Option<(DVec3, Search)> {
+    let (mesh, grid) = (&body.mesh, body.mesh.grid());
+    let start = mesh.nearest(grid.to_map(from), REACH, body.body.height.into())?;
+    let (ahead, far) = (goal.normalize(), grid.around_to(from, goal));
+    let first = Some(far.min(STAGE));
+    let mut all = std::iter::successors(first, |metres| {
+        Some(metres - STEP_BACK).filter(|&metres| metres > 0.0)
+    });
+    all.find_map(|metres| {
+        let at = from.normalize().slerp(ahead, metres / far) * from.length();
+        let place = mesh.nearest(grid.to_map(at), REACH * 2.0, f64::INFINITY)?;
+        mesh.is_joined(start, place).then(|| {
+            let search = Search::between(mesh, start, place);
+            (grid.to_space(place.point), search)
+        })
+    })
 }
 
 /// The search when it found a way, `None` in its place when the way it found

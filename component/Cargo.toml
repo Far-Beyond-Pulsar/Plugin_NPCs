@@ -28,6 +28,8 @@ pulsar_scene_model = { workspace = true }
 pulsar_class = { workspace = true }
 # The ground of a terrain, whoever's it is.
 pulsar_solids = { workspace = true }
+# Which way is up: around a planet it is away from its middle.
+pulsar_gravity = { workspace = true }
 engine_state = { workspace = true }
 engine_fs = { workspace = true }
 # The triangles a level shows (`content_triangles`), without the renderer.

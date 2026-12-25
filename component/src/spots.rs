@@ -5,13 +5,14 @@
 //! asked for and there is a way to it. Few are looked at closely, so asking
 //! costs about as much as a few looks of its senses.
 
-use glam::{DMat4, DVec3};
+use glam::DVec3;
 use npcs_nav::Path;
 use physics_api::world as physics;
 use pulsar_scenedb::{Entity, World};
 
 use crate::agent::{Goal, NavAgentComponent};
 use crate::navigation::{self, REACH};
+use crate::planets::way_around;
 use crate::senses;
 
 /// Places tried, and those of them a way is looked for.
@@ -57,12 +58,12 @@ pub fn find(
     profiling::profile_scope!("NPCs::FindSpot");
     let navigation = navigation::of(world).ok_or("the level has no navmesh")?;
     let navigation = navigation.read();
+    let here = senses::place(world, npc).ok_or("the NPC is not in the level")?;
     let body = navigation
-        .body(&agent.body)
+        .body_at(&agent.body, here)
         .ok_or("the project has no such body")?;
     let (mesh, height) = (&body.mesh, f64::from(body.body.height));
-    let here = senses::place(world, npc).ok_or("the NPC is not in the level")?;
-    let start = mesh
+    let start = body
         .nearest(here, REACH, height)
         .ok_or("the NPC is not on the navmesh")?;
 
@@ -81,6 +82,7 @@ pub fn find(
     let there = there.unwrap_or(here);
     let now = there.distance(here);
 
+    let up_around = navigation.planets.up(around);
     let turn = random(seed);
     let mut places: Vec<_> = (0..TRIED)
         .filter_map(|n| {
@@ -91,11 +93,11 @@ pub fn find(
                 let golden = 0.618_033_988_749_895;
                 ((n as f64 + 0.5) / TRIED as f64, turn + n as f64 * golden)
             };
-            let turned = DMat4::from_rotation_y(angle * std::f64::consts::TAU);
-            let at = around + turned.transform_vector3(DVec3::X * range * part.sqrt());
-            let place = mesh.nearest(at, HERE, range.max(height))?;
-            (place.point.distance(here) > HERE && mesh.is_joined(start, place))
-                .then_some(place.point)
+            let way = way_around(up_around, angle * std::f64::consts::TAU);
+            let place =
+                body.nearest(around + way * range * part.sqrt(), HERE, range.max(height))?;
+            let at = body.place(place);
+            (at.distance(here) > HERE && mesh.is_joined(start, place)).then_some(at)
         })
         .collect();
     match want {
@@ -114,7 +116,7 @@ pub fn find(
         }
     }
 
-    let up = DVec3::Y;
+    let up = |at: DVec3| navigation.planets.up(at);
     let (eyes, chest) = senses::heights(world, Some(npc));
     let (their_eyes, their_chest) = senses::heights(world, other);
     let ignore = [npc, other.unwrap_or(npc)];
@@ -123,17 +125,18 @@ pub fn find(
     let is_right = |place: DVec3| match want {
         Want::Any | Want::Away(_) => true,
         Want::Hidden(_) => {
-            let from = there + up * their_eyes;
+            let (from, up) = (there + up(there) * their_eyes, up(place));
             !clear(from, place + up * eyes) && !clear(from, place + up * chest)
         }
-        Want::View(_) => clear(place + up * eyes, there + up * their_chest),
+        Want::View(_) => clear(place + up(place) * eyes, there + up(there) * their_chest),
     };
     let berth = match want {
         Want::Hidden(_) | Want::Away(_) => BERTH.min(now * 0.5),
         Want::Any | Want::View(_) => 0.0,
     };
     let is_good_way = |way: &Path| {
-        let corners: Vec<DVec3> = way.points.iter().map(|corner| corner.point).collect();
+        let corners = way.points.iter().map(|corner| body.to_world(corner.point));
+        let corners: Vec<DVec3> = corners.collect();
         !way.partial && way.length <= range * DETOUR && nearest(there, &corners) >= berth
     };
     places

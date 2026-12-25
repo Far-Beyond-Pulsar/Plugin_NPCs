@@ -342,6 +342,7 @@ impl Shown {
             bodies: now
                 .bodies
                 .iter()
+                .filter(|body| body.planet().is_none())
                 .map(|body| {
                     (
                         body.name.clone(),

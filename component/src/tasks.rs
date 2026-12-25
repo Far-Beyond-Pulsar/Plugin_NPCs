@@ -17,6 +17,7 @@ use pulsar_world_registry::{component_id_for_class, queue_component_event};
 
 use crate::agent::{self, Goal, NavAgentComponent, Status, Trip};
 use crate::controller::{AiControllerComponent, BEHAVIOR_EVENT};
+use crate::planets::{Ups, turn_to};
 use crate::route::PatrolRouteComponent;
 use crate::scripts;
 use crate::spots::{self, Want};
@@ -174,13 +175,12 @@ fn go_on(
                 return Some(false);
             };
             let way = to - DVec3::from_array(pose.position);
-            if way.x.hypot(way.z) < 0.01 {
+            let up = Ups::of(game.world).at(DVec3::from_array(pose.position));
+            if way.reject_from_normalized(up).length() < 0.01 {
                 return Some(true);
             }
-            let wanted = (-way.x).atan2(-way.z).to_degrees() as f32;
-            let turn = (wanted - pose.rotation[1] + 180.0).rem_euclid(360.0) - 180.0;
             let rate = own_agent(game).map_or(540.0, |(_, agent)| agent.turn_rate.max(1.0));
-            pose.rotation[1] += turn.clamp(-rate * seconds as f32, rate * seconds as f32);
+            let turn = turn_to(&mut pose, up, way, rate * seconds as f32);
             if turn.abs() > 0.01 {
                 set_world_transform(game.world, game.owner, pose);
             }

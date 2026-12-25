@@ -1,5 +1,7 @@
 //! Who walks, and the grid their tiles are built on.
 
+use crate::ball::Ball;
+
 /// The size and abilities of something that walks. A navmesh is built for one.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Body {
@@ -38,6 +40,8 @@ pub struct Grid {
     pub radius: u16,
     pub height: u16,
     pub step: u16,
+    /// The ball it goes round; `None` for flat ground.
+    pub ball: Option<Ball>,
 }
 
 impl Grid {
@@ -54,6 +58,7 @@ impl Grid {
             radius: cells(body.radius, cell),
             height: cells(body.height, rise).max(3),
             step: (body.step / rise + 1e-3).floor().clamp(0.0, 1000.0) as u16,
+            ball: None,
         }
     }
 

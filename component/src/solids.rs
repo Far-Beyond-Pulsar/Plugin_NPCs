@@ -21,8 +21,11 @@ pub const COLLIDER: &str = "ColliderComponent";
 const RIGID_BODY: &str = "RigidBodyComponent";
 const CHARACTER: &str = "CharacterControllerComponent";
 
-/// How closely round shapes are followed.
+/// How closely round shapes are followed: how many metres off one may be, and
+/// between how many sides.
+const OFF: f32 = 0.03;
 const SIDES: u32 = 16;
+const MOST_SIDES: u32 = 256;
 
 /// FNV-1a: the same on every machine and in every version, as a stamp in a
 /// file has to be.
@@ -124,7 +127,7 @@ impl Collider {
             "Cone" => turned(&[(0.0, -half), (radius, -half), (0.0, half)]),
             "Sphere" | "Capsule" => {
                 let half = if self.shape == "Sphere" { 0.0 } else { half };
-                let quarter = SIDES / 4;
+                let quarter = sides(radius) / 4;
                 let arc = |i: u32| {
                     let (sin, cos) =
                         (i as f32 / quarter as f32 * std::f32::consts::FRAC_PI_2).sin_cos();
@@ -153,22 +156,31 @@ fn side(bit: u32) -> f32 {
     if bit == 0 { -1.0 } else { 1.0 }
 }
 
+/// How many sides stand for a circle: none is far inside it, however large.
+fn sides(radius: f32) -> u32 {
+    let half = (1.0 - OFF / radius.max(1.0)).acos();
+    let sides = (std::f32::consts::PI / half).ceil() as u32;
+    sides.next_multiple_of(4).clamp(SIDES, MOST_SIDES)
+}
+
 /// The surface that `profile` (distance from the Y axis, height), from the
 /// bottom up, makes when it is turned around the axis.
 fn turned(profile: &[(f32, f32)]) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+    let widest = profile.iter().map(|&(radius, _)| radius);
+    let sides = sides(widest.fold(0.0, f32::max));
     let mut vertices = Vec::new();
     for &(radius, height) in profile {
-        for i in 0..SIDES {
-            let (sin, cos) = (i as f32 / SIDES as f32 * std::f32::consts::TAU).sin_cos();
+        for i in 0..sides {
+            let (sin, cos) = (i as f32 / sides as f32 * std::f32::consts::TAU).sin_cos();
             vertices.push(Vec3::new(cos * radius, height, sin * radius));
         }
     }
     let mut triangles = Vec::new();
     for ring in 1..profile.len() as u32 {
-        for i in 0..SIDES {
-            let next = (i + 1) % SIDES;
-            let (a, b) = ((ring - 1) * SIDES + i, (ring - 1) * SIDES + next);
-            let (c, d) = (ring * SIDES + i, ring * SIDES + next);
+        for i in 0..sides {
+            let next = (i + 1) % sides;
+            let (a, b) = ((ring - 1) * sides + i, (ring - 1) * sides + next);
+            let (c, d) = (ring * sides + i, ring * sides + next);
             triangles.extend([[a, c, b], [b, c, d]]);
         }
     }
@@ -309,6 +321,15 @@ pub fn stamp(solid: &Solid) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_large_ball_is_as_round_as_a_small_one() {
+        for radius in [0.5, 8.0, 40.0] {
+            let half = std::f32::consts::PI / sides(radius) as f32;
+            assert!(radius * (1.0 - half.cos()) <= OFF * 1.01, "{radius}");
+        }
+        assert_eq!((sides(0.5), sides(1.0e6)), (SIDES, MOST_SIDES));
+    }
 
     /// Every shape is closed, faces outwards and has the size it says.
     #[test]

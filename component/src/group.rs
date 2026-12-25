@@ -14,6 +14,7 @@ use pulsar_scenedb::{Entity, World};
 use crate::agent::{self, NavAgentComponent};
 use crate::controller::AiControllerComponent;
 use crate::navigation;
+use crate::planets::{Ups, way_around};
 use crate::senses;
 use crate::spots::{self, Want, random};
 
@@ -113,7 +114,7 @@ fn place(
         let at = found.unwrap_or_else(|_| {
             let angle = random(seed) * std::f64::consts::TAU;
             let away = range * random(seed).sqrt();
-            here + DVec3::new(angle.cos() * away, 0.0, angle.sin() * away)
+            here + way_around(Ups::of(world).at(here), angle) * away
         });
         let nearest = taken.iter().map(|other| other.distance(at));
         let apart = nearest.fold(f64::INFINITY, f64::min);

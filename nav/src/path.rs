@@ -7,6 +7,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 
 use glam::DVec3;
 
+use crate::body::Grid;
 use crate::mesh::{Navmesh, Place, PolygonId, flat};
 use crate::ways::Ways;
 
@@ -42,9 +43,12 @@ impl Costs {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Waypoint {
+    /// In space ([`crate::ball`]).
     pub point: DVec3,
     /// From here to the next point, by this crossing instead of walking.
     pub crossing: Option<u64>,
+    /// Metres from here to the end of the path.
+    pub left: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -70,7 +74,7 @@ pub enum PathProblem {
 }
 
 /// A way out of a polygon: which, its two ends (where a crossing starts and
-/// lands), and the crossing it is.
+/// lands) in space, and the crossing it is.
 pub(crate) type Opening = (PolygonId, [DVec3; 2], Option<u64>);
 
 #[derive(Clone, Copy, PartialEq)]
@@ -129,6 +133,7 @@ const NEAR_AND_FAR: [f64; 2] = [50.0, 200.0];
 
 struct Reached {
     cost: f64,
+    /// In space.
     at: DVec3,
     from: Option<Opening>,
     closed: bool,
@@ -139,6 +144,9 @@ struct Reached {
 pub struct Search {
     start: Place,
     goal: Place,
+    /// The two in space.
+    ends: [DVec3; 2],
+    grid: Grid,
     /// There is no way to the goal asked for: this one is as near as it gets.
     partial: bool,
     /// What a metre still to go counts for.
@@ -151,7 +159,7 @@ pub struct Search {
 
 impl Search {
     /// `reach` metres sideways and `rise` up or down is how far the two ends
-    /// may be from the ground.
+    /// may be from the ground. Both are in space.
     pub fn new(
         mesh: &Navmesh,
         from: DVec3,
@@ -160,10 +168,10 @@ impl Search {
         rise: f64,
     ) -> Result<Self, PathProblem> {
         let start = mesh
-            .nearest(from, reach, rise)
+            .nearest(mesh.grid().to_map(from), reach, rise)
             .ok_or(PathProblem::StartOffMesh)?;
         let goal = mesh
-            .nearest(to, reach, rise)
+            .nearest(mesh.grid().to_map(to), reach, rise)
             .ok_or(PathProblem::GoalOffMesh)?;
         Ok(Self::between(mesh, start, goal))
     }
@@ -172,17 +180,21 @@ impl Search {
         let instead = mesh.instead_of(goal, start);
         let goal = instead.unwrap_or(goal);
         let [near, far] = NEAR_AND_FAR;
-        let apart = start.point.distance(goal.point);
+        let grid = mesh.grid();
+        let ends = [start, goal].map(|end| grid.to_space(end.point));
+        let apart = grid.distance(ends[0], ends[1]);
         let eager = 1.0 + EAGER * ((apart - near) / (far - near)).clamp(0.0, 1.0);
         let first = Reached {
             cost: 0.0,
-            at: start.point,
+            at: ends[0],
             from: None,
             closed: false,
         };
         Self {
             start,
             goal,
+            ends,
+            grid: *grid,
             partial: instead.is_some(),
             ahead: mesh.costs().least() * eager,
             reached: [(start.polygon, first)].into_iter().collect(),
@@ -235,28 +247,35 @@ impl Search {
         let costs = mesh.costs();
         let worth = |id| costs.of(mesh.ground(id).unwrap_or_default());
         let ground = worth(id);
+        let (grid, goal) = (mesh.grid(), self.ends[1]);
         for link in mesh.links(id) {
             let entered = worth(link.to);
             if Some(link.to) == came_from && link.crossing.is_none() || entered.is_infinite() {
                 continue;
             }
+            let opening = if grid.ball.is_none() {
+                link.opening
+            } else {
+                link.opening.map(|end| grid.to_space(end))
+            };
             let (next, spent) = match link.crossing {
                 Some((_, worth)) => (
-                    link.opening[1],
-                    at.distance(link.opening[0]) * ground + f64::from(worth.max(0.0)),
+                    opening[1],
+                    grid.distance(at, opening[0]) * ground + f64::from(worth.max(0.0)),
                 ),
                 None => {
-                    let through = toward(link.opening, at, self.goal.point);
-                    (through, at.distance(through) * ground)
+                    let through = grid.toward(opening, at, goal);
+                    (through, grid.distance(at, through) * ground)
                 }
             };
             let mut total = cost + spent;
-            let mut left = next.distance(self.goal.point) * self.ahead;
+            let away = grid.distance(next, goal);
+            let mut left = away * self.ahead;
             if link.to == self.goal.polygon {
-                total += next.distance(self.goal.point) * entered;
+                total += away * entered;
                 left = 0.0;
             } else if let Some(onward) = ways.from(link.to) {
-                left = (next.distance(onward.at) * entered + onward.left) / (1.0 + EAGER);
+                left = (grid.distance(next, onward.at) * entered + onward.left) / (1.0 + EAGER);
             }
             let known = self.reached.get(&link.to);
             if known.is_some_and(|known| known.closed || known.cost <= total) {
@@ -268,7 +287,7 @@ impl Search {
                 Reached {
                     cost: total,
                     at: next,
-                    from: Some((id, link.opening, crossing)),
+                    from: Some((id, opening, crossing)),
                     closed: false,
                 },
             );
@@ -288,8 +307,8 @@ impl Search {
     /// Of all that was reached, the polygon that comes nearest the goal.
     fn closest(&self, mesh: &Navmesh) -> PolygonId {
         let away = |&id: &PolygonId| {
-            let point = mesh.on_polygon(id, flat(self.goal.point));
-            point.map_or(f64::MAX, |point| point.distance_squared(self.goal.point))
+            let point = mesh.nearest_on(id, self.ends[1]);
+            point.map_or(f64::MAX, |point| point.distance_squared(self.ends[1]))
         };
         let reached = self.reached.keys().map(|id| (away(id), *id));
         reached
@@ -303,7 +322,7 @@ impl Search {
         let last = self.last?;
         let reached = self.reached.get(&last)?;
         let left = match ways.from(last) {
-            Some(onward) => reached.at.distance(onward.at) + onward.left,
+            Some(onward) => self.grid.distance(reached.at, onward.at) + onward.left,
             None if last == self.goal.polygon => 0.0,
             None => return None,
         };
@@ -335,17 +354,17 @@ impl Search {
         }
         over.dedup_by_key(|polygon| polygon.slot);
         // Without a way there, as near as the ground leads.
-        let nearest = || mesh.on_polygon(last, flat(self.goal.point));
+        let nearest = || mesh.nearest_on(last, self.ends[1]);
         let end = if there {
-            self.goal.point
+            self.ends[1]
         } else {
             nearest().unwrap_or(self.reached[&last].at)
         };
-        let points = string(mesh, self.start.point, &openings, end);
+        let points = string(mesh, self.ends[0], &openings, end);
         let walked = points.windows(2).filter(|pair| pair[0].crossing.is_none());
         Ok(Path {
             length: walked
-                .map(|pair| pair[0].point.distance(pair[1].point))
+                .map(|pair| mesh.grid().distance(pair[0].point, pair[1].point))
                 .sum(),
             points,
             partial: self.partial || !there,
@@ -356,14 +375,16 @@ impl Search {
 
 /// The shortest line from `start` through `openings` to `end`.
 fn string(mesh: &Navmesh, start: DVec3, openings: &[Opening], end: DVec3) -> Vec<Waypoint> {
+    let grid = mesh.grid();
     let mut points = vec![Waypoint {
         point: start,
         crossing: None,
+        left: 0.0,
     }];
     let mut walk = Vec::new();
     for &(from, [a, b], crossing) in openings {
         if let Some(id) = crossing {
-            pull(&mut points, &walk, a);
+            pull(grid, &mut points, &walk, a);
             walk.clear();
             if let Some(start) = points.last_mut() {
                 start.crossing = Some(id);
@@ -371,47 +392,42 @@ fn string(mesh: &Navmesh, start: DVec3, openings: &[Opening], end: DVec3) -> Vec
             points.push(Waypoint {
                 point: b,
                 crossing: None,
+                left: 0.0,
             });
             continue;
         }
         // Left and right as seen from inside the polygon being left.
-        let inside = mesh.centre(from).unwrap_or(a);
-        let turn = (flat(a) - flat(inside)).perp_dot(flat(b) - flat(inside));
+        let inside = mesh.centre(from).map_or(a, |centre| grid.to_space(centre));
+        let turn = grid.turn(inside, a, b);
         walk.push(if turn > 0.0 { [b, a] } else { [a, b] });
     }
-    pull(&mut points, &walk, end);
+    pull(grid, &mut points, &walk, end);
+    let mut next: Option<(DVec3, f64)> = None;
+    for point in points.iter_mut().rev() {
+        point.left = next.map_or(0.0, |(at, left)| left + grid.distance(point.point, at));
+        next = Some((point.point, point.left));
+    }
     points
-}
-
-/// The point of an opening nearest the straight line from `at` to `goal`.
-fn toward(opening: [DVec3; 2], at: DVec3, goal: DVec3) -> DVec3 {
-    let (a, b) = (flat(opening[0]), flat(opening[1]));
-    let (from, along) = (flat(at), flat(goal) - flat(at));
-    let side = b - a;
-    let turn = side.perp_dot(along);
-    let t = if turn.abs() > 1e-9 {
-        (from - a).perp_dot(along) / turn
-    } else {
-        (from - a).dot(side) / side.length_squared().max(1e-12)
-    };
-    opening[0].lerp(opening[1], t.clamp(0.0, 1.0))
 }
 
 /// Pull a string through `openings` (left end, right end) from the last of
 /// `points` to `end`, and add its corners.
-fn pull(points: &mut Vec<Waypoint>, openings: &[[DVec3; 2]], end: DVec3) {
+fn pull(grid: &Grid, points: &mut Vec<Waypoint>, openings: &[[DVec3; 2]], end: DVec3) {
     let Some(first) = points.last().map(|waypoint| waypoint.point) else {
         return;
     };
     let gate = |i: usize| openings.get(i).copied().unwrap_or([end, end]);
-    let turn =
-        |apex: DVec3, a: DVec3, b: DVec3| (flat(a) - flat(apex)).perp_dot(flat(b) - flat(apex));
-    let same = |a: DVec3, b: DVec3| flat(a).distance_squared(flat(b)) < 1e-8;
+    let turn = |apex, a, b| grid.turn(apex, a, b);
+    let same = |a: DVec3, b: DVec3| match grid.ball {
+        None => flat(a).distance_squared(flat(b)) < 1e-8,
+        Some(_) => a.distance_squared(b) < 1e-8,
+    };
     let mut add = |point: DVec3| {
         if points.last().is_none_or(|last| !same(last.point, point)) {
             points.push(Waypoint {
                 point,
                 crossing: None,
+                left: 0.0,
             });
         }
     };

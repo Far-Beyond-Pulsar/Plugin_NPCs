@@ -21,7 +21,7 @@ use glam::{DMat4, DVec3, Vec3};
 use npcs_nav::build::{self, BuildError, Solid};
 use npcs_nav::file::{self, BuiltTile};
 use npcs_nav::sight::Screen;
-use npcs_nav::{Body, Columns, Grid, TileKey};
+use npcs_nav::{Columns, Grid, TileKey};
 use parking_lot::{Mutex, RwLock};
 use pulsar_class::replication::has_authority;
 use pulsar_scene_model::attachments::{self, ComponentOwner};
@@ -32,10 +32,11 @@ use pulsar_solids::Region;
 use pulsar_world_registry::component_id_for_class;
 use rayon::prelude::*;
 
-use crate::agent::NavAgentComponent;
+use crate::agent::{self, NavAgentComponent};
 use crate::components::{NavmeshComponent, NavmeshPath};
 use crate::ground::{Ground, Reader};
-use crate::navigation::{self, Built, Navigation, NavigationHere, Place, touches};
+use crate::navigation::{self, Built, Covered, For, ForBody, Navigation, NavigationHere, touches};
+use crate::planets::Planets;
 use crate::solids::{self, COLLIDER, Collider, Hash};
 
 /// A change waits this long for the next one, so a drag is not built at
@@ -48,8 +49,10 @@ const LONGEST_WAIT: Duration = Duration::from_secs(30);
 /// How long a game waits for them before it checks its saved tiles: one that
 /// lacks a collider would be built again without it.
 const WAIT_FOR_MESHES: Duration = Duration::from_secs(10);
-/// Tiles one task builds; the next task takes in what changed meanwhile.
+/// Tiles one task builds; the next task takes in what changed meanwhile, and
+/// on planets which are nearest now.
 const BATCH: usize = 512;
+const FEW: usize = 128;
 /// A navmesh that fits the level reaches this far from what has a collider,
 /// and in steps this large, metres: it is seldom that it has to grow.
 const ROOM: DVec3 = DVec3::new(1.0, 3.0, 1.0);
@@ -58,6 +61,18 @@ const FIT_STEP: DVec3 = DVec3::new(32.0, 8.0, 32.0);
 /// object: what lies further is for one of its own.
 const AROUND_NPC: DVec3 = DVec3::new(96.0, 96.0, 96.0);
 const FARTHEST: DVec3 = DVec3::new(1024.0, 4096.0, 1024.0);
+/// On a planet a navmesh covers what is so near to an NPC, and to the straight
+/// way to where it goes; to the first part of that when it is further
+/// than `FAR_TO_GO`.
+const AROUND_WALKER: f64 = 64.0;
+const AROUND_WAY: f64 = 32.0;
+pub(crate) const FAR_TO_GO: f64 = 1024.0;
+const FIRST_PART: f64 = 768.0;
+/// What is so much further off than that is let go again, metres.
+const LET_GO: f64 = 64.0;
+/// NPCs are looked at by the cube they are in, metres: one that walks changes
+/// what is covered only now and then.
+const CUBE: f64 = 32.0;
 /// Metres below which, and above which, there is no ground.
 const BOTTOMLESS: f64 = 1.0e9;
 /// How often it is looked at where the NPCs on terrain are.
@@ -68,6 +83,9 @@ const REVISION: u8 = 1;
 struct Known {
     collider: Collider,
     owner: Entity,
+    /// In the world, and in the frame of the planet it is on, if any.
+    placed: DMat4,
+    planet: Option<Entity>,
     at: DMat4,
     shown: Option<Arc<Vec<[Vec3; 3]>>>,
     /// `None` while its object shows nothing.
@@ -88,13 +106,45 @@ impl Known {
         });
     }
 
-    fn bounds(&self) -> Option<(DVec3, DVec3)> {
-        self.solid.as_ref().map(|&(_, _, low, high)| (low, high))
+    fn bounds(&self) -> Option<Touched> {
+        let (_, _, low, high) = self.solid.as_ref()?;
+        Some((self.planet, *low, *high))
+    }
+
+    /// Whether it stands elsewhere on its ground now that it is at `placed`.
+    fn is_moved(&mut self, planets: &Planets, placed: DMat4) -> bool {
+        self.placed = placed;
+        let (planet, at) = on_ground(planets, placed);
+        // On a planet that turns nothing stays the same to the last bit.
+        let stays = match planet {
+            None => at == self.at,
+            Some(_) => {
+                let turned = |axis: usize| self.at.col(axis).distance(at.col(axis));
+                (0..3).all(|axis| turned(axis) < 1e-5) && turned(3) < 1e-3
+            }
+        };
+        if planet == self.planet && stays {
+            return false;
+        }
+        (self.planet, self.at) = (planet, at);
+        true
     }
 }
 
-/// What a tile is built for: stays the same as long as its number means the same.
-type For = (String, Body, f32);
+/// A box in the world, or in the frame of a planet.
+type Touched = (Option<Entity>, DVec3, DVec3);
+
+/// The planet that something at `placed` is on, and where on it.
+fn on_ground(planets: &Planets, placed: DMat4) -> (Option<Entity>, DMat4) {
+    let Some(planet) = planets.at(placed.w_axis.truncate()) else {
+        return (None, placed);
+    };
+    let turn = planet.at.rotation.inverse();
+    let at = planet.at.to_local(placed.w_axis.truncate());
+    let (_, rotation, _) = placed.to_scale_rotation_translation();
+    let at = DMat4::from_rotation_translation(turn * rotation, at);
+    (Some(planet.object), at)
+}
 
 /// Tiles being built off the frame.
 struct Running {
@@ -152,7 +202,7 @@ pub struct NavmeshBuilder {
     look_again: Option<(Instant, Duration)>,
     /// When navmeshes that fit the level are fitted again.
     fit_due: Option<Instant>,
-    places: HashMap<Entity, Place>,
+    places: HashMap<Entity, Covered>,
     bodies: Vec<For>,
     dirty: BTreeSet<(usize, TileKey)>,
     running: Option<Running>,
@@ -164,6 +214,12 @@ pub struct NavmeshBuilder {
     jobs: u64,
     /// The last job each tile being built is in.
     newest: HashMap<(usize, TileKey), u64>,
+    planets: Planets,
+    /// What each body's navmesh covers of its planet, and as of when.
+    covers: Vec<Cover>,
+    covered: Option<(Instant, u64)>,
+    /// When it is looked at again who is where on the planets.
+    cover_due: Option<Instant>,
     scanned: bool,
     /// Until when a game waits for meshes that are still loading.
     hold: Option<Instant>,
@@ -174,6 +230,47 @@ pub struct NavmeshBuilder {
     ready: bool,
     /// The scene has no navmesh to build.
     asleep: bool,
+}
+
+/// What a navmesh covers of a planet.
+#[derive(Default)]
+struct Cover {
+    /// Where the people are, and their ways.
+    cubes: Cubes,
+    tiles: Arc<HashSet<TileKey>>,
+    /// How far each tile is from someone, or along their way, metres.
+    order: HashMap<TileKey, u32>,
+}
+
+/// Each with how far along someone's way it is, metres.
+type Cubes = HashMap<Cube, u32>;
+
+/// A cube of a planet's space with someone in it, or someone's way through it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Cube {
+    at: [i64; 3],
+    is_way: bool,
+}
+
+impl Cube {
+    fn new(space: DVec3, is_way: bool) -> Self {
+        let at = (space / CUBE).round().as_i64vec3().to_array();
+        Self { at, is_way }
+    }
+
+    fn middle(&self) -> DVec3 {
+        DVec3::from_array(self.at.map(|n| n as f64 * CUBE))
+    }
+
+    fn tiles(&self, grid: &Grid, further: f64) -> Vec<TileKey> {
+        let reach = if self.is_way {
+            AROUND_WAY
+        } else {
+            AROUND_WALKER
+        };
+        let to_corner = CUBE * 0.75_f64.sqrt();
+        grid.near(self.middle(), reach + to_corner + further)
+    }
 }
 
 impl NavmeshBuilder {
@@ -190,6 +287,10 @@ impl NavmeshBuilder {
     }
 
     pub fn is_idle(&self) -> bool {
+        self.asleep || self.cover_due.is_none() && self.is_quiet()
+    }
+
+    fn is_quiet(&self) -> bool {
         self.asleep
             || self.scanned
                 && self.due.is_none()
@@ -209,7 +310,7 @@ impl NavmeshBuilder {
             return;
         };
         let before = world.revision();
-        let moved = before != self.revision && !self.ground.is_empty();
+        let moved = before != self.revision && self.ground.has(None);
         self.work(world, &navigation);
         if moved && self.fit_due.is_none() {
             self.fit_due = Some(Instant::now() + FIT_AGAIN);
@@ -219,7 +320,8 @@ impl NavmeshBuilder {
             self.fit(world);
         }
         let mut now = navigation.write();
-        now.probe.wake = now.probe.wake.into_iter().chain(self.fit_due).min();
+        let due = self.fit_due.into_iter().chain(self.cover_due);
+        now.probe.wake = now.probe.wake.into_iter().chain(due).min();
     }
 
     /// Make the navmeshes that fit the level as large as it is.
@@ -237,12 +339,14 @@ impl NavmeshBuilder {
         }
         let mut boxes: Vec<(DVec3, DVec3)> = (self.known.values())
             .filter_map(Known::bounds)
-            .map(|(low, high)| (low - ROOM, high + ROOM))
+            .filter(|(planet, ..)| planet.is_none())
+            .map(|(_, low, high)| (low - ROOM, high + ROOM))
             .collect();
-        if !self.ground.is_empty() {
+        if self.ground.has(None) {
             let npcs = attachments::enabled_components::<NavAgentComponent>(world);
             let places = npcs.filter_map(|(_, npc, _)| world_matrix_of(world, npc));
             let around = places.map(|matrix| matrix.w_axis.truncate());
+            let around = around.filter(|&at| self.planets.number_at(at).is_none());
             boxes.extend(around.map(|at| (at - AROUND_NPC, at + AROUND_NPC)));
         }
         for (instance, at, navmesh) in fitted {
@@ -268,13 +372,20 @@ impl NavmeshBuilder {
 
     fn work(&mut self, world: &World, navigation: &RwLock<Navigation>) {
         profiling::profile_scope!("NPCs::NavmeshBuilder");
-        let playing = navigation.read().playing;
+        let playing = {
+            let now = navigation.read();
+            self.planets = now.planets.clone();
+            now.playing
+        };
         let mut changed = Vec::new();
-        self.ground.follow(world, &mut changed);
+        self.ground.follow(world, &self.planets, &mut changed);
         // The saved tiles are all there is to a packaged level without ground
-        // that changes.
-        self.asleep =
-            playing && !cfg!(feature = "editor") && self.ground.is_empty() && !self.scanned;
+        // that changes, or that comes as people walk on it.
+        self.asleep = playing
+            && !cfg!(feature = "editor")
+            && !self.ground.has(None)
+            && self.planets.all().is_empty()
+            && !self.scanned;
         if self.asleep {
             return;
         }
@@ -306,12 +417,14 @@ impl NavmeshBuilder {
                 self.hold.get_or_insert(now + WAIT_FOR_MESHES);
             }
             self.scanned = true;
-            let solids = self.known.values().filter_map(|known| known.solid.as_ref());
-            navigation.write().probe.solids = solids
-                .map(|(solid, _, low, high)| (solid.clone(), *low, *high))
-                .collect();
+            let solids = self.known.values().filter_map(|known| {
+                let (solid, _, low, high) = known.solid.as_ref()?;
+                Some((known.planet, solid.clone(), *low, *high))
+            });
+            navigation.write().probe.solids = solids.collect();
         }
         self.follow_places(navigation);
+        self.cover(world, navigation);
         self.mark_ground(&changed, if playing { Duration::ZERO } else { SETTLE });
         if self.scanned {
             self.start(navigation, playing);
@@ -320,8 +433,12 @@ impl NavmeshBuilder {
             // A game keeps the box the level was saved with.
             self.fit_due = None;
         }
+        let arriving = self.arriving();
         let mut now = navigation.write();
-        self.ready |= self.is_idle() && self.unknown.is_empty() && !now.is_settling();
+        for (body, (cover, is_arriving)) in self.covers.iter().zip(arriving).enumerate() {
+            now.set_covers(body, &cover.tiles, is_arriving || !self.scanned);
+        }
+        self.ready |= self.is_quiet() && self.unknown.is_empty() && !now.is_settling();
         now.preparing = !self.ready;
         now.probe.waiting = self.waiting();
         now.probe.building = self.running.is_some() || self.digging.is_some();
@@ -334,15 +451,142 @@ impl NavmeshBuilder {
         now.try_again();
     }
 
+    /// Whether each body still waits for ground on its planet.
+    fn arriving(&self) -> Vec<bool> {
+        let mut arriving = vec![false; self.bodies.len()];
+        if self.planets.all().is_empty() {
+            return arriving;
+        }
+        let first = TileKey {
+            x: i32::MIN,
+            z: i32::MIN,
+        };
+        for (body, is_arriving) in arriving.iter_mut().enumerate() {
+            let own = (body, first)..(body + 1, first);
+            *is_arriving = [&self.dirty, &self.dug]
+                .iter()
+                .any(|all| all.range(own.clone()).next().is_some());
+        }
+        for &(body, _) in self.newest.keys().chain(&self.unknown) {
+            arriving[body] = true;
+        }
+        arriving
+    }
+
+    /// Have ground under and around everyone who is on a planet, and on their
+    /// ways.
+    fn cover(&mut self, world: &World, navigation: &RwLock<Navigation>) {
+        self.cover_due = None;
+        if self.bodies.iter().all(|body| body.planet.is_none()) {
+            return;
+        }
+        let (now, revision) = (Instant::now(), world.revision());
+        if let Some((when, seen)) = self.covered {
+            if seen == revision {
+                return;
+            }
+            if now < when + FIT_AGAIN {
+                self.cover_due = Some(when + FIT_AGAIN);
+                return;
+            }
+        }
+        profiling::profile_scope!("NPCs::CoverPlanets");
+        self.covered = Some((now, revision));
+        let cubes = self.where_people_are(world, &navigation.read());
+        for (body, (cubes, cover)) in cubes.into_iter().zip(&mut self.covers).enumerate() {
+            let is_same = cubes.len() == cover.cubes.len();
+            if is_same && cubes.keys().all(|cube| cover.cubes.contains_key(cube)) {
+                continue;
+            }
+            let grid = self.bodies[body].grid();
+            let mut order = HashMap::new();
+            for (cube, &along) in &cubes {
+                for key in cube.tiles(&grid, 0.0) {
+                    let far = along + grid.away(key, cube.middle()) as u32;
+                    let known = order.entry(key).or_insert(far);
+                    *known = far.min(*known);
+                }
+            }
+            let mut tiles: HashSet<TileKey> = order.keys().copied().collect();
+            let stay = cubes.keys().flat_map(|cube| cube.tiles(&grid, LET_GO));
+            let stay: HashSet<TileKey> = stay.collect();
+            tiles.extend(cover.tiles.iter().filter(|key| stay.contains(key)));
+            let other = tiles.symmetric_difference(&cover.tiles);
+            self.dirty.extend(other.map(|&key| (body, key)));
+            *cover = Cover {
+                cubes,
+                tiles: Arc::new(tiles),
+                order,
+            };
+        }
+    }
+
+    /// The cubes of each body's planet that its people are in, and that their
+    /// ways lead through.
+    fn where_people_are(&self, world: &World, navigation: &Navigation) -> Vec<Cubes> {
+        let mut cubes = vec![Cubes::new(); self.bodies.len()];
+        let npcs = attachments::enabled_components::<NavAgentComponent>(world);
+        for (instance, npc, agent) in npcs {
+            let at = world_matrix_of(world, npc).map(|matrix| matrix.w_axis.truncate());
+            let on = at.and_then(|at| navigation.index_at(&agent.body, at));
+            let (Some(at), Some(body)) = (at, on) else {
+                continue;
+            };
+            let ground = &navigation.bodies[body].ground;
+            if ground.planet.is_none() {
+                continue;
+            }
+            let (here, cubes) = (ground.to_space(at), &mut cubes[body]);
+            cubes.insert(Cube::new(here, false), 0);
+            let Some(goal) = agent::goal_on(world, instance, ground) else {
+                continue;
+            };
+            let radius = here.length();
+            let (from, to) = (here.normalize_or_zero(), goal.normalize_or_zero());
+            let far = from.angle_between(to) * radius;
+            let part = if far > FAR_TO_GO {
+                FIRST_PART / far
+            } else {
+                1.0
+            };
+            let steps = (far * part / CUBE).ceil();
+            let on_way = |step: u32| from.slerp(to, f64::from(step) / steps * part) * radius;
+            for step in 1..=steps as u32 {
+                let along = step * CUBE as u32;
+                let known = cubes.entry(Cube::new(on_way(step), true));
+                let known = known.or_insert(along);
+                *known = along.min(*known);
+            }
+        }
+        cubes
+    }
+
+    /// The tiles of a body that touch a box and are to be there.
+    fn tiles(&self, body: usize, (planet, low, high): Touched) -> Vec<(usize, TileKey)> {
+        let kind = &self.bodies[body];
+        if kind.planet() != planet {
+            return Vec::new();
+        }
+        let grid = kind.grid();
+        let tiles: Vec<TileKey> = if planet.is_none() {
+            tiles_in(&self.places, &grid, low, high).collect()
+        } else {
+            let (own, half) = (&self.covers[body].tiles, (high - low) * 0.5);
+            let reach = half.length() + build::margin(&grid);
+            let is_near = |key: &TileKey| grid.is_near(*key, low + half, reach);
+            let is_there = |key: &&TileKey| !reach.is_finite() || is_near(key);
+            own.iter().filter(is_there).copied().collect()
+        };
+        tiles.into_iter().map(|key| (body, key)).collect()
+    }
+
     /// Mark the tiles over ground that changed. Where someone dug they are
     /// built first; ground that is new altogether takes its turn.
-    fn mark_ground(&mut self, changed: &[Region], settle: Duration) {
+    fn mark_ground(&mut self, changed: &[(Option<Entity>, Region)], settle: Duration) {
         let mut dug = false;
-        for (body, (_, kind, detail)) in self.bodies.iter().enumerate() {
-            let grid = Grid::of(kind, *detail);
-            for region in changed {
-                let tiles = tiles_in(&self.places, &grid, region.min, region.max);
-                let tiles = tiles.map(|key| (body, key));
+        for body in 0..self.bodies.len() {
+            for &(planet, region) in changed {
+                let tiles = self.tiles(body, (planet, region.min, region.max));
                 if region.min.is_finite() {
                     self.dug.extend(tiles);
                     dug = true;
@@ -444,15 +688,21 @@ impl NavmeshBuilder {
             let place = attachments::owner_of(world, instance)
                 .and_then(|owner| Some((owner, solids::placed(world, owner)?)));
             match (now, place) {
-                (Some(collider), Some((owner, at))) => {
-                    let known = self.known.entry(instance).or_insert_with(|| Known {
-                        collider: collider.clone(),
-                        owner,
-                        at,
-                        shown: None,
-                        solid: None,
+                (Some(collider), Some((owner, placed))) => {
+                    let known = self.known.entry(instance).or_insert_with(|| {
+                        let (planet, at) = on_ground(&self.planets, placed);
+                        Known {
+                            collider: collider.clone(),
+                            owner,
+                            placed,
+                            planet,
+                            at,
+                            shown: None,
+                            solid: None,
+                        }
                     });
-                    (known.collider, known.owner, known.at) = (collider, owner, at);
+                    (known.collider, known.owner) = (collider, owner);
+                    known.is_moved(&self.planets, placed);
                     known.shown = None;
                     remake.insert(instance);
                 }
@@ -468,9 +718,8 @@ impl NavmeshBuilder {
         let moved = std::mem::take(&mut self.reshown);
         if !moved.is_empty() {
             for (&instance, known) in &mut self.known {
-                let at = solids::placed(world, known.owner);
-                if at.is_some_and(|at| at != known.at) {
-                    known.at = at.unwrap_or(known.at);
+                let placed = solids::placed(world, known.owner);
+                if placed.is_some_and(|placed| known.is_moved(&self.planets, placed)) {
                     remake.insert(instance);
                 }
                 if known.collider.shows()
@@ -488,7 +737,7 @@ impl NavmeshBuilder {
             .known
             .values()
             .filter(|known| known.collider.shows() && known.shown.is_none())
-            .map(|known| (known.owner, known.at))
+            .map(|known| (known.owner, known.placed))
             .collect();
         if !wanting.is_empty() {
             // Every owner takes its own part of the level, so all are named.
@@ -497,7 +746,7 @@ impl NavmeshBuilder {
                 self.known
                     .values()
                     .filter(|known| known.collider.shows())
-                    .map(|known| (known.owner, known.at)),
+                    .map(|known| (known.owner, known.placed)),
             );
             let mut shown = solids::shown(world, &owners);
             let shown: HashMap<Entity, Arc<Vec<[Vec3; 3]>>> = shown
@@ -530,11 +779,10 @@ impl NavmeshBuilder {
                 .map_or(LOOK_AGAIN, |(_, wait)| (wait * 2).min(LONGEST_WAIT));
             (Instant::now() + wait, wait)
         });
-        for (body, (_, kind, detail)) in self.bodies.iter().enumerate() {
-            let grid = Grid::of(kind, *detail);
-            for &(low, high) in &touched {
-                let tiles = tiles_in(&self.places, &grid, low, high);
-                self.dirty.extend(tiles.map(|key| (body, key)));
+        for body in 0..self.bodies.len() {
+            for &touched in &touched {
+                let tiles = self.tiles(body, touched);
+                self.dirty.extend(tiles);
             }
         }
     }
@@ -542,12 +790,8 @@ impl NavmeshBuilder {
     /// Follow the navmesh components: new boxes need tiles, old ones do not.
     fn follow_places(&mut self, navigation: &RwLock<Navigation>) {
         let now = navigation.read();
-        let bodies: Vec<For> = now
-            .bodies
-            .iter()
-            .map(|body| (body.name.clone(), body.body, body.detail))
-            .collect();
-        let boxes = |places: &HashMap<Entity, Place>| -> HashMap<Entity, (DVec3, DVec3, String)> {
+        let bodies: Vec<For> = now.bodies.iter().map(ForBody::kind).collect();
+        let boxes = |places: &HashMap<Entity, Covered>| -> HashMap<Entity, (DVec3, DVec3, String)> {
             places
                 .iter()
                 .map(|(&instance, place)| {
@@ -572,10 +816,14 @@ impl NavmeshBuilder {
             self.dug.clear();
             self.newest.clear();
             self.unknown.clear();
+            self.covers.clear();
+            self.covers.resize_with(self.bodies.len(), Cover::default);
+            self.covered = None;
         }
-        for (index, (_, body, detail)) in self.bodies.iter().enumerate() {
-            let grid = Grid::of(body, *detail);
-            let changed = |instance: &Entity, place: &Place, other: &HashMap<Entity, Place>| {
+        let level = self.bodies.iter().enumerate();
+        for (index, body) in level.filter(|(_, body)| body.planet.is_none()) {
+            let grid = body.grid();
+            let changed = |instance: &Entity, place: &Covered, other: &HashMap<Entity, Covered>| {
                 !same_bodies
                     || other.get(instance).is_none_or(|o| {
                         (o.low, o.high, &o.component.bodies)
@@ -609,9 +857,25 @@ impl NavmeshBuilder {
         }
         let held = self.look_again.is_some() && self.hold.is_some_and(|until| now < until);
         if self.running.is_none() && !self.dirty.is_empty() && !held {
-            let batch = take(&mut self.dirty);
+            let batch = self.take_dirty();
             self.running = self.build(navigation, batch, playing);
         }
+    }
+
+    /// The next tiles to look at. Ground comes to planets while people walk:
+    /// there it is a few at a time, the nearest first.
+    fn take_dirty(&mut self) -> Vec<(usize, TileKey)> {
+        if self.covers.iter().all(|cover| cover.order.is_empty()) {
+            return take(&mut self.dirty);
+        }
+        let far = |&(body, key): &(usize, TileKey)| self.covers[body].order.get(&key);
+        let mut all: Vec<_> = self.dirty.iter().copied().collect();
+        all.sort_by_key(|tile| far(tile).copied().unwrap_or(u32::MAX));
+        all.truncate(FEW);
+        for tile in &all {
+            self.dirty.remove(tile);
+        }
+        all
     }
 
     /// Start a job for the tiles of `batch` that need one.
@@ -629,7 +893,7 @@ impl NavmeshBuilder {
         let number = self.jobs;
         self.newest
             .extend(work.iter().map(|work| ((work.body, work.key), number)));
-        let ground = (!self.ground.is_empty()).then(|| self.ground.reader());
+        let ground = self.ground.reader();
         let (send, results) = channel();
         spawn(work, self.bodies.clone(), ground, send, playing);
         Some(Running {
@@ -649,16 +913,21 @@ impl NavmeshBuilder {
         {
             let now = navigation.read();
             for (index, key) in batch {
-                let Some((name, body, detail)) = self.bodies.get(index) else {
+                let Some(kind) = self.bodies.get(index) else {
                     continue;
                 };
-                let grid = Grid::of(body, *detail);
-                let within: Vec<(DVec3, DVec3)> = self
-                    .places
-                    .values()
-                    .filter(|place| place.component.is_for(name) && touches(&grid, place, key))
-                    .map(|place| part_of(place, &grid, key))
-                    .collect();
+                let (grid, planet) = (kind.grid(), kind.planet());
+                let within: Vec<(DVec3, DVec3)> = if planet.is_some() {
+                    let all = DVec3::splat(BOTTOMLESS);
+                    let is_covered = self.covers[index].tiles.contains(&key);
+                    is_covered.then_some((-all, all)).into_iter().collect()
+                } else {
+                    let own = |place: &&Covered| {
+                        place.component.is_for(&kind.name) && touches(&grid, place, key)
+                    };
+                    let own = self.places.values().filter(own);
+                    own.map(|place| part_of(place, &grid, key)).collect()
+                };
                 if within.is_empty() {
                     gone.push((index, key));
                     continue;
@@ -667,18 +936,24 @@ impl NavmeshBuilder {
                 let mut solids: Vec<(u64, Arc<Solid>)> = self
                     .known
                     .values()
+                    .filter(|known| known.planet == planet)
                     .filter_map(|known| known.solid.as_ref())
                     .filter(|(_, _, from, to)| {
+                        if planet.is_some() {
+                            let half = (*to - *from) * 0.5;
+                            let reach = half.length() + build::margin(&grid);
+                            return grid.is_near(key, *from + half, reach);
+                        }
                         from.x <= high.x && to.x >= low.x && from.z <= high.y && to.z >= low.y
                     })
                     .map(|(solid, stamp, ..)| (*stamp, solid.clone()))
                     .collect();
                 solids.sort_by_key(|(stamp, _)| *stamp);
-                let stamp = stamp(body, *detail, &within, &solids);
+                let stamp = stamp(kind, &within, &solids);
                 let built = now.bodies.get(index).and_then(|body| body.built.get(&key));
                 let before = built.map(|built| built.stamp);
                 // Only the job can tell whether the ground is the same.
-                if before != Some(stamp) || !self.ground.is_empty() {
+                if before != Some(stamp) || self.ground.has(planet) {
                     chosen.push(Work {
                         body: index,
                         key,
@@ -734,20 +1009,17 @@ impl NavmeshBuilder {
             if !arrived.is_empty() {
                 let mut now = navigation.write();
                 for Done {
-                    kind: (name, body, detail),
+                    kind,
                     key,
                     made,
                     screen,
                     ..
                 } in arrived
                 {
-                    let index = now
-                        .bodies
-                        .iter()
-                        .position(|b| b.name == name && b.body == body && b.detail == detail);
+                    let index = now.bodies.iter().position(|body| body.kind() == kind);
                     let Some(index) = index else { continue };
                     if index == 0 {
-                        now.set_screen(&Grid::of(&body, detail), key, screen);
+                        now.set_screen(&kind.grid(), key, screen);
                     }
                     if let Made::New(built) = made {
                         now.set_built(index, key, built);
@@ -763,7 +1035,7 @@ impl NavmeshBuilder {
 
 /// The part of a navmesh's box a tile is built from. One that fits the level
 /// grows with it, which is nothing to the tiles inside.
-fn part_of(place: &Place, grid: &Grid, key: TileKey) -> (DVec3, DVec3) {
+fn part_of(place: &Covered, grid: &Grid, key: TileKey) -> (DVec3, DVec3) {
     if !place.component.fits_level {
         return (place.low, place.high);
     }
@@ -787,7 +1059,7 @@ fn take(from: &mut BTreeSet<(usize, TileKey)>) -> Vec<(usize, TileKey)> {
 
 /// The tiles under the part of a box that a navmesh is over.
 fn tiles_in<'a>(
-    places: &'a HashMap<Entity, Place>,
+    places: &'a HashMap<Entity, Covered>,
     grid: &'a Grid,
     low: DVec3,
     high: DVec3,
@@ -803,13 +1075,7 @@ fn tiles_in<'a>(
 
 /// Do `work` off the frame: as a task of the editor, or among a game's own
 /// background work.
-fn spawn(
-    work: Vec<Work>,
-    bodies: Vec<For>,
-    ground: Option<Reader>,
-    send: Sender<Done>,
-    playing: bool,
-) {
+fn spawn(work: Vec<Work>, bodies: Vec<For>, ground: Reader, send: Sender<Done>, playing: bool) {
     #[cfg(feature = "editor")]
     if !playing {
         use editor_task_queue::{TaskDescription, TaskDuration};
@@ -821,7 +1087,7 @@ fn spawn(
             TaskDescription::new(title, "navmesh", TaskDuration::Short),
             move |task| {
                 let (stop, tell) = (|| task.is_cancelled(), |why| task.error(why));
-                match make_all(work, &bodies, ground.as_ref(), &send, stop, tell) {
+                match make_all(work, &bodies, &ground, &send, stop, tell) {
                     0 => Ok(()),
                     failed => Err(format!("{failed} tiles could not be built")),
                 }
@@ -832,7 +1098,7 @@ fn spawn(
     let _ = playing;
     editor_task_queue::pools::spawn_background(move || {
         let tell = |why| tracing::warn!("{why}");
-        make_all(work, &bodies, ground.as_ref(), &send, || false, tell);
+        make_all(work, &bodies, &ground, &send, || false, tell);
     });
 }
 
@@ -840,7 +1106,7 @@ fn spawn(
 fn make_all(
     work: Vec<Work>,
     bodies: &[For],
-    ground: Option<&Reader>,
+    ground: &Reader,
     send: &Sender<Done>,
     stop: impl Fn() -> bool + Sync,
     tell: impl Fn(String) + Sync,
@@ -878,15 +1144,14 @@ fn make_all(
 fn make(
     work: &Work,
     kind: &For,
-    ground: Option<&Reader>,
+    ground: &Reader,
     screen: &mut Option<Arc<Screen>>,
 ) -> Result<Made, BuildError> {
-    let (_, body, detail) = kind;
-    let grid = Grid::of(body, *detail);
+    let grid = kind.grid();
     let mut stamp = work.stamp;
     let mut columns = None;
-    if let Some(ground) = ground {
-        let Some(read) = ground.columns(&grid, work.key) else {
+    if ground.has(kind.planet()) {
+        let Some(read) = ground.columns(&grid, work.key, kind.planet()) else {
             return Ok(Made::Loading);
         };
         // Beside the ground a tile is what it is without any.
@@ -903,7 +1168,15 @@ fn make(
     }
     let solids = work.solids.iter().map(|solid| &**solid);
     let within = &work.within;
-    let tile = build::tile(body, &grid, work.key, solids, columns.as_ref(), &[], within)?;
+    let tile = build::tile(
+        &kind.body,
+        &grid,
+        work.key,
+        solids,
+        columns.as_ref(),
+        &[],
+        within,
+    )?;
     Ok(Made::New(Built {
         stamp,
         tile: tile.map(Arc::new),
@@ -983,10 +1256,11 @@ fn is_under(world: &World, object: Entity, above: Entity) -> bool {
     false
 }
 
-fn stamp(body: &Body, detail: f32, within: &[(DVec3, DVec3)], solids: &[(u64, Arc<Solid>)]) -> u64 {
+fn stamp(kind: &For, within: &[(DVec3, DVec3)], solids: &[(u64, Arc<Solid>)]) -> u64 {
+    let body = &kind.body;
     let mut hash = Hash::default();
     hash.write(&[REVISION]);
-    for number in [body.radius, body.height, body.step, body.slope, detail] {
+    for number in [body.radius, body.height, body.step, body.slope, kind.detail] {
         hash.write(&number.to_le_bytes());
     }
     let mut corners: Vec<[u64; 6]> = within
@@ -1066,7 +1340,7 @@ impl Navigation {
         let bodies: Vec<file::Built> = self
             .bodies
             .iter()
-            .filter(|body| place.component.is_for(&body.name))
+            .filter(|body| body.planet().is_none() && place.component.is_for(&body.name))
             .map(|body| {
                 let mut tiles: Vec<BuiltTile> = body
                     .built

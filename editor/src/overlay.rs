@@ -7,7 +7,8 @@ use engine_backend::subsystems::render::EditorLines;
 use glam::DVec3;
 use helio::WorldVertex;
 use npcs_component::components::NavLinkComponent;
-use npcs_component::navigation::{self, Navigation};
+use npcs_component::navigation::{self, ForBody, Navigation};
+use npcs_component::planets::Planets;
 use npcs_component::probe::Tool;
 use npcs_component::show::{self, Line, line, ring};
 use npcs_component::types::NavTypes;
@@ -48,9 +49,7 @@ impl EditorLines for NavigationOverlay {
             self.triangles = self.drawn.take().map(|_| Vec::new());
             return self.triangles.clone();
         };
-        let revision = now
-            .body(&now.probe.body)
-            .map_or(0, |body| body.mesh.revision());
+        let (revision, _) = now.shown();
         let eye = (now.probe.eye / 16.0).round().as_i64vec3().to_array();
         let state = (revision, now.probe.changes, now.level(), eye);
         if self.drawn == Some(state) {
@@ -58,7 +57,7 @@ impl EditorLines for NavigationOverlay {
         }
         let mut lines = Vec::new();
         draw_probe(&now, &mut lines);
-        draw_links(world, &mut lines);
+        draw_links(world, &now.planets, &mut lines);
         for place in now.places() {
             draw_box(&mut lines, place.low, place.high, BOX);
         }
@@ -114,24 +113,19 @@ fn draw_ground(
     lines: &mut Vec<Line>,
     mut triangles: Option<&mut Vec<WorldVertex>>,
 ) {
-    let Some(body) = now.body(&now.probe.body) else {
-        return;
-    };
-    let grid = body.mesh.grid();
-    let mut tiles: Vec<_> = body
-        .mesh
-        .tiles()
-        .map(|(key, tile)| {
-            (
-                tile.origin(grid, key).distance_squared(now.probe.eye),
-                key,
-                tile,
-            )
+    let bodies = now.all_of(&now.probe.body);
+    let tiles = bodies.flat_map(|body| {
+        let ForBody { mesh, .. } = body;
+        mesh.tiles().map(move |(key, tile)| {
+            let origin = tile.origin(mesh.grid(), key) + DVec3::Y * LIFT;
+            let away = body.on_map(origin).distance_squared(now.probe.eye);
+            (away, body, origin, tile)
         })
-        .collect();
+    });
+    let mut tiles: Vec<_> = tiles.collect();
     tiles.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for (_, key, tile) in tiles {
-        let origin = tile.origin(grid, key) + DVec3::Y * LIFT;
+    for (_, body, origin, tile) in tiles {
+        let grid = body.mesh.grid();
         if let Some(triangles) = triangles
             .as_deref_mut()
             .filter(|t| t.len() + tile.triangles.len() * 3 <= TRIANGLES)
@@ -140,7 +134,7 @@ fn draw_ground(
                 let [r, g, b] = color_of(&now.types, polygon.ground);
                 let corner = |&index: &u32| {
                     let at = glam::Vec3::from_array(tile.surface[index as usize]).as_dvec3();
-                    WorldVertex::new(origin + at, [r, g, b, 0.28])
+                    WorldVertex::new(body.on_map(origin + at), [r, g, b, 0.28])
                 };
                 triangles.extend(tile.triangles_of(polygon).iter().flatten().map(corner));
             }
@@ -172,8 +166,8 @@ fn draw_ground(
                 if ends {
                     line(
                         lines,
-                        origin + tile.local(grid, a).as_dvec3(),
-                        origin + tile.local(grid, b_).as_dvec3(),
+                        body.on_map(origin + tile.local(grid, a).as_dvec3()),
+                        body.on_map(origin + tile.local(grid, b_).as_dvec3()),
                         [r, g, b, 0.9],
                     );
                 }
@@ -190,25 +184,24 @@ fn draw_probe(now: &Navigation, lines: &mut Vec<Line>) {
         let (radius, height) = now.body(&probe.body).map_or((0.4, 1.8), |b| {
             (f64::from(b.body.radius), f64::from(b.body.height))
         });
-        ring(lines, end + DVec3::Y * LIFT, radius, color);
-        ring(lines, end + DVec3::Y * height, radius, color);
-        line(lines, end, end + DVec3::Y * height, color);
+        let up = now.planets.up(end);
+        ring(lines, end + up * LIFT, up, radius, color);
+        ring(lines, end + up * height, up, radius, color);
+        line(lines, end, end + up * height, color);
     }
+    let over = |at: DVec3| at + now.planets.up(at) * 0.12;
     match &probe.route {
         Some(Ok(route)) => {
             for pair in route.points.windows(2) {
-                let (from, to) = (
-                    pair[0].point + DVec3::Y * 0.12,
-                    pair[1].point + DVec3::Y * 0.12,
-                );
+                let (from, to) = (over(pair[0].point), over(pair[1].point));
                 if pair[0].crossing.is_some() {
-                    arc(lines, from, to, LINK)
+                    arc(lines, from, to, now.planets.up(from), LINK)
                 } else {
                     line(lines, from, to, ROUTE)
                 }
             }
             if let (true, Some(last), Some(to)) = (route.partial, route.points.last(), probe.to) {
-                line(lines, last.point + DVec3::Y * 0.12, to, NO_WAY);
+                line(lines, over(last.point), to, NO_WAY);
             }
         }
         Some(Err(_)) => {
@@ -220,14 +213,14 @@ fn draw_probe(now: &Navigation, lines: &mut Vec<Line>) {
     }
     if let Some([a, b]) = probe.drag {
         match probe.tool {
-            Tool::AddLink => arc(lines, a, b, LINK),
+            Tool::AddLink => arc(lines, a, b, now.planets.up(a), LINK),
             Tool::BlockArea => draw_box(lines, a.min(b), a.max(b) + DVec3::Y * 2.0, NO_WAY),
             _ => draw_box(lines, a.min(b), a.max(b) + DVec3::Y * 0.5, ROUTE),
         }
     }
 }
 
-fn draw_links(world: &World, lines: &mut Vec<Line>) {
+fn draw_links(world: &World, planets: &Planets, lines: &mut Vec<Line>) {
     use engine_backend::scene::{attachments, hierarchy_transform::world_matrix_of};
     for (_, owner, link) in attachments::enabled_components::<NavLinkComponent>(world) {
         let Some(matrix) = world_matrix_of(world, owner) else {
@@ -235,30 +228,32 @@ fn draw_links(world: &World, lines: &mut Vec<Line>) {
         };
         let at = |point: [f32; 3]| matrix.transform_point3(DVec3::from_array(point.map(f64::from)));
         let (from, to) = (at(link.from), at(link.to));
-        arc(lines, from, to, LINK);
-        ring(lines, from, 0.25, LINK);
-        ring(lines, to, 0.25, LINK);
+        let ups = [from, to].map(|end| planets.up(end));
+        arc(lines, from, to, ups[0], LINK);
+        ring(lines, from, ups[0], 0.25, LINK);
+        ring(lines, to, ups[1], 0.25, LINK);
         // The end it leads to, and the start when it goes back as well.
-        arrow(lines, from, to);
+        arrow(lines, from, to, ups[1]);
         if link.both_ways {
-            arrow(lines, to, from);
+            arrow(lines, to, from, ups[0]);
         }
     }
 }
 
-fn arrow(lines: &mut Vec<Line>, from: DVec3, to: DVec3) {
-    let along = (from - to).with_y(0.0).normalize_or_zero() * 0.5;
-    let across = along.cross(DVec3::Y) * 0.5;
-    let tip = to + DVec3::Y * LIFT;
+fn arrow(lines: &mut Vec<Line>, from: DVec3, to: DVec3, up: DVec3) {
+    let along = (from - to).reject_from_normalized(up);
+    let along = along.normalize_or_zero() * 0.5;
+    let across = along.cross(up) * 0.5;
+    let tip = to + up * LIFT;
     line(lines, tip, tip + along + across, LINK);
     line(lines, tip, tip + along - across, LINK);
 }
 
-fn arc(lines: &mut Vec<Line>, from: DVec3, to: DVec3, color: [f32; 4]) {
+fn arc(lines: &mut Vec<Line>, from: DVec3, to: DVec3, up: DVec3, color: [f32; 4]) {
     let rise = 0.4 + from.distance(to) * 0.15;
     let at = |i: u32| {
         let along = f64::from(i) / 16.0;
-        from.lerp(to, along) + DVec3::Y * (rise * 4.0 * along * (1.0 - along))
+        from.lerp(to, along) + up * (rise * 4.0 * along * (1.0 - along))
     };
     (0..16).for_each(|i| line(lines, at(i), at(i + 1), color));
 }
