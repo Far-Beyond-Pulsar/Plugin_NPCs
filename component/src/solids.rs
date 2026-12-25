@@ -9,13 +9,14 @@ use std::collections::HashMap;
 use engine_backend::scene::pick::content_triangles;
 use glam::{DMat4, DVec3, Vec3};
 use npcs_nav::build::Solid;
-use physics_api::collider::{self, ColliderShape, Placed};
+use physics_api::collider::{ColliderShape, Description, Placed};
 use physics_api::world::Shape;
 use pulsar_scene_model::attachments;
 use pulsar_scene_model::components::Parent;
 use pulsar_scene_model::hierarchy_transform::{MAX_DEPTH, world_transform_of};
 use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::instances::instance_engine_class;
+use serde::Deserialize;
 
 pub const COLLIDER: &str = "ColliderComponent";
 const RIGID_BODY: &str = "RigidBodyComponent";
@@ -57,7 +58,9 @@ pub fn read(world: &World, instance: Entity) -> Option<Placed> {
         return None;
     }
     let class = instance_engine_class(world, instance)?.to_json().ok()?;
-    collider::placed(&class).filter(|collider| !collider.trigger)
+    let collider = Description::deserialize(&class)
+        .inspect_err(|error| tracing::warn!("a collider is left out of the navmesh: {error}"));
+    collider.ok()?.placed().filter(|collider| !collider.trigger)
 }
 
 /// Whether it is made from what its object shows.
@@ -234,9 +237,9 @@ pub fn solid(collider: &Placed, at: DMat4, shown: Option<&[[Vec3; 3]]>) -> Optio
     let origin = at.w_axis.truncate();
     let turn = glam::DMat3::from_mat4(at);
     let turned = |v: Vec3| (turn * v.as_dvec3()).as_vec3();
+    let placed = |v: Vec3| turned(collider.position + collider.rotation * v);
     if let ColliderShape::Is(shape) = collider.shape {
         let (vertices, triangles) = triangles(shape);
-        let placed = |v: Vec3| turned(collider.position + collider.rotation * v);
         return Some(Solid {
             origin,
             vertices: vertices.into_iter().map(placed).collect(),
@@ -247,7 +250,7 @@ pub fn solid(collider: &Placed, at: DMat4, shown: Option<&[[Vec3; 3]]>) -> Optio
     // A convex hull is walked on as what it is made from: the hull itself
     // only bridges its hollows.
     let corners = shown?;
-    let vertices = corners.iter().flatten().map(|&v| turned(v)).collect();
+    let vertices = corners.iter().flatten().map(|&v| placed(v)).collect();
     let triangles = (0..corners.len() as u32)
         .map(|i| [i * 3, i * 3 + 1, i * 3 + 2])
         .collect();
@@ -331,5 +334,24 @@ mod tests {
         let solid = solid(&wall, DMat4::IDENTITY, None).unwrap();
         let high = solid.vertices.iter().copied().reduce(Vec3::max).unwrap();
         assert!(high.abs_diff_eq(Vec3::new(0.1, 7.0, 1.0), 1e-5), "{high}");
+    }
+
+    /// So does one made from what its object shows.
+    #[test]
+    fn what_an_object_shows_is_turned_with_its_collider() {
+        let shown = Placed {
+            shape: ColliderShape::Shown { hull: false },
+            position: Vec3::Y,
+            rotation: glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
+            trigger: false,
+        };
+        let floor = [[Vec3::ZERO, Vec3::X * 2.0, Vec3::Z]];
+        let at = DMat4::from_translation(DVec3::new(10.0, 0.0, 0.0));
+        let solid = solid(&shown, at, Some(&floor)).unwrap();
+        assert_eq!(solid.origin, DVec3::new(10.0, 0.0, 0.0));
+        let stands = [Vec3::Y, Vec3::Y * 3.0, Vec3::new(0.0, 1.0, 1.0)];
+        for (vertex, wanted) in solid.vertices.iter().zip(stands) {
+            assert!(vertex.abs_diff_eq(wanted, 1e-5), "{vertex} for {wanted}");
+        }
     }
 }
