@@ -29,7 +29,6 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         key: NavmeshBuilder::NAME,
         publish: |_, _| None,
         settling: build::needs_steps,
-        temporal: false,
     });
 
     // The Navigation mode and what it draws on the level.
