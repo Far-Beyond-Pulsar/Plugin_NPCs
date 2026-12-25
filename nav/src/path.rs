@@ -253,7 +253,11 @@ impl Search {
             if Some(link.to) == came_from && link.crossing.is_none() || entered.is_infinite() {
                 continue;
             }
-            let opening = link.opening.map(|end| grid.to_space(end));
+            let opening = if grid.ball.is_none() {
+                link.opening
+            } else {
+                link.opening.map(|end| grid.to_space(end))
+            };
             let (next, spent) = match link.crossing {
                 Some((_, worth)) => (
                     opening[1],

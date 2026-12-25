@@ -398,10 +398,15 @@ impl Grid {
     }
 
     /// Metres between two points in space, going round the ball.
+    #[inline]
     pub(crate) fn distance(&self, a: DVec3, b: DVec3) -> f64 {
         if self.ball.is_none() {
             return a.distance(b);
         }
+        self.distance_on_ball(a, b)
+    }
+
+    fn distance_on_ball(&self, a: DVec3, b: DVec3) -> f64 {
         let (up, down) = (a.length(), b.length());
         self.around_to(a, b).hypot(up - down)
     }
@@ -423,10 +428,10 @@ impl Grid {
     }
 
     /// The point of an opening nearest the straight way from `at` to `goal`.
+    #[inline]
     pub(crate) fn toward(&self, opening: [DVec3; 2], at: DVec3, goal: DVec3) -> DVec3 {
-        let [a, b] = opening;
-        let t = if self.ball.is_none() {
-            let (a, b) = (flat(a), flat(b));
+        let part = if self.ball.is_none() {
+            let [a, b] = opening.map(flat);
             let (from, along) = (flat(at), flat(goal) - flat(at));
             let side = b - a;
             let turn = side.perp_dot(along);
@@ -436,16 +441,20 @@ impl Grid {
                 (from - a).dot(side) / side.length_squared().max(1e-12)
             }
         } else {
-            // Where the opening meets the plane of the great circle.
-            let plane = at.cross(goal).normalize_or_zero();
-            let (first, last) = (plane.dot(a), plane.dot(b));
-            if (first - last).abs() > 1e-9 {
-                first / (first - last)
-            } else {
-                (at - a).dot(b - a) / (b - a).length_squared().max(1e-12)
-            }
+            Self::part_on_ball(&opening, at, goal)
         };
-        a.lerp(b, t.clamp(0.0, 1.0))
+        opening[0].lerp(opening[1], part.clamp(0.0, 1.0))
+    }
+
+    /// How far along an opening the plane of the great circle meets it.
+    fn part_on_ball(&[a, b]: &[DVec3; 2], at: DVec3, goal: DVec3) -> f64 {
+        let plane = at.cross(goal).normalize_or_zero();
+        let (first, last) = (plane.dot(a), plane.dot(b));
+        if (first - last).abs() > 1e-9 {
+            first / (first - last)
+        } else {
+            (at - a).dot(b - a) / (b - a).length_squared().max(1e-12)
+        }
     }
 
     /// `point`, in space, as it is seen from `here`, on a map.
