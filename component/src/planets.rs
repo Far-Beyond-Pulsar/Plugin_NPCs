@@ -14,6 +14,8 @@ use pulsar_scene_model::hierarchy_transform::world_transform_of;
 use pulsar_scenedb::{Entity, World};
 use pulsar_solids::Placement;
 
+use crate::build::FAR_TO_GO;
+
 /// Something that pulls, and has ground all round.
 #[derive(Clone, Copy, Debug)]
 pub struct Planet {
@@ -76,8 +78,13 @@ impl Planets {
         if self.all.is_empty() {
             return None;
         }
-        let object = self.gravity.puller(position)?.object;
-        self.all.iter().position(|planet| planet.object == object)
+        let puller = self.gravity.puller(position).map(|well| well.object);
+        // In its very middle nothing pulls.
+        let is_on = |planet: &Planet| match puller {
+            Some(object) => planet.object == object,
+            None => planet.at.position.distance(position) < planet.radius,
+        };
+        self.all.iter().position(is_on)
     }
 
     pub fn at(&self, position: DVec3) -> Option<&Planet> {
@@ -239,6 +246,11 @@ impl Ground {
         self.grid
             .ball
             .map_or(space.y, |ball| space.length() - ball.radius)
+    }
+
+    /// Whether all of the way there is too much to have ground for at once.
+    pub fn is_far(&self, from: DVec3, to: DVec3) -> bool {
+        self.planet.is_some() && self.grid.around_to(from, to) > FAR_TO_GO
     }
 
     /// The pose in the world of what stood as `pose` when its ground was at

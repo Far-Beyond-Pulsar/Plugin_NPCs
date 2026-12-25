@@ -378,7 +378,8 @@ impl Grid {
         self.around_to(a, b).hypot(up - down)
     }
 
-    fn around_to(&self, a: DVec3, b: DVec3) -> f64 {
+    /// The same without their heights.
+    pub fn around_to(&self, a: DVec3, b: DVec3) -> f64 {
         let (up, down) = (a.length(), b.length());
         let apart = (a / up).distance(b / down);
         (apart * 0.5).min(1.0).asin() * (up + down)

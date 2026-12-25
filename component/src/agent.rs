@@ -14,14 +14,14 @@ use glam::{DVec2, DVec3, Vec3};
 use npcs_nav::avoid::{Mover, patience};
 use npcs_nav::crowd::{Ask, Crowd, OnBall, One};
 use npcs_nav::walk::{Onward, Route, WALL};
-use npcs_nav::{Navmesh, PathProblem, Place, Search};
+use npcs_nav::{Navmesh, PathProblem, Place, Search, TileKey};
 use pulsar_class::replication::{Copied, Replicated, has_authority};
 use pulsar_events::gamma::{DynValue, EventDescriptor, FieldType};
 use pulsar_scene_model::attachments::{self, ComponentAttachments, ComponentMeta, ComponentOwner};
 use pulsar_scene_model::hierarchy_transform::{
     local_for_entity, world_matrix_of, world_transform_of, write_transforms,
 };
-use pulsar_scene_model::motion::{Course, Stance};
+use pulsar_scene_model::motion::Course;
 use pulsar_scene_model::{Parent, Transform, TransformValue};
 use pulsar_scenedb::{Entity, World};
 use pulsar_solids::Placement;
@@ -225,7 +225,6 @@ struct Crossing {
 #[derive(Default)]
 struct OnItsWay(AtomicRefCell<Going>);
 
-///
 /// Its places are in the space of its ground ([`Ground`]).
 #[derive(Default)]
 struct Going {
@@ -242,6 +241,8 @@ struct Going {
     search: Option<Box<Search>>,
     /// Where the way being walked, or looked for, leads.
     aim: DVec3,
+    /// That is not the goal, but as far on the way there as there is ground.
+    is_stage: bool,
     /// Seconds since the last search began, and the navmesh it was in.
     since: f32,
     revision: u64,
@@ -288,7 +289,7 @@ impl Going {
         }
         (self.place, self.before, self.point) = (None, None, None);
         (self.route, self.search, self.crossing) = (None, None, None);
-        (self.since, self.stands) = (LOOK_AGAIN, false);
+        (self.since, self.stands, self.is_stage) = (LOOK_AGAIN, false, false);
         (self.wanted, self.chosen, self.pace) = (DVec2::ZERO, DVec2::ZERO, DVec2::ZERO);
     }
 
@@ -347,7 +348,7 @@ pub fn travel(world: &mut World, instance: Entity, goal: Goal, trip: Trip) -> Re
         if going.goal != Some(goal) {
             // The old way is walked until the new one is found.
             (going.goal, going.status, going.search) = (Some(goal), Status::Moving, None);
-            going.point = None;
+            (going.point, going.is_stage) = (None, false);
             (going.since, going.stuck) = (LOOK_AGAIN, 0.0);
             (going.revision, going.reported, going.stands) = (0, false, false);
         }
@@ -869,7 +870,17 @@ impl<'w> Walker<'w> {
             // Where it was put, unless something else moved it.
             if left.is_none() {
                 let at = ground.grid.to_map(self.position);
-                going.place = place(mesh, going.place, at, self.height);
+                let known = going.place.filter(|place| mesh.is_valid(place.polygon));
+                // It does not step over to the first ground that is there.
+                let is_early = known.is_none()
+                    && mesh.tile(TileKey::at(mesh.grid(), at)).is_none()
+                    && self.body.is_some_and(|body| {
+                        navigation.is_coming(body, self.position, self.position)
+                    });
+                going.place = None;
+                if !is_early {
+                    going.place = place(mesh, known, at, self.height);
+                }
                 if let Some(place) = going.place {
                     going.lift = at.y - place.point.y;
                 }
@@ -1178,7 +1189,8 @@ fn aim(
     let (speed, close) = (walker.speed, walker.close);
     let (ground, position) = (walker.ground, walker.position);
     let going = &mut *walker.going;
-    let goal = going.point.unwrap_or(going.aim);
+    let goal = going.point.filter(|_| !going.is_stage);
+    let goal = goal.unwrap_or(going.aim);
     let is_coming = || match walker.body {
         Some(body) => navigation.is_coming(body, position, goal),
         None => navigation.is_arriving(),
@@ -1326,9 +1338,10 @@ fn end_of_way(going: &mut Going, is_coming: bool) {
         return;
     }
     let near = going.route.as_ref().is_some_and(|route| route.path.partial);
-    if near && is_coming {
-        // The rest of the way may be there in a moment.
-        going.route = None;
+    if near && is_coming || !near && going.is_stage {
+        // The rest of the way may be there in a moment, and there is a next
+        // part of it.
+        (going.route, going.since) = (None, LOOK_AGAIN);
         return;
     }
     going.stands = true;
@@ -1377,8 +1390,7 @@ fn walk(world: &mut World, owner: Entity, velocity: DVec3, speed: f64) {
     if velocity.length() < 0.01 || speed <= 0.0 {
         return;
     }
-    // It is told as if it stood level.
-    let share = Stance::of(world, owner).as_dquat().inverse() * velocity / speed;
+    let share = velocity / speed;
     let mut set = |property: &str, value: serde_json::Value| {
         if let Err(error) = set_component_property(world, owner, CHARACTER, 0, property, value) {
             tracing::warn!("nav agent: {CHARACTER}.{property}: {error}");
@@ -1387,7 +1399,7 @@ fn walk(world: &mut World, owner: Entity, velocity: DVec3, speed: f64) {
     // The character walks at its own speed: this one's, while it is sent
     // somewhere.
     set("walk_speed", json!(speed));
-    set("world_input", json!([share.x, 0.0, share.z]));
+    set("world_input", json!(share.to_array()));
 }
 
 fn flat(at: DVec3) -> DVec2 {

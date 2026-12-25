@@ -60,9 +60,11 @@ const FIT_STEP: DVec3 = DVec3::new(32.0, 8.0, 32.0);
 const AROUND_NPC: DVec3 = DVec3::new(96.0, 96.0, 96.0);
 const FARTHEST: DVec3 = DVec3::new(1024.0, 4096.0, 1024.0);
 /// On a planet a navmesh covers what is this near to an NPC, and to the
-/// straight way to where it goes when that is no further than `FAR_TO_GO`.
+/// straight way to where it goes; to the first part of that when it is further
+/// than `FAR_TO_GO`.
 const AROUND_WAY: f64 = 32.0;
 pub(crate) const FAR_TO_GO: f64 = 1024.0;
+const FIRST_PART: f64 = 768.0;
 /// What is so much further off than that is let go again, metres.
 const LET_GO: f64 = 64.0;
 /// NPCs are looked at by the cube they are in, metres: one that walks changes
@@ -523,11 +525,14 @@ impl NavmeshBuilder {
             let radius = here.length();
             let (from, to) = (here.normalize_or_zero(), goal.normalize_or_zero());
             let far = from.angle_between(to) * radius;
-            if far <= FAR_TO_GO {
-                let steps = (far / CUBE).ceil();
-                let on_way = |step: u32| from.slerp(to, f64::from(step) / steps) * radius;
-                cubes.extend((1..=steps as u32).map(|step| Cube::new(on_way(step), true)));
-            }
+            let part = if far > FAR_TO_GO {
+                FIRST_PART / far
+            } else {
+                1.0
+            };
+            let steps = (far * part / CUBE).ceil();
+            let on_way = |step: u32| from.slerp(to, f64::from(step) / steps * part) * radius;
+            cubes.extend((1..=steps as u32).map(|step| Cube::new(on_way(step), true)));
         }
         cubes
     }

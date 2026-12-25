@@ -411,7 +411,7 @@ impl Navigation {
         let Some(on) = &body.planet else { return false };
         let grid = body.mesh.grid();
         let is_covered = |at| on.covers.contains(&TileKey::at(grid, grid.to_map(at)));
-        let is_far = from.angle_between(to) * from.length() > FAR_TO_GO;
+        let is_far = grid.around_to(from, to) > FAR_TO_GO;
         on.arriving || !is_covered(from) || !is_far && !is_covered(to)
     }
 
