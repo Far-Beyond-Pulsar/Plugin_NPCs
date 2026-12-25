@@ -1,0 +1,8 @@
+# npcs plugin root translations - de
+
+# Settings (keyed by the English text)
+"NPCs": "NPCs"
+"What NPCs may cost": "Was NPCs kosten dürfen"
+"The most milliseconds of a frame that NPCs may take. They take less where few are there. With more to do than fits, NPCs far from every player look where they go less often, and who waited longest looks and decides first. A frame at 60 a second has 16.7 milliseconds": "Die höchstens von NPCs beanspruchten Millisekunden eines Frames. Bei wenigen NPCs ist es weniger. Gibt es mehr zu tun, als hineinpasst, schauen NPCs fern von allen Spielern seltener, wohin sie gehen, und wer am längsten gewartet hat, schaut und entscheidet zuerst. Ein Frame bei 60 pro Sekunde hat 16,7 Millisekunden"
+"Time for NPCs (ms per frame)": "Zeit für NPCs (ms pro Frame)"
+"Performance": "Leistung"

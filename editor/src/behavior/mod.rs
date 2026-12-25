@@ -25,10 +25,37 @@ use plugin_manager::{BuiltinEditorProvider, EditorContext};
 use rust_i18n::t;
 use ui::dock::PanelView;
 
-use npcs_behavior::document::EXTENSION;
+use npcs_behavior::document::{Behavior, EXTENSION, Node};
+use npcs_behavior::{edit, kinds};
 use npcs_component::types::NavTypes;
 
 use crate::types::TypesEditor;
+
+/// `english`, a title the behavior model keeps, as the editor shows it
+/// (`locales/`, keyed by the English text).
+pub(crate) fn shown(english: &str) -> String {
+    crate::_rust_i18n_try_translate(&rust_i18n::locale(), english)
+        .map_or_else(|| english.to_owned(), |text| text.into_owned())
+}
+
+/// What a card is, translated. A task graph keeps its author's name.
+pub(crate) fn kind_shown(behavior: &Behavior, node: &Node) -> String {
+    let title = edit::kind_title(behavior, node);
+    if node.kind == kinds::GRAPH {
+        title
+    } else {
+        shown(&title)
+    }
+}
+
+/// A card's title: its author's name for it, or what it is.
+pub(crate) fn title_shown(behavior: &Behavior, node: &Node) -> String {
+    if node.name.is_empty() {
+        kind_shown(behavior, node)
+    } else {
+        node.name.clone()
+    }
+}
 
 pub const PROVIDER: &str = "pulsar.npcs.behavior";
 const EDITOR: &str = "behavior-editor";

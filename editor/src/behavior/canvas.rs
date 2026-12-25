@@ -74,10 +74,10 @@ fn card(behavior: &Behavior, id: &str, node: &Node, marks: &Marks) -> NodeInstan
     };
     let mut say = |key: &str, value: Value| drop(shown.properties.insert(key.into(), value));
     say("card", serde_json::to_value(alone).unwrap_or_default());
-    say("title", json!(edit::title(behavior, node)));
+    say("title", json!(super::title_shown(behavior, node)));
     say("lines", json!(lines));
     if !node.name.is_empty() {
-        say("kind", json!(edit::kind_title(behavior, node)));
+        say("kind", json!(super::kind_shown(behavior, node)));
     }
     say("bad", json!(marks.bad.iter().any(|bad| bad == id)));
     say(
@@ -196,7 +196,7 @@ pub fn catalog(behavior: &Behavior) -> Vec<CatalogEntry> {
     let entry = |definition: String, title: &str, category: &str, help: &str, color| CatalogEntry {
         definition,
         title: title.to_owned(),
-        category: category.to_owned(),
+        category: super::shown(category),
         description: help.to_owned(),
         color: Some(color),
         inputs: Some(vec![DataType::typed(BRANCH)]),
@@ -210,7 +210,7 @@ pub fn catalog(behavior: &Behavior) -> Vec<CatalogEntry> {
         };
         entry(
             definition(kind.id, None),
-            kind.title,
+            &super::shown(kind.title),
             category,
             kind.help,
             color(kind.id),
@@ -255,7 +255,7 @@ struct Cards;
 impl Presenter for Cards {
     fn node(&self, node: &NodeInstance) -> NodePresentation {
         if node.id == START {
-            return NodePresentation::card("Start", PLAIN);
+            return NodePresentation::card(super::shown("Start"), PLAIN);
         }
         let text = |key: &str| {
             node.properties

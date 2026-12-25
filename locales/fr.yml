@@ -1,0 +1,8 @@
+# npcs plugin root translations - fr
+
+# Settings (keyed by the English text)
+"NPCs": "PNJ"
+"What NPCs may cost": "Ce que les PNJ peuvent coûter"
+"The most milliseconds of a frame that NPCs may take. They take less where few are there. With more to do than fits, NPCs far from every player look where they go less often, and who waited longest looks and decides first. A frame at 60 a second has 16.7 milliseconds": "Nombre maximal de millisecondes d'une image que les PNJ peuvent prendre. Ils en prennent moins quand ils sont peu nombreux. S'il y a plus à faire que de place, les PNJ loin de tout joueur regardent moins souvent où ils vont, et celui qui attend depuis le plus longtemps regarde et décide en premier. Une image à 60 par seconde dure 16,7 millisecondes"
+"Time for NPCs (ms per frame)": "Temps des PNJ (ms par image)"
+"Performance": "Performances"

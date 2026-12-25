@@ -438,7 +438,7 @@ impl PropertiesPanel {
                 })
             })
         };
-        let title = edit::kind_title(behavior, node);
+        let title = super::kind_shown(behavior, node);
         let mut panel = v_flex()
             .w_full()
             .gap_2()

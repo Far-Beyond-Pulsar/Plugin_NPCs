@@ -200,11 +200,17 @@ impl GraphProfile for TaskProfile {
             ));
         }
         // A task is started by its tree, not by an event.
+        // The headings are translated, so the events' one is read off the entry
+        // under it that adds an event (`blueprint_editor`'s ADD_CUSTOM_EVENT).
+        let catalog = self.blueprint.catalog();
+        let events = catalog
+            .iter()
+            .find(|entry| entry.definition == "__add_custom_event__")
+            .map(|entry| entry.category.clone());
         entries.extend(
-            self.blueprint
-                .catalog()
+            catalog
                 .into_iter()
-                .filter(|entry| entry.category != "Events"),
+                .filter(|entry| Some(&entry.category) != events.as_ref()),
         );
         entries
     }

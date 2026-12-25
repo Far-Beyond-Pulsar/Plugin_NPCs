@@ -231,7 +231,7 @@ impl Render for OutlinePanel {
                             .truncate()
                             .text_sm()
                             .when(bad, |name| name.text_color(theme.danger))
-                            .child(edit::title(&editor.behavior, node)),
+                            .child(super::title_shown(&editor.behavior, node)),
                     )
                 });
         let rows: Vec<_> = rows.collect();
