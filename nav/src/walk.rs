@@ -75,8 +75,8 @@ impl Navmesh {
         false
     }
 
-    /// From the nearest rim of the navmesh to `from`, when that is no further
-    /// than `reach`.
+    /// From the nearest rim of the navmesh to `from`, over the ground, when
+    /// that is no further than `reach`.
     pub fn rim(&self, from: Place, reach: f64) -> Option<DVec2> {
         let at = flat(from.point);
         let mut seen = [from.polygon; AROUND];
@@ -102,7 +102,7 @@ impl Navmesh {
                     out.map(|link| link.to)
                 });
                 match open {
-                    None => (least, nearest) = (away, Some(at - on)),
+                    None => (least, nearest) = (away, Some(on)),
                     Some(to) if count < AROUND && !seen[..count].contains(&to) => {
                         seen[count] = to;
                         count += 1;
@@ -111,7 +111,9 @@ impl Navmesh {
                 }
             }
         }
-        nearest
+        let on = nearest?;
+        let on = DVec3::new(on.x, from.point.y, on.y);
+        Some(-self.grid().way(from.point, on))
     }
 
     /// On a ball, the nearest way through an edge of a polygon to another map,

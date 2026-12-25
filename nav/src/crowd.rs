@@ -2,9 +2,11 @@
 //! them walks among the others: by the formula of [`crate::avoid`], and by a
 //! small network of [`crate::steer`] where it is crowded.
 
-use glam::DVec2;
+use glam::{DVec2, DVec3};
 
 use crate::avoid::{Mover, patient};
+use crate::ball::MOST as MOST_MAP;
+use crate::body::Grid;
 use crate::squares::Squares;
 use crate::steer::{self, Around, WIDE};
 
@@ -54,6 +56,7 @@ impl Near {
 pub struct Ask {
     pub who: usize,
     pub near: Near,
+    /// Over the ground, as every velocity here.
     pub wanted: DVec2,
     /// As fast as it goes.
     pub speed: f64,
@@ -68,6 +71,36 @@ pub struct Crowd {
     all: Vec<One>,
     /// With each, where its feet are.
     squares: Squares<f64, SIDE>,
+    around: Option<Round>,
+}
+
+/// What those who walk round a ball need besides.
+struct Round {
+    grid: Grid,
+    spots: Vec<Spot>,
+    /// Whoever is near a map's edge is in the squares of each map there: who
+    /// it is, by its number there.
+    who: Vec<u32>,
+}
+
+/// Someone in space.
+#[derive(Clone, Copy)]
+struct Spot {
+    at: DVec3,
+    velocity: DVec3,
+    /// Up, and the ground's x and z.
+    frame: [DVec3; 3],
+}
+
+impl Spot {
+    fn seen(&self, mover: Mover, by: &Self) -> Mover {
+        let along = |way: DVec3| DVec2::new(way.dot(by.frame[1]), way.dot(by.frame[2]));
+        Mover {
+            position: along(self.at - by.at),
+            velocity: along(self.velocity),
+            ..mover
+        }
+    }
 }
 
 impl Crowd {
@@ -78,6 +111,48 @@ impl Crowd {
         Self {
             squares: Squares::new(&places),
             all,
+            around: None,
+        }
+    }
+
+    /// The same on the tiles of `grid`, which may go round a ball: positions
+    /// are on its maps, and velocities over the ground ([`Grid::way`]).
+    pub fn on(grid: &Grid, all: Vec<One>) -> Self {
+        if grid.ball.is_none() {
+            return Self::new(all);
+        }
+        let (mut places, mut who) = (Vec::with_capacity(all.len()), Vec::new());
+        let spots = (0..).zip(&all).map(|(number, one)| {
+            let map = DVec3::new(one.mover.position.x, one.floor, one.mover.position.y);
+            for on in grid.maps(map, FURTHEST).filter(|on| on.is_finite()) {
+                places.push((DVec2::new(on.x, on.z), one.floor));
+                who.push(number);
+            }
+            let frame = grid.frame(map);
+            Spot {
+                at: grid.to_space(map),
+                velocity: frame[1] * one.mover.velocity.x + frame[2] * one.mover.velocity.y,
+                frame,
+            }
+        });
+        let spots = spots.collect();
+        Self {
+            squares: Squares::new(&places),
+            around: Some(Round {
+                grid: *grid,
+                spots,
+                who,
+            }),
+            all,
+        }
+    }
+
+    /// Number `who` as number `mine` sees it.
+    fn seen(&self, mine: usize, who: usize) -> Mover {
+        let mover = self.all[who].mover;
+        match &self.around {
+            None => mover,
+            Some(round) => round.spots[who].seen(mover, &round.spots[mine]),
         }
     }
 
@@ -94,6 +169,26 @@ impl Crowd {
             count: 0,
         };
         let far = (me.mover.radius * 2.0 + speed * 2.4).clamp(LEAST, FURTHEST);
+        if let Some(round) = &self.around {
+            // Never as far as the next map.
+            let ball = round.grid.ball.map_or(0, |ball| ball.tiles);
+            let side = round.grid.tile_size() * f64::from(ball);
+            let on_map = (far * MOST_MAP).min(side);
+            self.squares.near(me.mover.position, on_map, |other, _| {
+                let who = round.who[other.who as usize];
+                let away = round.spots[who as usize]
+                    .at
+                    .distance_squared(round.spots[mine].at);
+                if who as usize != mine
+                    && away < far * far
+                    && (other.what - me.floor).abs() < me.height
+                {
+                    near.add(who, away);
+                }
+                near.away[MOST - 1] * MOST_MAP * MOST_MAP
+            });
+            return near;
+        }
         self.squares.near(me.mover.position, far, |other, away| {
             if other.who as usize != mine && (other.what - me.floor).abs() < me.height {
                 near.add(other.who, away);
@@ -147,8 +242,8 @@ impl Crowd {
 
     /// By the formula.
     fn reckon(&self, ask: &Ask) -> DVec2 {
-        let me = &self.all[ask.who].mover;
-        let others = ask.near.iter().map(|(who, _)| self.all[who].mover);
+        let me = &self.seen(ask.who, ask.who);
+        let others = ask.near.iter().map(|(who, _)| self.seen(ask.who, who));
         patient(me, ask.wanted, ask.speed, ask.slow, others, ask.hold)
     }
 
@@ -163,20 +258,20 @@ impl Crowd {
         let mut around = [Around::default(); WIDE];
         for (around, &index) in around.iter_mut().zip(who) {
             let ask = &asks[index];
-            let me = &self.all[ask.who].mover;
+            let me = &self.seen(ask.who, ask.who);
             *around = Around::new(me, ask.wanted, wall(ask));
             for (who, _) in ask.near.iter() {
-                around.add(me, &self.all[who].mover);
+                around.add(me, &self.seen(ask.who, who));
             }
         }
         for (velocity, &index) in steer::steer(&around).into_iter().zip(who) {
             let ask = &asks[index];
-            let me = &self.all[ask.who].mover;
+            let me = &self.seen(ask.who, ask.who);
             let change = (velocity - me.velocity).clamp_length_max(HASTE * ask.hold);
             // Those who touch are pushed apart.
             let mut push = DVec2::ZERO;
             for (who, away) in ask.near.iter() {
-                let other = &self.all[who].mover;
+                let other = &self.seen(ask.who, who);
                 let over = me.radius + other.radius - away;
                 if over > 0.0 {
                     push += (me.position - other.position) / away.max(1e-3) * over;

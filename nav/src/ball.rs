@@ -38,7 +38,7 @@ const FACES: [[DVec3; 3]; 6] = [
 const APART: i32 = 3;
 
 /// The most metres of a map to one of the ground.
-const MOST: f64 = 1.5;
+pub(crate) const MOST: f64 = 1.5;
 
 /// How far a line on a map may bend from the great circle, metres.
 const BEND: f64 = 0.01;
@@ -295,6 +295,50 @@ impl Grid {
             radius: (cells.ceil() as u16).min(self.radius),
             slope: [z / whole, -both / whole, x / whole].map(|part| part as f32),
         }
+    }
+
+    /// Up at a place of a map, and the ways x and z of the ground run there:
+    /// level and at right angles, x as it runs on the map.
+    pub(crate) fn frame(&self, map: DVec3) -> [DVec3; 3] {
+        let Some((face, _)) = self.angles(map) else {
+            return [DVec3::Y, DVec3::X, DVec3::Z];
+        };
+        let up = self.to_space(map).normalize();
+        let x = FACES[usize::from(face)][1].reject_from(up).normalize();
+        [up, x, x.cross(up)]
+    }
+
+    /// Where on the map `here` is on one gets by going `by` metres over the
+    /// ground, along its x and z there.
+    pub fn stepped(&self, here: DVec3, by: DVec2) -> DVec3 {
+        if self.ball.is_none() {
+            return here + DVec3::new(by.x, 0.0, by.y);
+        }
+        let [_, x, z] = self.frame(here);
+        let there = self.to_space(here) + x * by.x + z * by.y;
+        let there = self.beside(here, there).unwrap_or(here);
+        DVec3::new(there.x, here.y, there.z)
+    }
+
+    /// The metres over the ground from `here` to a place near it, on any map,
+    /// along the ground's x and z at `here`.
+    pub fn way(&self, here: DVec3, there: DVec3) -> DVec2 {
+        if self.ball.is_none() {
+            return flat(there - here);
+        }
+        let [_, x, z] = self.frame(here);
+        let way = self.to_space(there) - self.to_space(here);
+        DVec2::new(x.dot(way), z.dot(way))
+    }
+
+    /// A way over the ground at `from` as it is told at `to`, near it.
+    pub fn turned(&self, from: DVec3, to: DVec3, way: DVec2) -> DVec2 {
+        if self.is_one_map(from, to) {
+            return way;
+        }
+        let ([_, x, z], [_, there_x, there_z]) = (self.frame(from), self.frame(to));
+        let way = x * way.x + z * way.y;
+        DVec2::new(there_x.dot(way), there_z.dot(way)).normalize_or_zero() * way.length()
     }
 
     /// How much longer a way is at `height` than at height 0.

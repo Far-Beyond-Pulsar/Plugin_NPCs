@@ -2,12 +2,14 @@
 
 use std::sync::Arc;
 
-use glam::{DVec3, Vec3};
+use glam::{DVec2, DVec3, Vec3};
+use npcs_nav::avoid::{Mover, patience};
 use npcs_nav::build::{self, Solid};
 use npcs_nav::columns;
+use npcs_nav::crowd::{Ask, Crowd, One};
 use npcs_nav::mesh::Crossing;
 use npcs_nav::path::Costs;
-use npcs_nav::walk::{Onward, Route};
+use npcs_nav::walk::{Onward, Route, WALL};
 use npcs_nav::{Body, Columns, Grid, Navmesh, Path, Place, Search, TileKey};
 
 /// Ways out all over a ball, never twice the same.
@@ -303,4 +305,92 @@ fn a_ray_from_above_meets_the_ground() {
         let hit = planet.mesh.hit(up * 50.0, -up).expect("ground all round");
         assert!((hit - 30.0).abs() < 0.3, "{hit}");
     }
+}
+
+#[test]
+fn two_crowds_pass_through_each_other_over_an_edge() {
+    const FRAME: f64 = 0.05;
+    let (speed, wide) = (1.6, 0.35);
+    let radius = 40.0;
+    let planet = Planet::new(radius, |_| 0.0, &[]);
+    let grid = &planet.grid;
+    // They meet on a corner of the cube, from both sides.
+    let middle = DVec3::ONE.normalize();
+    let side = DVec3::new(1.0, -1.0, 0.0).normalize();
+    let ahead = side.cross(middle);
+    let spot = |n: usize, way: f64| {
+        let (row, column) = ((n / 5) as f64, (n % 5) as f64 - 2.0);
+        let out = middle * radius + ahead * way * (8.0 + row * 1.2) + side * column * 1.2;
+        out.normalize() * radius
+    };
+    let mut all: Vec<_> = (0..40)
+        .map(|i| {
+            let way = if i < 20 { 1.0 } else { -1.0 };
+            let (from, to) = (spot(i % 20, way), spot(i % 20, -way));
+            let route = Route::new(planet.search(from, to));
+            (planet.place(from), route, DVec2::ZERO, 0.0, false)
+        })
+        .collect();
+    let mut closest = f64::MAX;
+    let mut took = None;
+    for step in 0..1200 {
+        let seen = all.iter().map(|(place, _, velocity, ..)| One {
+            mover: Mover {
+                position: DVec2::new(place.point.x, place.point.z),
+                velocity: *velocity,
+                radius: wide,
+                gives_way: true,
+            },
+            floor: place.point.y,
+            height: 1.8,
+        });
+        let crowd = Crowd::on(grid, seen.collect());
+        let mut asks = Vec::new();
+        for (who, (place, route, _, slow, there)) in all.iter_mut().enumerate() {
+            let wanted = match route.onward(&planet.mesh, *place, 0.3) {
+                Onward::Walk { to, .. } => grid.way(place.point, to).normalize_or_zero() * speed,
+                _ => {
+                    *there = true;
+                    DVec2::ZERO
+                }
+            };
+            asks.push(Ask {
+                who,
+                near: crowd.near(who, speed),
+                wanted,
+                speed,
+                slow: *slow,
+                hold: FRAME,
+            });
+        }
+        let wall = |ask: &Ask| planet.mesh.rim(all[ask.who].0, WALL);
+        let mut chosen = vec![DVec2::ZERO; all.len()];
+        crowd.steer(&asks, wall, &mut chosen);
+        for ((one, chosen), ask) in all.iter_mut().zip(chosen).zip(asks) {
+            let here = one.0.point;
+            let moved = planet
+                .mesh
+                .walk(one.0, grid.stepped(here, chosen * FRAME))
+                .place;
+            let went = grid.way(here, moved.point) / FRAME;
+            assert!((went - chosen).length() < 0.05, "{went} for {chosen}");
+            one.2 = grid.turned(here, moved.point, went);
+            one.3 = patience(one.3, went, ask.wanted, FRAME);
+            one.0 = moved;
+        }
+        let at: Vec<DVec3> = all.iter().map(|one| grid.to_space(one.0.point)).collect();
+        for i in 0..at.len() {
+            for j in 0..i {
+                closest = closest.min(at[i].distance(at[j]));
+            }
+        }
+        if all.iter().all(|one| one.4) {
+            took = Some(f64::from(step) * FRAME);
+            break;
+        }
+    }
+    println!("took {took:?} s, closest {closest:.2} m");
+    // About 21 m of way at 1.6 m/s, and as long again for the crush.
+    assert!(took.is_some_and(|seconds| seconds < 28.0), "{took:?}");
+    assert!(closest > wide, "walked through each other: {closest} m");
 }
