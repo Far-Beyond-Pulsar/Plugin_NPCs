@@ -1,21 +1,21 @@
 //! What a level's colliders are made of, as triangles.
 //!
-//! The collider class belongs to the physics plugin, so it is read as its
-//! contract (`pulsar.physics.classes`) gives it to anyone: by class name and
-//! property. Only what stands still counts: a body that physics or a script
-//! moves is not part of the ground.
+//! Which shape a collider stands for and where it is, the physics plugin says
+//! (`physics_api::collider`). Only what stands still counts: a body that
+//! physics or a script moves is not part of the ground.
 
 use std::collections::HashMap;
 
 use engine_backend::scene::pick::content_triangles;
 use glam::{DMat4, DVec3, Vec3};
 use npcs_nav::build::Solid;
+use physics_api::collider::{self, ColliderShape, Placed};
+use physics_api::world::Shape;
 use pulsar_scene_model::attachments;
 use pulsar_scene_model::components::Parent;
 use pulsar_scene_model::hierarchy_transform::{MAX_DEPTH, world_transform_of};
 use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::instances::instance_engine_class;
-use serde::Deserialize;
 
 pub const COLLIDER: &str = "ColliderComponent";
 const RIGID_BODY: &str = "RigidBodyComponent";
@@ -49,106 +49,61 @@ impl Hash {
     }
 }
 
-/// The properties of a collider that make its shape.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct Collider {
-    enabled: bool,
-    shape: String,
-    center: [f32; 3],
-    half_extents: [f32; 3],
-    radius: f32,
-    height: f32,
-    axis: String,
-    mesh: String,
-    is_trigger: bool,
+/// The collider component `instance`, in its object's space, if it is one that
+/// stands in the way.
+pub fn read(world: &World, instance: Entity) -> Option<Placed> {
+    let owner = attachments::owner_of(world, instance)?;
+    if !attachments::is_enabled(world, instance) || moves(world, owner) {
+        return None;
+    }
+    let class = instance_engine_class(world, instance)?.to_json().ok()?;
+    collider::placed(&class).filter(|collider| !collider.trigger)
 }
 
-impl Default for Collider {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            shape: "Box".into(),
-            center: [0.0; 3],
-            half_extents: [0.5; 3],
-            radius: 0.5,
-            height: 1.0,
-            axis: "Y".into(),
-            mesh: String::new(),
-            is_trigger: false,
-        }
-    }
+/// Whether it is made from what its object shows.
+pub fn shows(collider: &Placed) -> bool {
+    matches!(collider.shape, ColliderShape::Shown { .. })
 }
 
-impl Collider {
-    /// The collider component `instance`, if it is one that stands in the way.
-    pub fn read(world: &World, instance: Entity) -> Option<Self> {
-        let owner = attachments::owner_of(world, instance)?;
-        if !attachments::is_enabled(world, instance) || moves(world, owner) {
-            return None;
-        }
-        let data = instance_engine_class(world, instance)?.to_json().ok()?;
-        let collider: Self = serde_json::from_value(data)
-            .inspect_err(|error| tracing::warn!("a collider is left out of the navmesh: {error}"))
-            .ok()?;
-        (collider.enabled && !collider.is_trigger).then_some(collider)
-    }
-
-    /// Whether it is made from what its object shows.
-    pub fn shows(&self) -> bool {
-        matches!(self.shape.as_str(), "ConvexHull" | "TriangleMesh") && self.mesh.is_empty()
-    }
-
-    /// Its triangles in its object's space, and whether it is solid inside.
-    /// `None` for one made from what its object shows.
-    fn shape(&self) -> Option<(Vec<Vec3>, Vec<[u32; 3]>, bool)> {
-        let (radius, half) = (self.radius.max(0.0), self.height.max(0.0) * 0.5);
-        let (mut vertices, triangles) = match self.shape.as_str() {
-            "Box" => {
-                let size = Vec3::from_array(self.half_extents).max(Vec3::ZERO);
-                let corner = |i: u32| size * Vec3::new(side(i & 1), side(i & 2), side(i & 4));
-                let faces: [[u32; 4]; 6] = [
-                    [2, 6, 7, 3],
-                    [0, 1, 5, 4],
-                    [0, 4, 6, 2],
-                    [1, 3, 7, 5],
-                    [0, 2, 3, 1],
-                    [4, 5, 7, 6],
-                ];
-                (
-                    (0..8).map(corner).collect(),
-                    faces
-                        .iter()
-                        .flat_map(|&[a, b, c, d]| [[a, b, c], [a, c, d]])
-                        .collect(),
-                )
-            }
-            "Cylinder" => turned(&[(0.0, -half), (radius, -half), (radius, half), (0.0, half)]),
-            "Cone" => turned(&[(0.0, -half), (radius, -half), (0.0, half)]),
-            "Sphere" | "Capsule" => {
-                let half = if self.shape == "Sphere" { 0.0 } else { half };
-                let quarter = sides(radius) / 4;
-                let arc = |i: u32| {
-                    let (sin, cos) =
-                        (i as f32 / quarter as f32 * std::f32::consts::FRAC_PI_2).sin_cos();
-                    (cos * radius, sin * radius)
-                };
-                let below = (0..=quarter).rev().map(arc).map(|(x, y)| (x, -y - half));
-                let above = (0..=quarter).map(arc).map(|(x, y)| (x, y + half));
-                turned(&below.chain(above).collect::<Vec<_>>())
-            }
-            _ => return None,
+/// The triangles of `shape`, around its centre.
+fn triangles(shape: Shape) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+    let round = |radius: f32, half: f32| {
+        let quarter = sides(radius) / 4;
+        let arc = |i: u32| {
+            let (sin, cos) = (i as f32 / quarter as f32 * std::f32::consts::FRAC_PI_2).sin_cos();
+            (cos * radius, sin * radius)
         };
-        // Its axis, then its place.
-        for vertex in &mut vertices {
-            let Vec3 { x, y, z } = *vertex;
-            *vertex = match self.axis.as_str() {
-                "X" if self.shape != "Box" => Vec3::new(y, -x, z),
-                "Z" if self.shape != "Box" => Vec3::new(x, -z, y),
-                _ => *vertex,
-            } + Vec3::from_array(self.center);
+        let below = (0..=quarter).rev().map(arc).map(|(x, y)| (x, -y - half));
+        let above = (0..=quarter).map(arc).map(|(x, y)| (x, y + half));
+        turned(&below.chain(above).collect::<Vec<_>>())
+    };
+    match shape {
+        Shape::Box { half_extents } => {
+            let corner = |i: u32| half_extents * Vec3::new(side(i & 1), side(i & 2), side(i & 4));
+            let faces: [[u32; 4]; 6] = [
+                [2, 6, 7, 3],
+                [0, 1, 5, 4],
+                [0, 4, 6, 2],
+                [1, 3, 7, 5],
+                [0, 2, 3, 1],
+                [4, 5, 7, 6],
+            ];
+            let halves = |&[a, b, c, d]: &[u32; 4]| [[a, b, c], [a, c, d]];
+            (
+                (0..8).map(corner).collect(),
+                faces.iter().flat_map(halves).collect(),
+            )
         }
-        Some((vertices, triangles, true))
+        Shape::Sphere { radius } => round(radius, 0.0),
+        Shape::Capsule { radius, height } => round(radius, height * 0.5),
+        Shape::Cylinder { radius, height } => {
+            let half = height * 0.5;
+            turned(&[(0.0, -half), (radius, -half), (radius, half), (0.0, half)])
+        }
+        Shape::Cone { radius, height } => {
+            let half = height * 0.5;
+            turned(&[(0.0, -half), (radius, -half), (0.0, half)])
+        }
     }
 }
 
@@ -275,17 +230,18 @@ pub fn shown(world: &World, owners: &HashMap<Entity, DMat4>) -> HashMap<Entity, 
 
 /// `collider`, placed at `at`; `shown` is what its object shows, for one that
 /// is made from it.
-pub fn solid(collider: &Collider, at: DMat4, shown: Option<&[[Vec3; 3]]>) -> Option<Solid> {
+pub fn solid(collider: &Placed, at: DMat4, shown: Option<&[[Vec3; 3]]>) -> Option<Solid> {
     let origin = at.w_axis.truncate();
     let turn = glam::DMat3::from_mat4(at);
     let turned = |v: Vec3| (turn * v.as_dvec3()).as_vec3();
-    if !collider.shows() {
-        let (vertices, triangles, filled) = collider.shape()?;
+    if let ColliderShape::Is(shape) = collider.shape {
+        let (vertices, triangles) = triangles(shape);
+        let placed = |v: Vec3| turned(collider.position + collider.rotation * v);
         return Some(Solid {
             origin,
-            vertices: vertices.into_iter().map(turned).collect(),
+            vertices: vertices.into_iter().map(placed).collect(),
             triangles,
-            filled,
+            filled: true,
         });
     }
     // A convex hull is walked on as what it is made from: the hull itself
@@ -334,27 +290,22 @@ mod tests {
     /// Every shape is closed, faces outwards and has the size it says.
     #[test]
     fn shapes_are_closed_and_face_outwards() {
+        let (radius, height) = (0.5, 2.0);
+        let half_extents = Vec3::splat(0.5);
         let shapes = [
-            ("Box", "Y", [0.5, 0.5, 0.5], 1.0),
-            ("Sphere", "Y", [0.5, 0.5, 0.5], 0.523),
-            ("Cylinder", "Y", [0.5, 1.0, 0.5], 1.571),
-            ("Cylinder", "X", [1.0, 0.5, 0.5], 1.571),
-            ("Cone", "Z", [0.5, 0.5, 1.0], 0.523),
-            ("Capsule", "Z", [0.5, 0.5, 1.5], 2.094),
+            (Shape::Box { half_extents }, [0.5, 0.5, 0.5], 1.0),
+            (Shape::Sphere { radius }, [0.5, 0.5, 0.5], 0.523),
+            (Shape::Cylinder { radius, height }, [0.5, 1.0, 0.5], 1.571),
+            (Shape::Cone { radius, height }, [0.5, 1.0, 0.5], 0.523),
+            (Shape::Capsule { radius, height }, [0.5, 1.5, 0.5], 2.094),
         ];
-        for (shape, axis, size, volume) in shapes {
-            let collider = Collider {
-                shape: shape.into(),
-                axis: axis.into(),
-                height: 2.0,
-                ..Collider::default()
-            };
-            let (vertices, triangles, _) = collider.shape().unwrap();
+        for (shape, size, volume) in shapes {
+            let (vertices, triangles) = triangles(shape);
             let corner = |i: u32| vertices[i as usize];
             let high = vertices.iter().copied().reduce(Vec3::max).unwrap();
             assert!(
                 high.abs_diff_eq(Vec3::from_array(size), 0.01),
-                "{shape} {axis}: {high}"
+                "{shape:?}: {high}"
             );
             let filled: f32 = triangles
                 .iter()
@@ -362,26 +313,23 @@ mod tests {
                 .sum();
             assert!(
                 filled <= volume + 0.01 && filled > volume * 0.92,
-                "{shape} {axis}: {filled} for {volume}"
+                "{shape:?}: {filled} for {volume}"
             );
         }
     }
 
+    /// A collider stands in the navmesh as it is turned in its object.
     #[test]
-    fn a_cone_along_z_points_that_way() {
-        // Physics turns Y onto Z by 90 degrees about X.
-        let collider = Collider {
-            shape: "Cone".into(),
-            axis: "Z".into(),
-            height: 2.0,
-            ..Collider::default()
+    fn a_turned_collider_stands_turned() {
+        let half_extents = Vec3::new(2.0, 0.1, 1.0);
+        let wall = Placed {
+            shape: ColliderShape::Is(Shape::Box { half_extents }),
+            position: Vec3::new(0.0, 5.0, 0.0),
+            rotation: glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
+            trigger: false,
         };
-        let (vertices, ..) = collider.shape().unwrap();
-        let tip = vertices
-            .iter()
-            .filter(|v| v.x.abs() + v.y.abs() < 1e-5)
-            .map(|v| v.z)
-            .fold(f32::MIN, f32::max);
-        assert!((tip - 1.0).abs() < 1e-5, "{tip}");
+        let solid = solid(&wall, DMat4::IDENTITY, None).unwrap();
+        let high = solid.vertices.iter().copied().reduce(Vec3::max).unwrap();
+        assert!(high.abs_diff_eq(Vec3::new(0.1, 7.0, 1.0), 1e-5), "{high}");
     }
 }
