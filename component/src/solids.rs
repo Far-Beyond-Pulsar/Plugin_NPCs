@@ -9,6 +9,8 @@ use std::collections::HashMap;
 use engine_backend::scene::pick::content_triangles;
 use glam::{DMat4, DVec3, Vec3};
 use npcs_nav::build::Solid;
+use physics_api::body::{BodyType, RigidBody};
+use physics_api::character::CharacterController;
 use physics_api::collider::{ColliderShape, Description, Placed};
 use physics_api::world::Shape;
 use pulsar_scene_model::attachments;
@@ -19,8 +21,7 @@ use pulsar_world_registry::instances::instance_engine_class;
 use serde::Deserialize;
 
 pub const COLLIDER: &str = "ColliderComponent";
-const RIGID_BODY: &str = "RigidBodyComponent";
-const CHARACTER: &str = "CharacterControllerComponent";
+const CHARACTER: &str = CharacterController::CLASS;
 
 /// How closely round shapes are followed: how many metres off one may be, and
 /// between how many sides.
@@ -152,6 +153,7 @@ fn turned(profile: &[(f32, f32)]) -> (Vec<Vec3>, Vec<[u32; 3]>) {
 
 /// Whether physics or a script moves `object`.
 fn moves(world: &World, object: Entity) -> bool {
+    let bodies = RigidBody::resolve();
     let mut at = Some(object);
     for _ in 0..MAX_DEPTH {
         let Some(object) = at else { break };
@@ -165,11 +167,11 @@ fn moves(world: &World, object: Entity) -> bool {
             if meta.class_name == CHARACTER {
                 return true;
             }
-            if meta.class_name == RIGID_BODY {
-                let data = instance_engine_class(world, instance)
-                    .and_then(|class| class.to_json().ok())
-                    .unwrap_or_default();
-                return data["enabled"] != false && data["body_type"] != "Static";
+            if meta.class_name == RigidBody::CLASS {
+                return bodies.is_none_or(|bodies| {
+                    bodies.enabled.get(world, instance) != Some(&false)
+                        && bodies.body_type.get(world, instance) != Some(&BodyType::Static)
+                });
             }
         }
         at = world.get::<Parent>(object).map(|parent| parent.0);
