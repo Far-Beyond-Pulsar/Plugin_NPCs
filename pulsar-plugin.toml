@@ -9,16 +9,17 @@ enabled_by_default = true
 provides = [
     { id = "pulsar.npcs.classes", kind = "class", members = ["NavmeshComponent", "NavAreaComponent", "NavLinkComponent", "NavAgentComponent", "AiControllerComponent", "PatrolRouteComponent", "SensesComponent", "NoticeableComponent", "NpcGroupComponent"], version = 1 },
 ]
-# The colliders a navmesh is built from, by class name: the plugin links none
-# of physics' crates. Without physics a navmesh has nothing to stand on.
+# The colliders a navmesh is built from: the plugin links physics' api crate and
+# none of the simulation. Without physics a navmesh has nothing to stand on.
 requires = [
     { id = "pulsar.physics.classes", optional = true },
-    # Rays, for what an NPC sees.
+    # Rays, for what an NPC sees, and what a collider is.
     { id = "pulsar.physics.api", optional = true },
     # How a noise spreads. Without it, it goes straight and walls muffle it.
     { id = "pulsar.audio.api", optional = true },
     # An agent asks a character to walk, when its object has one.
     { id = "pulsar.character.classes", optional = true },
+    { id = "pulsar.character.api", optional = true },
     # Task graphs are edited and compiled as Blueprints; a game carries modules.
     { id = "pulsar.blueprints.api", optional = true },
     # Who the player is: whoever has the input for one.

@@ -23,6 +23,7 @@ use npcs_nav::file::{self, BuiltTile};
 use npcs_nav::sight::Screen;
 use npcs_nav::{Columns, Grid, TileKey};
 use parking_lot::{Mutex, RwLock};
+use physics_api::collider::Placed;
 use pulsar_class::replication::has_authority;
 use pulsar_scene_model::attachments::{self, ComponentOwner};
 use pulsar_scene_model::components::{Parent, Transform};
@@ -37,7 +38,7 @@ use crate::components::{NavmeshComponent, NavmeshPath};
 use crate::ground::{Ground, Reader};
 use crate::navigation::{self, Built, Covered, For, ForBody, Navigation, NavigationHere, touches};
 use crate::planets::Planets;
-use crate::solids::{self, COLLIDER, Collider, Hash};
+use crate::solids::{self, COLLIDER, Hash};
 
 /// A change waits this long for the next one, so a drag is not built at
 /// every step of it.
@@ -81,7 +82,7 @@ const FIT_AGAIN: Duration = Duration::from_millis(500);
 const REVISION: u8 = 1;
 
 struct Known {
-    collider: Collider,
+    collider: Placed,
     owner: Entity,
     /// In the world, and in the frame of the planet it is on, if any.
     placed: DMat4,
@@ -683,7 +684,7 @@ impl NavmeshBuilder {
         for instance in std::mem::take(&mut self.changed) {
             let now = world
                 .is_alive(instance)
-                .then(|| Collider::read(world, instance))
+                .then(|| solids::read(world, instance))
                 .flatten();
             let place = attachments::owner_of(world, instance)
                 .and_then(|owner| Some((owner, solids::placed(world, owner)?)));
@@ -692,7 +693,7 @@ impl NavmeshBuilder {
                     let known = self.known.entry(instance).or_insert_with(|| {
                         let (planet, at) = on_ground(&self.planets, placed);
                         Known {
-                            collider: collider.clone(),
+                            collider,
                             owner,
                             placed,
                             planet,
@@ -722,7 +723,7 @@ impl NavmeshBuilder {
                 if placed.is_some_and(|placed| known.is_moved(&self.planets, placed)) {
                     remake.insert(instance);
                 }
-                if known.collider.shows()
+                if solids::shows(&known.collider)
                     && (known.solid.is_none()
                         || moved.iter().any(|&object| {
                             object != known.owner && is_under(world, object, known.owner)
@@ -736,7 +737,7 @@ impl NavmeshBuilder {
         let wanting: HashMap<Entity, DMat4> = self
             .known
             .values()
-            .filter(|known| known.collider.shows() && known.shown.is_none())
+            .filter(|known| solids::shows(&known.collider) && known.shown.is_none())
             .map(|known| (known.owner, known.placed))
             .collect();
         if !wanting.is_empty() {
@@ -745,7 +746,7 @@ impl NavmeshBuilder {
             owners.extend(
                 self.known
                     .values()
-                    .filter(|known| known.collider.shows())
+                    .filter(|known| solids::shows(&known.collider))
                     .map(|known| (known.owner, known.placed)),
             );
             let mut shown = solids::shown(world, &owners);
@@ -754,7 +755,7 @@ impl NavmeshBuilder {
                 .map(|(owner, triangles)| (owner, Arc::new(triangles)))
                 .collect();
             for (&instance, known) in &mut self.known {
-                if known.collider.shows() && known.shown.is_none() {
+                if solids::shows(&known.collider) && known.shown.is_none() {
                     known.shown = shown.get(&known.owner).cloned();
                     remake.insert(instance);
                 }

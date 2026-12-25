@@ -16,6 +16,8 @@ npcs_behavior = { workspace = true }
 audio_api = { workspace = true }
 # What stands between an NPC and what it looks at.
 physics_api = { workspace = true }
+# Asking a character to walk.
+character_api = { workspace = true }
 npcs_nav = { workspace = true }
 engine_class_derive = { workspace = true }
 pulsar_reflection = { workspace = true }
