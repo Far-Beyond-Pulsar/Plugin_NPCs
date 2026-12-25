@@ -20,7 +20,7 @@ use super::canvas::{self, BehaviorProfile, Marks};
 use super::graphs::{self, GraphProblem};
 use super::tasks::OpenTask;
 use super::view::Framed;
-use super::watch::Watching;
+use super::watch::{InGame, Watching};
 
 /// One step of the history: the behavior before and after it.
 #[derive(Clone)]
@@ -83,6 +83,8 @@ pub struct BehaviorEditor {
     others: HashMap<String, Option<Behavior>>,
     pub(super) framed: Framed,
     pub(super) watching: Option<Watching>,
+    pub(super) in_games: Vec<InGame>,
+    _follow_games: Task<()>,
 }
 
 impl EventEmitter<PanelEvent> for BehaviorEditor {}
@@ -198,6 +200,8 @@ impl BehaviorEditor {
             others: HashMap::new(),
             framed: Framed::default(),
             watching: None,
+            in_games: Vec::new(),
+            _follow_games: Self::follow_games(cx),
         };
         let open = (editor.file.clone(), cx.entity().downgrade());
         OPEN.lock()

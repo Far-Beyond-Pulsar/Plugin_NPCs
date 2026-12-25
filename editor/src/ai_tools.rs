@@ -43,8 +43,8 @@ pub fn npc_list(ctx: &ToolContext) -> Result<Value> {
 
 /// Ask an NPC what it does and why: the branch it is in, what it remembers,
 /// why it does nothing that comes first in its tree, and what it decided. The
-/// level has to be playing. Decisions are kept from the first call on, so call
-/// it again after a while to see how it got there.
+/// level has to be playing. Decisions are kept for a minute after each call, so
+/// call it again within one to see how it got there.
 ///
 /// # Arguments
 /// * `id` - The NPC's object id, from npc_list.
@@ -53,11 +53,10 @@ pub fn npc_why(ctx: &ToolContext, id: String) -> Result<Value> {
     let state = open_scene(ctx)?;
     let state = state.read();
     let mut world = state.scene.world_mut();
-    let instance = watch::find(&world, &id)
+    watch::find(&world, &id)
         .ok_or_else(|| anyhow!("No NPC with id '{id}'. Use npc_list to find ids."))?;
-    let thoughts = watch::thoughts(&world, instance)
+    let thoughts = watch::look(&mut world, &id)
         .ok_or_else(|| anyhow!("It runs only while the level is played."))?;
-    watch::set(&mut world, instance, true);
     let decided = thoughts.decided.iter();
     let decided = decided.map(|(at, what)| json!({ "seconds": at, "what": what }));
     let memory = thoughts.memory.iter();

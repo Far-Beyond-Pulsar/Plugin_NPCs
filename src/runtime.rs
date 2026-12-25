@@ -5,10 +5,11 @@ use engine_backend::scene::game_hooks::{
     AssetChangedRegistration, ScriptPhaseRegistration, TickPhaseRegistration,
 };
 use engine_backend::scene::{ClassSpec, ComponentsBuilder};
+use engine_backend::services::game_line::GameQuestionRegistration;
 use npcs_component::{
     AiControllerComponent, NavAgentComponent, NavAreaComponent, NavLinkComponent, NavmeshComponent,
     NoticeableComponent, NpcGroupComponent, PatrolRouteComponent, SensesComponent, agent,
-    build as navmesh, controller, group, navigation, senses,
+    build as navmesh, controller, group, navigation, senses, watch,
 };
 use pulsar_settings::project::ProjectSettingsRegistration;
 use pulsar_world_registry::systems::COMPONENTS;
@@ -94,6 +95,13 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         origin: p.origin(),
         name: "npcs.types_file",
         on_changed: navigation::file_changed,
+    });
+
+    // What an NPC thinks, for the behavior editor that started this game.
+    p.add(GameQuestionRegistration {
+        origin: p.origin(),
+        name: watch::QUESTION,
+        answer: watch::answer,
     });
 }
 

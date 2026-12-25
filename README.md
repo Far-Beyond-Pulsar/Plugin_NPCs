@@ -12,7 +12,7 @@ A task is a graph inside the behavior, with parameters each card fills in:
 
 ![The Swing Baton task: a Task Input node with a Damage parameter, a wait, and Finish Task](docs/task-graph.png)
 
-*Watch* shows what an NPC does while the level plays, and why:
+*Watch* shows what an NPC does while the level plays or the game runs from Build & Run, and why:
 
 ![The guard's behavior with its Wait card lit. Below: Fight needs Target is set, Look into it needs Noise is set, Patrol could not run](docs/watching.png)
 
@@ -25,8 +25,8 @@ A task is a graph inside the behavior, with parameters each card fills in:
   copy it into the project and change it.
 - **Watching**: F9 while playing draws, over the nearest NPCs, the way each goes, what it sees and hears, and which part of its
   behavior runs. The editor shows the same for what is selected. Build & Run has it too; the game players get does not.
-- **Watching one think**: *Watch* in the behavior editor lights up the cards one NPC runs while the level plays, with what it
-  remembers, its last decisions and why nothing that comes first in the tree runs.
+- **Watching one think**: *Watch* in the behavior editor lights up the cards one NPC runs, in a level that plays or in a
+  game that Build & Run started, with what it remembers, its last decisions and why nothing that comes first in the tree runs.
 - **Bodies and ground**: a `.navtypes` file says who walks (a person, a troll) and what a metre of mud or road costs. It has an
   editor; *Bodies and ground* in the Navigation panel opens it.
 
