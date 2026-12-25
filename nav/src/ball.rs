@@ -161,16 +161,8 @@ impl Grid {
     /// Where on the maps a point is.
     pub fn to_map(&self, space: DVec3) -> DVec3 {
         let Some(ball) = &self.ball else { return space };
-        let size = space.abs();
-        let axis = if size.x >= size.y && size.x >= size.z {
-            0
-        } else if size.y >= size.z {
-            1
-        } else {
-            2
-        };
-        let face = 2 * axis + usize::from(space[axis] <= 0.0);
-        self.on_face(ball, face, space).unwrap_or_default()
+        self.on_face(ball, face_of(space), space)
+            .unwrap_or_default()
     }
 
     /// Where a point would be on a face's map if that went on past its edge;
@@ -297,14 +289,14 @@ impl Grid {
         }
     }
 
-    /// Up at a place of a map, and the ways x and z of the ground run there:
-    /// level and at right angles, x as it runs on the map.
-    pub(crate) fn frame(&self, map: DVec3) -> [DVec3; 3] {
-        let Some((face, _)) = self.angles(map) else {
+    /// Up at a point in space, and the ways x and z of the ground run there:
+    /// level and at right angles, x as it runs on the map the point is on.
+    pub fn frame(&self, space: DVec3) -> [DVec3; 3] {
+        if self.ball.is_none() {
             return [DVec3::Y, DVec3::X, DVec3::Z];
-        };
-        let up = self.to_space(map).normalize();
-        let x = FACES[usize::from(face)][1].reject_from(up).normalize();
+        }
+        let up = space.normalize();
+        let x = FACES[face_of(space)][1].reject_from(up).normalize();
         [up, x, x.cross(up)]
     }
 
@@ -314,10 +306,10 @@ impl Grid {
         if self.ball.is_none() {
             return here + DVec3::new(by.x, 0.0, by.y);
         }
-        let [_, x, z] = self.frame(here);
-        let there = self.to_space(here) + x * by.x + z * by.y;
-        let there = self.beside(here, there).unwrap_or(here);
-        DVec3::new(there.x, here.y, there.z)
+        let from = self.to_space(here);
+        let [_, x, z] = self.frame(from);
+        let there = self.beside(here, from + x * by.x + z * by.y);
+        there.unwrap_or(here).with_y(here.y)
     }
 
     /// The metres over the ground from `here` to a place near it, on any map,
@@ -326,19 +318,47 @@ impl Grid {
         if self.ball.is_none() {
             return flat(there - here);
         }
-        let [_, x, z] = self.frame(here);
-        let way = self.to_space(there) - self.to_space(here);
+        let from = self.to_space(here);
+        let [_, x, z] = self.frame(from);
+        let way = self.to_space(there) - from;
         DVec2::new(x.dot(way), z.dot(way))
     }
 
     /// A way over the ground at `from` as it is told at `to`, near it.
     pub fn turned(&self, from: DVec3, to: DVec3, way: DVec2) -> DVec2 {
-        if self.is_one_map(from, to) {
+        if self.ball.is_none() {
+            return way;
+        }
+        let (from, to) = (self.to_space(from), self.to_space(to));
+        if face_of(from) == face_of(to) {
             return way;
         }
         let ([_, x, z], [_, there_x, there_z]) = (self.frame(from), self.frame(to));
-        let way = x * way.x + z * way.y;
-        DVec2::new(there_x.dot(way), there_z.dot(way)).normalize_or_zero() * way.length()
+        let along = x * way.x + z * way.y;
+        DVec2::new(there_x.dot(along), there_z.dot(along)).normalize_or_zero() * way.length()
+    }
+
+    /// The tiles of a ball within `reach` metres of a point in space.
+    pub fn near(&self, space: DVec3, reach: f64) -> Vec<TileKey> {
+        let size = self.tile_size();
+        let half = DVec3::new(0.5, 0.0, 0.5) * size;
+        // To the middle of a tile that `reach` only just touches.
+        let within = reach + size;
+        let mut found = Vec::new();
+        for map in self.maps(self.to_map(space), within) {
+            let edge = DVec3::new(within, 0.0, within) * MOST;
+            let (low, high) = (TileKey::at(self, map - edge), TileKey::at(self, map + edge));
+            for z in low.z.max(0)..=high.z.min(self.ball.map_or(0, |ball| ball.tiles - 1)) {
+                let keys = (low.x..=high.x).map(|x| TileKey { x, z });
+                found.extend(keys.filter(|key| {
+                    let middle = self.to_space(key.origin(self) + half);
+                    self.has(*key) && self.around_to(middle, space) <= within
+                }));
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        found
     }
 
     /// How much longer a way is at `height` than at height 0.
@@ -427,6 +447,19 @@ impl Grid {
             whole,
         }
     }
+}
+
+/// The face a point in space is over.
+fn face_of(space: DVec3) -> usize {
+    let size = space.abs();
+    let axis = if size.x >= size.y && size.x >= size.z {
+        0
+    } else if size.y >= size.z {
+        1
+    } else {
+        2
+    };
+    2 * axis + usize::from(space[axis] <= 0.0)
 }
 
 fn flat(point: DVec3) -> DVec2 {

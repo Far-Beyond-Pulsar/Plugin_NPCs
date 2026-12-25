@@ -6,7 +6,7 @@ use glam::{DVec2, DVec3, Vec3};
 use npcs_nav::avoid::{Mover, patience};
 use npcs_nav::build::{self, Solid};
 use npcs_nav::columns;
-use npcs_nav::crowd::{Ask, Crowd, One};
+use npcs_nav::crowd::{Ask, Crowd, OnBall, One};
 use npcs_nav::mesh::Crossing;
 use npcs_nav::path::Costs;
 use npcs_nav::walk::{Onward, Route, WALL};
@@ -344,7 +344,12 @@ fn two_crowds_pass_through_each_other_over_an_edge() {
             floor: place.point.y,
             height: 1.8,
         });
-        let crowd = Crowd::on(grid, seen.collect());
+        let on = |one: &(Place, Route, DVec2, f64, bool)| OnBall {
+            ball: 0,
+            at: grid.to_space(one.0.point),
+        };
+        let on: Vec<_> = all.iter().map(|one| Some(on(one))).collect();
+        let crowd = Crowd::around(&[*grid], seen.collect(), &on);
         let mut asks = Vec::new();
         for (who, (place, route, _, slow, there)) in all.iter_mut().enumerate() {
             let wanted = match route.onward(&planet.mesh, *place, 0.3) {
@@ -393,4 +398,20 @@ fn two_crowds_pass_through_each_other_over_an_edge() {
     // About 21 m of way at 1.6 m/s, and as long again for the crush.
     assert!(took.is_some_and(|seconds| seconds < 28.0), "{took:?}");
     assert!(closest > wide, "walked through each other: {closest} m");
+}
+
+#[test]
+fn the_tiles_near_a_point_are_those_of_a_look_at_all() {
+    let grid = Grid::around(&Body::default(), 1.0, 60.0);
+    let half = DVec3::new(0.5, 0.0, 0.5) * grid.tile_size();
+    for n in 0..60 {
+        let (at, reach) = (way(n) * 60.0, 5.0 + n as f64 % 25.0);
+        let near = |key: &TileKey| {
+            let middle = grid.to_space(key.origin(&grid) + half);
+            middle.angle_between(at) * 60.0 <= reach + grid.tile_size()
+        };
+        let mut all: Vec<TileKey> = grid.all().filter(near).collect();
+        all.sort_unstable();
+        assert_eq!(grid.near(at, reach), all);
+    }
 }

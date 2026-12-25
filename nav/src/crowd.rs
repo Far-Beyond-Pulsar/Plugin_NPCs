@@ -5,7 +5,7 @@
 use glam::{DVec2, DVec3};
 
 use crate::avoid::{Mover, patient};
-use crate::ball::MOST as MOST_MAP;
+use crate::ball::MOST as WIDEST;
 use crate::body::Grid;
 use crate::squares::Squares;
 use crate::steer::{self, Around, WIDE};
@@ -24,6 +24,10 @@ const COMPANY: usize = 3;
 const SLOW: f64 = 0.5;
 /// How fast someone in a crowd changes speed, m/s².
 const HASTE: f64 = 8.0;
+
+/// How far the maps of one ball are from those of the next in the squares,
+/// metres.
+const BESIDE: f64 = 1.0e8;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct One {
@@ -74,29 +78,54 @@ pub struct Crowd {
     around: Option<Round>,
 }
 
-/// What those who walk round a ball need besides.
+/// Where someone is who walks round a ball: which of the balls, and where
+/// around its middle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OnBall {
+    pub ball: u32,
+    pub at: DVec3,
+}
+
+/// What a crowd needs besides when some of it walk round balls.
 struct Round {
-    grid: Grid,
-    spots: Vec<Spot>,
+    spots: Vec<Option<Spot>>,
     /// Whoever is near a map's edge is in the squares of each map there: who
     /// it is, by its number there.
     who: Vec<u32>,
 }
 
-/// Someone in space.
+/// Someone on a ball.
 #[derive(Clone, Copy)]
 struct Spot {
-    at: DVec3,
+    on: OnBall,
+    /// On its map, as the squares have it.
+    map: DVec2,
     velocity: DVec3,
     /// Up, and the ground's x and z.
     frame: [DVec3; 3],
 }
 
 impl Spot {
+    fn new(grids: &[Grid], on: OnBall, velocity: DVec2) -> Option<Self> {
+        let grid = grids.get(on.ball as usize).filter(|_| on.at.is_finite())?;
+        let frame = grid.frame(on.at);
+        Some(Self {
+            on,
+            map: Self::place(grid.to_map(on.at), on.ball),
+            velocity: frame[1] * velocity.x + frame[2] * velocity.y,
+            frame,
+        })
+    }
+
+    /// The maps of each ball lie beside the level and those of the others.
+    fn place(map: DVec3, ball: u32) -> DVec2 {
+        DVec2::new(map.x, map.z + f64::from(ball + 1) * BESIDE)
+    }
+
     fn seen(&self, mover: Mover, by: &Self) -> Mover {
         let along = |way: DVec3| DVec2::new(way.dot(by.frame[1]), way.dot(by.frame[2]));
         Mover {
-            position: along(self.at - by.at),
+            position: along(self.on.at - by.on.at),
             velocity: along(self.velocity),
             ..mover
         }
@@ -115,34 +144,32 @@ impl Crowd {
         }
     }
 
-    /// The same on the tiles of `grid`, which may go round a ball: positions
-    /// are on its maps, and velocities over the ground ([`Grid::way`]).
-    pub fn on(grid: &Grid, all: Vec<One>) -> Self {
-        if grid.ball.is_none() {
-            return Self::new(all);
-        }
+    /// The same when some walk round the balls of `grids`: where `on` says so,
+    /// a position is not looked at, and a velocity is along the ground there
+    /// ([`Grid::frame`]).
+    pub fn around(grids: &[Grid], all: Vec<One>, on: &[Option<OnBall>]) -> Self {
         let (mut places, mut who) = (Vec::with_capacity(all.len()), Vec::new());
-        let spots = (0..).zip(&all).map(|(number, one)| {
-            let map = DVec3::new(one.mover.position.x, one.floor, one.mover.position.y);
-            for on in grid.maps(map, FURTHEST).filter(|on| on.is_finite()) {
-                places.push((DVec2::new(on.x, on.z), one.floor));
+        let spots = (0..).zip(all.iter().zip(on)).map(|(number, (one, on))| {
+            let spot = on.and_then(|on| Spot::new(grids, on, one.mover.velocity));
+            let mut put = |place| {
+                places.push((place, one.floor));
                 who.push(number);
+            };
+            match &spot {
+                None if on.is_none() => put(one.mover.position),
+                None => {}
+                Some(Spot { on, .. }) => {
+                    let grid = &grids[on.ball as usize];
+                    let maps = grid.maps(grid.to_map(on.at), FURTHEST);
+                    maps.for_each(|map| put(Spot::place(map, on.ball)));
+                }
             }
-            let frame = grid.frame(map);
-            Spot {
-                at: grid.to_space(map),
-                velocity: frame[1] * one.mover.velocity.x + frame[2] * one.mover.velocity.y,
-                frame,
-            }
+            spot
         });
         let spots = spots.collect();
         Self {
             squares: Squares::new(&places),
-            around: Some(Round {
-                grid: *grid,
-                spots,
-                who,
-            }),
+            around: Some(Round { spots, who }),
             all,
         }
     }
@@ -150,9 +177,10 @@ impl Crowd {
     /// Number `who` as number `mine` sees it.
     fn seen(&self, mine: usize, who: usize) -> Mover {
         let mover = self.all[who].mover;
-        match &self.around {
-            None => mover,
-            Some(round) => round.spots[who].seen(mover, &round.spots[mine]),
+        let spot = |who: usize| self.around.as_ref()?.spots[who].as_ref();
+        match (spot(who), spot(mine)) {
+            (Some(spot), Some(mine)) => spot.seen(mover, mine),
+            _ => mover,
         }
     }
 
@@ -170,22 +198,24 @@ impl Crowd {
         };
         let far = (me.mover.radius * 2.0 + speed * 2.4).clamp(LEAST, FURTHEST);
         if let Some(round) = &self.around {
-            // Never as far as the next map.
-            let ball = round.grid.ball.map_or(0, |ball| ball.tiles);
-            let side = round.grid.tile_size() * f64::from(ball);
-            let on_map = (far * MOST_MAP).min(side);
-            self.squares.near(me.mover.position, on_map, |other, _| {
+            let mine_on = round.spots[mine];
+            let (from, wide) = match &mine_on {
+                None => (me.mover.position, 1.0),
+                Some(spot) => (spot.map, WIDEST),
+            };
+            self.squares.near(from, far * wide, |other, aside| {
                 let who = round.who[other.who as usize];
-                let away = round.spots[who as usize]
-                    .at
-                    .distance_squared(round.spots[mine].at);
+                let away = match (&round.spots[who as usize], &mine_on) {
+                    (Some(other), Some(me)) => other.on.at.distance_squared(me.on.at),
+                    _ => aside,
+                };
                 if who as usize != mine
                     && away < far * far
                     && (other.what - me.floor).abs() < me.height
                 {
                     near.add(who, away);
                 }
-                near.away[MOST - 1] * MOST_MAP * MOST_MAP
+                near.away[MOST - 1] * wide * wide
             });
             return near;
         }
