@@ -94,6 +94,16 @@ struct Round {
     who: Vec<u32>,
 }
 
+impl Round {
+    /// `mover`, who is number `who`, as number `mine` sees it.
+    fn seen(&self, mover: Mover, mine: usize, who: usize) -> Mover {
+        match (&self.spots[who], &self.spots[mine]) {
+            (Some(spot), Some(mine)) => spot.seen(mover, mine),
+            _ => mover,
+        }
+    }
+}
+
 /// Someone on a ball.
 #[derive(Clone, Copy)]
 struct Spot {
@@ -175,12 +185,12 @@ impl Crowd {
     }
 
     /// Number `who` as number `mine` sees it.
+    #[inline]
     fn seen(&self, mine: usize, who: usize) -> Mover {
         let mover = self.all[who].mover;
-        let spot = |who: usize| self.around.as_ref()?.spots[who].as_ref();
-        match (spot(who), spot(mine)) {
-            (Some(spot), Some(mine)) => spot.seen(mover, mine),
-            _ => mover,
+        match &self.around {
+            None => mover,
+            Some(round) => round.seen(mover, mine, who),
         }
     }
 

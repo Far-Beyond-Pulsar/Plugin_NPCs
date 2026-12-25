@@ -211,6 +211,7 @@ impl Ground {
         }
     }
 
+    #[inline]
     pub fn to_space(&self, world: DVec3) -> DVec3 {
         match self.planet {
             None => world,
@@ -218,6 +219,7 @@ impl Ground {
         }
     }
 
+    #[inline]
     pub fn to_world(&self, space: DVec3) -> DVec3 {
         match self.planet {
             None => space,
@@ -230,23 +232,33 @@ impl Ground {
     }
 
     /// A way in space along the ground's x and z at `at`.
+    #[inline]
     pub fn along(&self, at: DVec3, way: DVec3) -> DVec2 {
+        if self.planet.is_none() {
+            return DVec2::new(way.x, way.z);
+        }
         let [_, x, z] = self.grid.frame(at);
         DVec2::new(x.dot(way), z.dot(way))
     }
 
     /// A way over the ground at `at`, in space.
+    #[inline]
     pub fn across(&self, at: DVec3, way: DVec2) -> DVec3 {
+        if self.planet.is_none() {
+            return DVec3::new(way.x, 0.0, way.y);
+        }
         let [_, x, z] = self.grid.frame(at);
         x * way.x + z * way.y
     }
 
     /// What is `height` over a place on the navmesh.
+    #[inline]
     pub fn over(&self, place: Place, height: f64) -> DVec3 {
         self.grid.to_space(place.point + DVec3::Y * height)
     }
 
     /// How high it is over the ball, or in the level.
+    #[inline]
     pub fn height(&self, space: DVec3) -> f64 {
         self.grid
             .ball
@@ -254,6 +266,7 @@ impl Ground {
     }
 
     /// Whether all of the way there is too much to have ground for at once.
+    #[inline]
     pub fn is_far(&self, from: DVec3, to: DVec3) -> bool {
         self.planet.is_some() && self.grid.around_to(from, to) > FAR_TO_GO
     }
