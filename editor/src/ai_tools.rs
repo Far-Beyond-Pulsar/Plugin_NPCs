@@ -93,7 +93,11 @@ pub fn nav_test_path(
     let navigation = navigation.read();
     let body = body.unwrap_or_default();
     if navigation.body(&body).is_none() {
-        let names: Vec<_> = navigation.bodies.iter().map(|body| &*body.name).collect();
+        let names: Vec<_> = {
+            let own = navigation.bodies.iter();
+            let own = own.filter(|body| body.planet().is_none());
+            own.map(|body| &*body.name).collect()
+        };
         bail!("No body '{body}'. The level has: {}", names.join(", "));
     }
     let settling = navigation.is_settling();

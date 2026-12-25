@@ -10,6 +10,7 @@ use pulsar_scenedb::{Entity, World};
 
 use crate::agent::{self, Status};
 use crate::controller::Brain;
+use crate::planets::{Ups, way_around};
 use crate::route::PatrolRouteComponent;
 use crate::senses::{self, SensesComponent};
 use crate::{AiControllerComponent, NavAgentComponent};
@@ -34,7 +35,7 @@ const ENEMY: Color = [0.95, 0.3, 0.3, 1.0];
 const LOST: Color = [1.0, 0.6, 0.2, 1.0];
 const TEXT: Color = [1.0, 1.0, 1.0, 1.0];
 /// Things on the ground float this far above it, to be seen on it.
-const LIFT: DVec3 = DVec3::new(0.0, 0.08, 0.0);
+const LIFT: f64 = 0.08;
 /// How many metres high a letter is for each metre it is away, and at least.
 const LETTER: f64 = 0.014;
 const SMALLEST: f64 = 0.12;
@@ -43,19 +44,33 @@ pub fn line(lines: &mut Vec<Line>, from: DVec3, to: DVec3, color: Color) {
     lines.push(Line { from, to, color });
 }
 
-/// Part of a circle on the ground, from one angle to another (radians, 0 is
-/// -Z, turning to the left).
-fn bow(lines: &mut Vec<Line>, middle: DVec3, radius: f64, from: f64, to: f64, color: Color) {
-    let steps = (((to - from).abs() * 8.0).ceil() as u32).clamp(4, 48);
+/// Part of a circle on the ground: as far to both sides of `ahead`, which is
+/// level where up is `up`, as `half` (radians).
+fn bow(
+    lines: &mut Vec<Line>,
+    middle: DVec3,
+    [ahead, up]: [DVec3; 2],
+    radius: f64,
+    half: f64,
+    color: Color,
+) {
+    let steps = ((half * 16.0).ceil() as u32).clamp(4, 48);
     let at = |step: u32| {
-        let angle = from + (to - from) * f64::from(step) / f64::from(steps);
-        middle - DVec3::new(angle.sin(), 0.0, angle.cos()) * radius
+        let angle = half * (2.0 * f64::from(step) / f64::from(steps) - 1.0);
+        middle + aside(ahead, up, angle) * radius
     };
     (0..steps).for_each(|step| line(lines, at(step), at(step + 1), color));
 }
 
-pub fn ring(lines: &mut Vec<Line>, middle: DVec3, radius: f64, color: Color) {
-    bow(lines, middle, radius, 0.0, std::f64::consts::TAU, color);
+/// `ahead` turned to the left.
+fn aside(ahead: DVec3, up: DVec3, angle: f64) -> DVec3 {
+    ahead * angle.cos() + up.cross(ahead) * angle.sin()
+}
+
+/// A circle on the ground, where up is `up`.
+pub fn ring(lines: &mut Vec<Line>, middle: DVec3, up: DVec3, radius: f64, color: Color) {
+    let ways = [way_around(up, 0.0), up];
+    bow(lines, middle, ways, radius, std::f64::consts::PI, color);
 }
 
 /// Where a text is seen from: the eye, and what is right and up for it.
@@ -89,25 +104,29 @@ pub fn settings(world: &World, npc: Entity, lines: &mut Vec<Line>) {
     let Some(matrix) = world_matrix_of(world, npc) else {
         return;
     };
-    let here = matrix.w_axis.truncate() + LIFT;
+    let here = matrix.w_axis.truncate();
+    let up = Ups::of(world).at(here);
+    let here = here + up * LIFT;
     let ahead = -matrix.z_axis.truncate();
-    let facing = (-ahead.x).atan2(-ahead.z);
+    let ahead = ahead.reject_from_normalized(up).try_normalize();
+    let ahead = ahead.unwrap_or_else(|| way_around(up, 0.0));
     for (_, senses) in attachments::enabled_components_of::<SensesComponent>(world, npc) {
         let sight = f64::from(senses.sight);
         let half = f64::from(senses.angle.clamp(0.0, 360.0)).to_radians() * 0.5;
-        bow(lines, here, sight, facing - half, facing + half, SIGHT);
+        bow(lines, here, [ahead, up], sight, half, SIGHT);
         if senses.angle < 360.0 {
-            for angle in [facing - half, facing + half] {
-                let edge = here - DVec3::new(angle.sin(), 0.0, angle.cos()) * sight;
+            for angle in [-half, half] {
+                let edge = here + aside(ahead, up, angle) * sight;
                 line(lines, here, edge, SIGHT);
             }
         }
-        ring(lines, here, f64::from(senses.hearing), HEARING);
+        ring(lines, here, up, f64::from(senses.hearing), HEARING);
     }
 }
 
 /// A patrol where its object is.
 pub fn route(world: &World, object: Entity, lines: &mut Vec<Line>) {
+    let ups = Ups::of(world);
     let Some(matrix) = world_matrix_of(world, object) else {
         return;
     };
@@ -116,9 +135,12 @@ pub fn route(world: &World, object: Entity, lines: &mut Vec<Line>) {
         let points: Vec<DVec3> = route
             .points
             .iter()
-            .map(|p| point(p.position) + LIFT)
+            .map(|p| point(p.position))
+            .map(|at| at + ups.at(at) * LIFT)
             .collect();
-        points.iter().for_each(|&at| ring(lines, at, 0.3, ROUTE));
+        for &at in &points {
+            ring(lines, at, ups.at(at), 0.3, ROUTE);
+        }
         let joined = points.windows(2).map(|ends| (ends[0], ends[1]));
         let back = points.last().copied().zip(points.first().copied());
         let back = back.filter(|_| route.at_the_end == crate::route::RouteEnd::Loop);
@@ -141,13 +163,16 @@ fn thoughts(world: &World, npc: Entity, eye: Eye, lines: &mut Vec<Line>) {
     let mut say = |text: String, color| rows.push((text, color));
 
     let (eyes, _) = senses::heights(world, Some(npc));
-    let eyes = here + DVec3::Y * eyes;
+    let ups = Ups::of(world);
+    let up = ups.at(here);
+    let eyes = here + up * eyes;
+    let lifted = |at: DVec3| at + ups.at(at) * LIFT;
     let known = senses::known(world, npc);
     for &(who, at, plain) in &known.seen {
         let (_, chest) = senses::heights(world, Some(who));
         let color = if plain { ENEMY } else { LOST };
-        line(lines, eyes, at + DVec3::Y * chest, color);
-        ring(lines, at + LIFT, 0.4, color);
+        line(lines, eyes, at + ups.at(at) * chest, color);
+        ring(lines, lifted(at), ups.at(at), 0.4, color);
     }
     match &known.seen[..] {
         [] => {}
@@ -159,9 +184,9 @@ fn thoughts(world: &World, npc: Entity, eye: Eye, lines: &mut Vec<Line>) {
         }
     }
     if let Some(at) = known.heard {
-        ring(lines, at + LIFT, 0.3, NOISE);
-        ring(lines, at + LIFT, 0.6, NOISE);
-        line(lines, eyes, at + LIFT, NOISE);
+        ring(lines, lifted(at), ups.at(at), 0.3, NOISE);
+        ring(lines, lifted(at), ups.at(at), 0.6, NOISE);
+        line(lines, eyes, lifted(at), NOISE);
         say("heard something".into(), NOISE);
     }
 
@@ -179,17 +204,17 @@ fn thoughts(world: &World, npc: Entity, eye: Eye, lines: &mut Vec<Line>) {
         let ahead = agent::ahead(world, instance);
         let mut from = here;
         for &to in &ahead {
-            line(lines, from + LIFT, to + LIFT, WAY);
+            line(lines, lifted(from), lifted(to), WAY);
             from = to;
         }
         if !ahead.is_empty() {
-            ring(lines, from + LIFT, 0.3, WAY);
+            ring(lines, lifted(from), ups.at(from), 0.3, WAY);
         }
         if let Status::Failed(why) = agent::status(world, instance) {
             say(why.chars().take(48).collect(), ENEMY);
         }
     }
-    text(lines, eyes + DVec3::Y * 0.5, eye, &rows);
+    text(lines, eyes + up * 0.5, eye, &rows);
 }
 
 /// What the `most` NPCs nearest to the eye think, at most `far` metres off.
@@ -240,7 +265,7 @@ mod tests {
     #[test]
     fn a_ring_is_closed() {
         let mut lines = Vec::new();
-        ring(&mut lines, DVec3::ONE, 2.0, TEXT);
+        ring(&mut lines, DVec3::ONE, DVec3::Y, 2.0, TEXT);
         assert!(lines[0].from.distance(lines.last().unwrap().to) < 1e-9);
         assert!(
             lines

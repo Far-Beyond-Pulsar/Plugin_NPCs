@@ -143,9 +143,10 @@ fn search_due(
     let going = &mut *walker.going;
     let goal = going.goal.filter(|_| going.crossing.is_none())?;
     let mesh = navigation.mesh(walker.body?)?;
+    let ground = &walker.ground;
     let target = match goal {
-        Goal::Point(point) => Some(point),
-        Goal::Object(object) => position(world, object),
+        Goal::Point(point) => going.point.or(Some(ground.to_space(point))),
+        Goal::Object(object) => position(world, object).map(|at| ground.to_space(at)),
     };
     let Some(target) = target else {
         going.search = None;
@@ -169,13 +170,14 @@ fn search_due(
 
 fn begin_search(navigation: &Navigation, walker: &mut Walker, to: DVec3) {
     let going = &mut *walker.going;
-    let Some(body) = walker.body.and_then(|body| navigation.bodies.get(body)) else {
+    let Some((number, body)) = (walker.body).zip(walker.body.map(|body| &navigation.bodies[body]))
+    else {
         return;
     };
     (going.since, going.aim, going.revision) = (0.0, to, body.mesh.revision());
-    match body.search(walker.position, to) {
+    match body.search_in_space(walker.position, to) {
         Ok(search) => going.search = Some(Box::new(search)),
-        Err(_) if navigation.is_arriving() => {}
+        Err(_) if navigation.is_coming(number, walker.position, to) => {}
         Err(problem) => going.end(Status::Failed(problem.to_string())),
     }
 }

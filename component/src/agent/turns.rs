@@ -10,10 +10,12 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use glam::{DVec2, DVec3};
+use npcs_nav::avoid::Mover;
 use npcs_nav::crowd::One;
 use pulsar_scenedb::{Entity, World};
 
 use super::{Doing, OnItsWay};
+use crate::planets::Ground;
 use crate::senses;
 
 /// Fewer agents than this all move every frame.
@@ -30,10 +32,69 @@ const STANDING: f64 = 0.1;
 const NEAR: f64 = 15.0;
 const SLOWEST: f64 = 16.0;
 
+/// Someone as the others see them.
+#[derive(Clone, Copy)]
+pub(super) struct Seen {
+    pub one: One,
+    /// Where on a planet they are.
+    pub on: Option<Spot>,
+}
+
+/// A place on a planet and how one goes there, in the planet's space.
+#[derive(Clone, Copy)]
+pub(super) struct Spot {
+    pub planet: u32,
+    pub at: DVec3,
+    pub velocity: DVec3,
+}
+
+impl Seen {
+    /// Someone nobody is near to.
+    pub const NOWHERE: Self = Self {
+        one: One {
+            mover: Mover {
+                position: DVec2::NAN,
+                velocity: DVec2::ZERO,
+                radius: 0.0,
+                gives_way: false,
+            },
+            floor: 0.0,
+            height: 0.0,
+        },
+        on: None,
+    };
+
+    /// `one`, who is at `at` in the space of `ground`.
+    pub fn new(one: One, ground: &Ground, at: DVec3) -> Self {
+        let on = ground.planet.map(|planet| Spot {
+            planet,
+            at,
+            velocity: ground.across(at, one.mover.velocity),
+        });
+        Self { one, on }
+    }
+
+    /// Have them go with `velocity`, over the ground where they are.
+    pub fn go(&mut self, ground: &Ground, velocity: DVec2) {
+        self.one.mover.velocity = velocity;
+        if let Some(on) = &mut self.on {
+            on.velocity = ground.across(on.at, velocity);
+        }
+    }
+
+    fn go_on(&mut self, seconds: f64) {
+        let mover = &mut self.one.mover;
+        mover.position += mover.velocity * seconds;
+        if let Some(on) = &mut self.on {
+            on.at += on.velocity * seconds;
+        }
+    }
+}
+
 /// What is known of an agent between its turns.
 pub(super) struct Slot {
     pub instance: Entity,
-    pub one: One,
+    pub seen: Seen,
     pub doing: Doing,
     /// Seconds since its last turn and since it last moved.
     waited: f64,
@@ -65,7 +126,7 @@ impl Slot {
     fn new(instance: Entity) -> Self {
         Self {
             instance,
-            one: nowhere(),
+            seen: Seen::NOWHERE,
             doing: Doing::default(),
             waited: 0.0,
             still: 0.0,
@@ -83,20 +144,14 @@ impl Slot {
                 still: std::mem::take(&mut self.still),
             };
         }
-        let mover = &mut self.one.mover;
-        mover.position += mover.velocity * seconds;
-        if mover.velocity == DVec2::ZERO || self.still + seconds * 0.5 < self.pause.step {
+        self.seen.go_on(seconds);
+        if self.seen.one.mover.velocity == DVec2::ZERO
+            || self.still + seconds * 0.5 < self.pause.step
+        {
             return Pass::Wait;
         }
         Pass::GoOn(std::mem::take(&mut self.still))
     }
-}
-
-/// Someone nobody is near to.
-pub(super) fn nowhere() -> One {
-    let mut one = One::default();
-    one.mover.position.x = f64::NAN;
-    one
 }
 
 #[derive(Default)]
@@ -182,9 +237,9 @@ impl Turns {
         self.behind = slower.clamp(1.0, SLOWEST) - 1.0;
     }
 
-    pub fn set(&mut self, who: usize, one: One, doing: Doing, pause: Pause) {
+    pub fn set(&mut self, who: usize, seen: Seen, doing: Doing, pause: Pause) {
         let slot = &mut self.slots[who];
-        (slot.one, slot.doing, slot.pause) = (one, doing, pause);
+        (slot.seen, slot.doing, slot.pause) = (seen, doing, pause);
     }
 }
 
@@ -265,8 +320,8 @@ mod tests {
     fn no_time_is_lost_between_turns() {
         let slot = |step: f64| {
             let mut slot = Slot::new(Entity::from_bits(1));
-            slot.one = One::default();
-            slot.one.mover.velocity.x = 2.0;
+            slot.seen.one = One::default();
+            slot.seen.one.mover.velocity.x = 2.0;
             slot.pause = Pause { turn: 0.1, step };
             slot
         };
@@ -285,7 +340,7 @@ mod tests {
             50
         );
         // The others were told that it goes on, in the frames between.
-        let walked = one.one.mover.position.x;
+        let walked = one.seen.one.mover.position.x;
         assert!((walked - 2.0 * FRAME * 50.0).abs() < 1e-9, "{walked}");
 
         // Two steps between turns: each moves it for the time since the last.
@@ -300,7 +355,7 @@ mod tests {
         let steps = passed.iter().filter(|pass| matches!(pass, Pass::GoOn(_)));
         assert_eq!(steps.count(), 20);
         // One that stands has no steps to take.
-        one.one.mover.velocity = DVec2::ZERO;
+        one.seen.one.mover.velocity = DVec2::ZERO;
         assert!((0..60).all(|_| !matches!(one.pass(FRAME), Pass::GoOn(_))));
     }
 }

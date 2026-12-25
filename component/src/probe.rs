@@ -8,6 +8,7 @@ use std::time::Instant;
 use glam::DVec3;
 use npcs_nav::build::Solid;
 use npcs_nav::{Path, PathProblem};
+use pulsar_scenedb::Entity;
 
 use crate::navigation::Navigation;
 
@@ -48,7 +49,7 @@ pub struct Probe {
     /// When the builder has to run next though nothing else changes: an edit
     /// settles, or a mesh that was still loading is looked at again.
     pub(crate) wake: Option<Instant>,
-    pub(crate) solids: Vec<(Arc<Solid>, DVec3, DVec3)>,
+    pub(crate) solids: Vec<(Option<Entity>, Arc<Solid>, DVec3, DVec3)>,
     moves_from: bool,
     released: bool,
     tried: Option<(u64, u64)>,
@@ -65,8 +66,9 @@ impl Probe {
         self.released = true;
     }
 
-    /// Where the ray first meets a collider.
-    pub fn hit(&self, from: DVec3, direction: DVec3) -> Option<DVec3> {
+    /// How far along the ray, in lengths of `direction`, it first meets a
+    /// collider of the level, or of a planet in whose frame it is.
+    fn hit(&self, planet: Option<Entity>, from: DVec3, direction: DVec3) -> Option<f64> {
         let meets = |low: DVec3, high: DVec3| {
             let (a, b) = ((low - from) / direction, (high - from) / direction);
             let (near, far) = (a.min(b).max_element(), a.max(b).min_element());
@@ -74,10 +76,9 @@ impl Probe {
         };
         self.solids
             .iter()
-            .filter(|(_, low, high)| meets(*low, *high))
-            .filter_map(|(solid, ..)| solid.hit(from, direction))
+            .filter(|(on, _, low, high)| *on == planet && meets(*low, *high))
+            .filter_map(|(_, solid, ..)| solid.hit(from, direction))
             .reduce(f64::min)
-            .map(|distance| from + direction * distance)
     }
 
     /// The pointer is over `at`, seen from the eye.
@@ -124,23 +125,24 @@ impl Navigation {
     /// collider, or ground that is walked on.
     pub fn point(&mut self, eye: DVec3, direction: DVec3, start: bool) {
         self.probe.eye = eye;
-        let ground = self
-            .body(&self.probe.body)
-            .and_then(|body| body.mesh.hit(eye, direction))
-            .map(|distance| eye + direction * distance);
-        let hits = self.probe.hit(eye, direction).into_iter().chain(ground);
-        let nearest = |a: &DVec3, b: &DVec3| a.distance(eye).total_cmp(&b.distance(eye));
-        if let Some(at) = hits.min_by(nearest) {
-            self.probe.point(eye, at, start);
+        let bodies = self.all_of(&self.probe.body);
+        let ground = bodies.filter_map(|body| body.hit(eye, direction));
+        let on_planets = self.planets.all().iter().filter_map(|planet| {
+            let direction = planet.at.rotation.inverse() * direction;
+            let eye = planet.at.to_local(eye);
+            self.probe.hit(Some(planet.object), eye, direction)
+        });
+        let hits = self.probe.hit(None, eye, direction).into_iter();
+        if let Some(near) = hits.chain(on_planets).chain(ground).reduce(f64::min) {
+            self.probe.point(eye, eye + direction * near, start);
         }
     }
 
     /// The mesh's revision and the probe's, by which what is shown is known
     /// to be new.
     pub fn shown(&self) -> (u64, u64) {
-        let revision = self
-            .body(&self.probe.body)
-            .map_or(0, |body| body.mesh.revision());
+        let bodies = self.all_of(&self.probe.body);
+        let revision = bodies.map(|body| body.mesh.revision()).sum();
         (revision, self.probe.changes)
     }
 
@@ -204,15 +206,16 @@ mod tests {
         let (low, high) = floor.bounds().unwrap();
         Probe {
             on: true,
-            solids: vec![(Arc::new(floor), low, high)],
+            solids: vec![(None, Arc::new(floor), low, high)],
             ..Probe::default()
         }
     }
 
     fn at(probe: &mut Probe, x: f64, start: bool) {
         let eye = DVec3::new(0.0, 10.0, 0.0);
-        let hit = probe.hit(eye, (DVec3::new(x, 0.0, 1.0) - eye).normalize());
-        probe.point(eye, hit.unwrap(), start);
+        let way = (DVec3::new(x, 0.0, 1.0) - eye).normalize();
+        let hit = probe.hit(None, eye, way).unwrap();
+        probe.point(eye, eye + way * hit, start);
     }
 
     #[test]
@@ -232,6 +235,6 @@ mod tests {
         at(&mut probe, 3.0, true);
         assert_eq!((x(probe.from), x(probe.to)), (Some(0.0), Some(3.0)));
         // The sky is nowhere.
-        assert!(probe.hit(DVec3::Y, DVec3::Y).is_none());
+        assert!(probe.hit(None, DVec3::Y, DVec3::Y).is_none());
     }
 }

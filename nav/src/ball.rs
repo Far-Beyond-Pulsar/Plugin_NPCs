@@ -185,7 +185,7 @@ impl Grid {
     }
 
     /// A point as it would be on the map that `on` is on.
-    pub(crate) fn beside(&self, on: DVec3, space: DVec3) -> Option<DVec3> {
+    pub fn beside(&self, on: DVec3, space: DVec3) -> Option<DVec3> {
         let Some(ball) = &self.ball else {
             return Some(space);
         };
@@ -202,7 +202,7 @@ impl Grid {
 
     /// The tile that meets a tile's `side`, the side of it that does, and
     /// whether cells along that count the other way.
-    pub(crate) fn across(&self, key: TileKey, side: usize) -> (TileKey, usize, bool) {
+    pub fn across(&self, key: TileKey, side: usize) -> (TileKey, usize, bool) {
         let next = key.beside(side);
         if self.has(next) || !self.has(key) {
             return (next, side ^ 1, false);
@@ -340,25 +340,27 @@ impl Grid {
 
     /// The tiles of a ball within `reach` metres of a point in space.
     pub fn near(&self, space: DVec3, reach: f64) -> Vec<TileKey> {
-        let size = self.tile_size();
-        let half = DVec3::new(0.5, 0.0, 0.5) * size;
         // To the middle of a tile that `reach` only just touches.
-        let within = reach + size;
+        let within = reach + self.tile_size();
         let mut found = Vec::new();
         for map in self.maps(self.to_map(space), within) {
             let edge = DVec3::new(within, 0.0, within) * MOST;
             let (low, high) = (TileKey::at(self, map - edge), TileKey::at(self, map + edge));
             for z in low.z.max(0)..=high.z.min(self.ball.map_or(0, |ball| ball.tiles - 1)) {
                 let keys = (low.x..=high.x).map(|x| TileKey { x, z });
-                found.extend(keys.filter(|key| {
-                    let middle = self.to_space(key.origin(self) + half);
-                    self.has(*key) && self.around_to(middle, space) <= within
-                }));
+                found.extend(keys.filter(|&key| self.has(key) && self.is_near(key, space, reach)));
             }
         }
         found.sort_unstable();
         found.dedup();
         found
+    }
+
+    /// Whether [`Self::near`] has this tile.
+    pub fn is_near(&self, key: TileKey, space: DVec3, reach: f64) -> bool {
+        let size = self.tile_size();
+        let middle = key.origin(self) + DVec3::new(0.5, 0.0, 0.5) * size;
+        self.around_to(self.to_space(middle), space) <= reach + size
     }
 
     /// How much longer a way is at `height` than at height 0.

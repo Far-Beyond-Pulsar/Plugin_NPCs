@@ -16,14 +16,17 @@ use npcs_nav::build::{self, Area, AreaKind};
 use npcs_nav::file::Reader;
 use npcs_nav::mesh::Crossing;
 use npcs_nav::sight::{Screen, Screens};
-use npcs_nav::{Body, Grid, Navmesh, Path as Route, PathProblem, Search, Tile, TileKey};
+use npcs_nav::{Body, Grid, Navmesh, Path as Route, PathProblem, Place, Search, Tile, TileKey};
 use parking_lot::{Mutex, RwLock};
 use pulsar_scene_model::attachments::{self, ComponentOwner};
 use pulsar_scene_model::hierarchy_transform::world_matrix_of;
 use pulsar_scenedb::{Entity, World};
+use pulsar_solids::Placement;
 
 use crate::budget::Part;
+use crate::build::FAR_TO_GO;
 use crate::components::{NavAreaComponent, NavAreaShape, NavLinkComponent, NavmeshComponent};
+use crate::planets::{Ground, Planets};
 use crate::types::NavTypes;
 
 /// Tiles read from a file that one frame puts in place.
@@ -50,6 +53,31 @@ pub struct Built {
     pub tile: Option<Arc<Tile>>,
 }
 
+/// What a navmesh is built for.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct For {
+    pub name: String,
+    pub body: Body,
+    pub detail: f32,
+    /// A planet and its radius; without one, the level.
+    pub planet: Option<(Entity, f64)>,
+}
+
+impl For {
+    pub fn planet(&self) -> Option<Entity> {
+        self.planet.map(|(object, _)| object)
+    }
+
+    pub fn grid(&self) -> Grid {
+        match self.planet {
+            Some((_, radius)) => Grid::around(&self.body, self.detail, radius),
+            None => Grid::of(&self.body, self.detail),
+        }
+    }
+}
+
+/// The navmesh of one of the project's bodies, in the level or on a planet of
+/// it. The level's come first.
 pub struct ForBody {
     pub name: String,
     pub body: Body,
@@ -58,17 +86,111 @@ pub struct ForBody {
     pub(crate) built: HashMap<TileKey, Built>,
     /// Tiles whose areas have to be cut again.
     dirty: BTreeSet<TileKey>,
+    planet: Option<OnPlanet>,
+}
+
+/// What a planet's navmesh has besides: it covers what is near people.
+struct OnPlanet {
+    object: Entity,
+    radius: f64,
+    number: u32,
+    at: Placement,
+    /// The tiles it is to have.
+    covers: Arc<HashSet<TileKey>>,
+    /// Some of them are still to come.
+    arriving: bool,
 }
 
 impl ForBody {
+    fn new(kind: For, types: &NavTypes) -> Self {
+        Self {
+            mesh: Navmesh::new(kind.grid(), types.costs()),
+            name: kind.name,
+            body: kind.body,
+            detail: kind.detail,
+            built: HashMap::new(),
+            dirty: BTreeSet::new(),
+            planet: kind.planet.map(|(object, radius)| OnPlanet {
+                object,
+                radius,
+                number: 0,
+                at: Placement::IDENTITY,
+                covers: Arc::default(),
+                arriving: true,
+            }),
+        }
+    }
+
+    pub(crate) fn kind(&self) -> For {
+        For {
+            name: self.name.clone(),
+            body: self.body,
+            detail: self.detail,
+            planet: self.planet.as_ref().map(|on| (on.object, on.radius)),
+        }
+    }
+
+    /// The planet it goes round.
+    pub fn planet(&self) -> Option<Entity> {
+        self.planet.as_ref().map(|on| on.object)
+    }
+
+    pub(crate) fn ground(&self) -> Ground {
+        Ground {
+            planet: self.planet.as_ref().map(|on| on.number),
+            at: (self.planet.as_ref()).map_or(Placement::IDENTITY, |on| on.at),
+            grid: *self.mesh.grid(),
+        }
+    }
+
+    /// Both ends are in the world.
     pub fn search(&self, from: DVec3, to: DVec3) -> Result<Search, PathProblem> {
+        let ground = self.ground();
+        self.search_in_space(ground.to_space(from), ground.to_space(to))
+    }
+
+    pub(crate) fn search_in_space(&self, from: DVec3, to: DVec3) -> Result<Search, PathProblem> {
         Search::new(&self.mesh, from, to, REACH, f64::from(self.body.height))
+    }
+
+    /// The place on it nearest to one in the world, at most `reach` metres
+    /// away sideways and `rise` up or down.
+    pub fn nearest(&self, world: DVec3, reach: f64, rise: f64) -> Option<Place> {
+        let ground = self.ground();
+        let on = ground.grid.to_map(ground.to_space(world));
+        self.mesh.nearest(on, reach, rise)
+    }
+
+    /// Where a place on it is in the world.
+    pub fn place(&self, on: Place) -> DVec3 {
+        self.on_map(on.point)
+    }
+
+    /// Where in the world a point of its map is ([`npcs_nav::ball`]).
+    pub fn on_map(&self, map: DVec3) -> DVec3 {
+        self.to_world(self.mesh.grid().to_space(map))
+    }
+
+    /// Where in the world is what is in its space, as the points of a way.
+    pub fn to_world(&self, space: DVec3) -> DVec3 {
+        self.ground().to_world(space)
+    }
+
+    /// How far along a ray of the world it first meets walkable ground, in
+    /// lengths of `direction`.
+    pub fn hit(&self, from: DVec3, direction: DVec3) -> Option<f64> {
+        let ground = self.ground();
+        let direction = match ground.planet {
+            Some(_) => ground.at.rotation.inverse() * direction,
+            None => direction,
+        };
+        self.mesh.hit(ground.to_space(from), direction)
     }
 }
 
 /// A navmesh component's box in the world.
 #[derive(Clone, Debug)]
-pub struct Place {
+pub struct Covered {
     pub low: DVec3,
     pub high: DVec3,
     pub component: NavmeshComponent,
@@ -84,9 +206,10 @@ type BuiltTiles = Vec<(String, Body, f32, Vec<(TileKey, Built)>)>;
 pub struct Navigation {
     pub types: NavTypes,
     pub bodies: Vec<ForBody>,
+    pub planets: Planets,
     /// What the ground hides, on the grid of the first body.
     screens: Option<Screens>,
-    pub(crate) places: HashMap<Entity, Place>,
+    pub(crate) places: HashMap<Entity, Covered>,
     areas: HashMap<Entity, Cut>,
     /// The file each navmesh component's tiles were read from.
     files: HashMap<Entity, String>,
@@ -104,9 +227,82 @@ pub struct Navigation {
 
 /// An area as it was cut.
 struct Cut {
-    area: Area,
+    kind: AreaKind,
+    /// The planet it is on.
+    planet: Option<Entity>,
+    /// Those of the object's shape: in the world, or around the planet.
+    corners: Vec<DVec3>,
     low: DVec3,
     high: DVec3,
+    /// Seen from above, in the level.
+    outline: Vec<DVec2>,
+}
+
+impl Cut {
+    fn is_same(&self, other: &Self) -> bool {
+        // On a planet that turns nothing stays the same to the last bit.
+        let slack = if self.planet.is_some() { 1e-3 } else { 0.0 };
+        let mut corners = self.corners.iter().zip(&other.corners);
+        self.kind == other.kind
+            && self.planet == other.planet
+            && self.corners.len() == other.corners.len()
+            && corners.all(|(a, b)| a.abs_diff_eq(*b, slack))
+    }
+
+    /// Metres from its middle to its corners.
+    fn reach(&self) -> f64 {
+        self.high.distance(self.low) * 0.5
+    }
+
+    /// The tiles of `body` it may be in.
+    fn tiles(&self, body: &ForBody) -> Vec<TileKey> {
+        let grid = body.mesh.grid();
+        if self.planet != body.planet() {
+            return Vec::new();
+        }
+        if self.planet.is_none() {
+            return build::tiles_touching(grid, self.low, self.high).collect();
+        }
+        let middle = (self.low + self.high) * 0.5;
+        grid.near(middle, self.reach() + build::margin(grid))
+    }
+
+    /// It as it is cut into the tile at `key`; `None` when it is not there.
+    fn on(&self, body: &ForBody, key: TileKey) -> Option<Area> {
+        let grid = body.mesh.grid();
+        if self.planet != body.planet() {
+            return None;
+        }
+        if self.planet.is_none() {
+            let (low, high) = build::reach(grid, key);
+            let is_there = self.low.x <= high.x
+                && self.high.x >= low.x
+                && self.low.z <= high.y
+                && self.high.z >= low.y;
+            return is_there.then(|| Area {
+                outline: self.outline.clone(),
+                low: self.low.y,
+                high: self.high.y,
+                kind: self.kind,
+            });
+        }
+        let middle = (self.low + self.high) * 0.5;
+        if !grid.is_near(key, middle, self.reach() + build::margin(grid)) {
+            return None;
+        }
+        // As it lies on the tile's map.
+        let half = DVec3::new(0.5, 0.0, 0.5) * grid.tile_size();
+        let on = |corner: &DVec3| grid.beside(key.origin(grid) + half, *corner);
+        let corners: Vec<DVec3> = self.corners.iter().map(on).collect::<Option<_>>()?;
+        let heights = || corners.iter().map(|corner| corner.y);
+        let area = Area {
+            outline: outline(corners.iter().map(|at| DVec2::new(at.x, at.z)).collect()),
+            low: heights().fold(f64::INFINITY, f64::min),
+            high: heights().fold(f64::NEG_INFINITY, f64::max),
+            kind: self.kind,
+        };
+        (area.outline.len() >= 3).then_some(area)
+    }
 }
 
 impl Navigation {
@@ -114,6 +310,7 @@ impl Navigation {
         Self {
             types,
             bodies: Vec::new(),
+            planets: Planets::default(),
             screens: None,
             places: HashMap::new(),
             areas: HashMap::new(),
@@ -132,26 +329,48 @@ impl Navigation {
         self.bodies.get(self.body_index(name)?)
     }
 
-    pub(crate) fn body_index(&self, name: &str) -> Option<usize> {
+    /// The navmesh for `name` of what whoever is at `position` stands on: the
+    /// level or a planet.
+    pub fn body_at(&self, name: &str, position: DVec3) -> Option<&ForBody> {
+        self.bodies.get(self.index_at(name, position)?)
+    }
+
+    fn body_index(&self, name: &str) -> Option<usize> {
+        self.index_on(name, None)
+    }
+
+    pub(crate) fn index_at(&self, name: &str, position: DVec3) -> Option<usize> {
+        let planet = self.planets.at(position).map(|planet| planet.object);
+        self.index_on(name, planet)
+    }
+
+    fn index_on(&self, name: &str, planet: Option<Entity>) -> Option<usize> {
         let name = name.trim();
-        self.bodies
-            .iter()
-            .position(|body| name.is_empty() || body.name.eq_ignore_ascii_case(name))
+        self.bodies.iter().position(|body| {
+            body.planet() == planet && (name.is_empty() || body.name.eq_ignore_ascii_case(name))
+        })
+    }
+
+    /// All navmeshes for `name`: the level's, then those of its planets.
+    pub fn all_of<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a ForBody> {
+        let name = self.body(name).map(|body| &*body.name);
+        let all = self.bodies.iter();
+        all.filter(move |body| Some(&*body.name) == name)
     }
 
     pub(crate) fn mesh(&self, body: usize) -> Option<&Navmesh> {
         Some(&self.bodies.get(body)?.mesh)
     }
 
-    /// The cheapest way for `body` from here to there.
+    /// The cheapest way for `body` from here to there, in the world.
     pub fn route(&self, body: &str, from: DVec3, to: DVec3) -> Result<Route, PathProblem> {
-        self.search(body, from, to)?
-            .finish(&self.body(body).ok_or(PathProblem::StartOffMesh)?.mesh)
-    }
-
-    pub fn search(&self, body: &str, from: DVec3, to: DVec3) -> Result<Search, PathProblem> {
-        let body = self.body(body).ok_or(PathProblem::StartOffMesh)?;
-        body.search(from, to)
+        let body = self.body_at(body, from).ok_or(PathProblem::StartOffMesh)?;
+        let mut route = body.search(from, to)?.finish(&body.mesh)?;
+        let ground = body.ground();
+        for at in &mut route.points {
+            at.point = ground.to_world(at.point);
+        }
+        Ok(route)
     }
 
     /// Changes when the level's navmeshes, areas or links do.
@@ -159,7 +378,7 @@ impl Navigation {
         self.seen.unwrap_or_default()
     }
 
-    pub fn places(&self) -> impl Iterator<Item = &Place> {
+    pub fn places(&self) -> impl Iterator<Item = &Covered> {
         self.places.values()
     }
 
@@ -180,11 +399,41 @@ impl Navigation {
         !self.read || self.preparing
     }
 
+    /// Whether ground may still come on the way between two places in the
+    /// space of `body`, so that one that is not there is not missing.
+    pub(crate) fn is_coming(&self, body: usize, from: DVec3, to: DVec3) -> bool {
+        if self.is_arriving() {
+            return true;
+        }
+        let Some(body) = self.bodies.get(body) else {
+            return false;
+        };
+        let Some(on) = &body.planet else { return false };
+        let grid = body.mesh.grid();
+        let is_covered = |at| on.covers.contains(&TileKey::at(grid, grid.to_map(at)));
+        let is_far = from.angle_between(to) * from.length() > FAR_TO_GO;
+        on.arriving || !is_covered(from) || !is_far && !is_covered(to)
+    }
+
+    /// What the navmesh of a planet covers, and whether all of it is there.
+    pub(crate) fn set_covers(
+        &mut self,
+        body: usize,
+        covers: &Arc<HashSet<TileKey>>,
+        arriving: bool,
+    ) {
+        let on = self.bodies.get_mut(body);
+        if let Some(on) = on.and_then(|body| body.planet.as_mut()) {
+            on.covers = covers.clone();
+            on.arriving = arriving;
+        }
+    }
+
     /// Take a newly built tile.
     pub(crate) fn set_built(&mut self, body: usize, key: TileKey, built: Built) {
         let body = &mut self.bodies[body];
         body.built.insert(key, built);
-        mark(&mut body.dirty, key);
+        mark(body.mesh.grid(), &mut body.dirty, key);
     }
 
     /// What the ground hides, once some is there.
@@ -209,13 +458,13 @@ impl Navigation {
         }
         let body = &mut self.bodies[body];
         if body.built.remove(&key).is_some() {
-            mark(&mut body.dirty, key);
+            mark(body.mesh.grid(), &mut body.dirty, key);
         }
     }
 
     /// The level's navmesh components, areas and links as they are now.
     fn read(&mut self, world: &World) {
-        let places: HashMap<Entity, Place> =
+        let places: HashMap<Entity, Covered> =
             attachments::enabled_components::<NavmeshComponent>(world)
                 .filter_map(|(instance, owner, component)| {
                     let middle = world_matrix_of(world, owner)?.w_axis.truncate()
@@ -227,7 +476,7 @@ impl Navigation {
                     );
                     Some((
                         instance,
-                        Place {
+                        Covered {
                             low: middle - half,
                             high: middle + half,
                             component: component.clone(),
@@ -245,67 +494,60 @@ impl Navigation {
                 continue;
             };
             if let Some(cut) = self.area(&component, matrix) {
-                areas.insert(instance, cut);
+                let before = self.areas.remove(&instance);
+                match before {
+                    Some(before) if before.is_same(&cut) => areas.insert(instance, before),
+                    before => {
+                        for body in &mut self.bodies {
+                            before.iter().for_each(|before| recut(body, before));
+                            recut(body, &cut);
+                        }
+                        areas.insert(instance, cut)
+                    }
+                };
             }
         }
-        let same = |a: &Cut, b: &Cut| {
-            a.area.kind == b.area.kind
-                && a.area.outline == b.area.outline
-                && a.low == b.low
-                && a.high == b.high
-        };
-        let mut touched = Vec::new();
-        for (instance, cut) in &areas {
-            match self.areas.get(instance) {
-                Some(before) if same(before, cut) => {}
-                Some(before) => touched.extend([(before.low, before.high), (cut.low, cut.high)]),
-                None => touched.push((cut.low, cut.high)),
-            }
-        }
-        touched.extend(
-            self.areas
-                .iter()
-                .filter(|(gone, _)| !areas.contains_key(gone))
-                .map(|(_, cut)| (cut.low, cut.high)),
-        );
-        self.areas = areas;
-        for body in &mut self.bodies {
-            for &(low, high) in &touched {
-                body.dirty.extend(
-                    build::tiles_touching(body.mesh.grid(), low, high)
-                        .filter(|key| body.built.contains_key(key)),
-                );
-            }
+        for gone in std::mem::replace(&mut self.areas, areas).values() {
+            self.bodies.iter_mut().for_each(|body| recut(body, gone));
         }
 
-        let crossings: Vec<Crossing> = attachments::enabled_components::<NavLinkComponent>(world)
+        let crossings: Vec<_> = attachments::enabled_components::<NavLinkComponent>(world)
             .filter_map(|(instance, owner, link)| {
                 let matrix = world_matrix_of(world, owner)?;
                 let at = |point: [f32; 3]| {
                     matrix.transform_point3(DVec3::from_array(point.map(f64::from)))
                 };
-                Some(Crossing {
+                let crossing = Crossing {
                     id: instance.bits(),
                     from: at(link.from),
                     to: at(link.to),
                     both_ways: link.both_ways,
                     cost: link.cost,
-                })
+                };
+                let planet = self.planets.at(crossing.from);
+                Some((planet.map(|planet| planet.object), crossing))
             })
             .collect();
         for body in &mut self.bodies {
-            body.mesh.set_crossings(crossings.clone());
+            let (ground, on) = (body.ground(), body.planet());
+            let own = crossings.iter().filter(|(planet, _)| *planet == on);
+            let own = own.map(|(_, crossing)| Crossing {
+                from: ground.to_space(crossing.from),
+                to: ground.to_space(crossing.to),
+                ..crossing.clone()
+            });
+            body.mesh.set_crossings(own.collect());
         }
     }
 
     /// The bodies the navmesh components ask for, at the finest detail asked.
-    fn set_places(&mut self, places: HashMap<Entity, Place>) {
+    fn set_places(&mut self, places: HashMap<Entity, Covered>) {
         for (gone, place) in &std::mem::take(&mut self.places) {
             if !places.contains_key(gone) {
                 self.files.remove(gone);
                 self.loading.remove(gone);
                 // A level that left takes its tiles along.
-                for index in 0..self.bodies.len() {
+                for index in 0..self.of_level() {
                     let grid = *self.bodies[index].mesh.grid();
                     for key in build::tiles_touching(&grid, place.low, place.high) {
                         if !places.values().any(|other| touches(&grid, other, key)) {
@@ -315,48 +557,68 @@ impl Navigation {
                 }
             }
         }
-        let before: Vec<String> = self.bodies.iter().map(|body| body.name.clone()).collect();
-        let mut fresh = false;
-        let mut bodies = Vec::new();
-        for kind in &self.types.bodies {
-            let detail = places
-                .values()
-                .filter(|place| place.component.is_for(&kind.name))
-                .map(|place| place.component.detail)
-                .fold(0.0, f32::max);
-            if detail <= 0.0 {
-                continue;
-            }
-            let at = self
-                .bodies
-                .iter()
-                .position(|b| b.name == kind.name && b.body == kind.body() && b.detail == detail);
-            bodies.push(match at {
+        let kinds = |of_level: bool, planet: Option<(Entity, f64)>| {
+            let places = &places;
+            self.types.bodies.iter().filter_map(move |kind| {
+                // A planet has no box: what covers it fits what is there.
+                let detail = places
+                    .values()
+                    .filter(|place| of_level || place.component.fits_level)
+                    .filter(|place| place.component.is_for(&kind.name))
+                    .map(|place| place.component.detail)
+                    .fold(0.0, f32::max);
+                (detail > 0.0).then(|| For {
+                    name: kind.name.clone(),
+                    body: kind.body(),
+                    detail,
+                    planet,
+                })
+            })
+        };
+        let planets = self.planets.all().iter();
+        let on_planets =
+            planets.flat_map(|planet| kinds(false, Some((planet.object, planet.radius))));
+        let wanted: Vec<For> = kinds(true, None).chain(on_planets).collect();
+        let of_level = |all: &[ForBody]| -> Vec<For> {
+            let all = all.iter().filter(|body| body.planet.is_none());
+            all.map(ForBody::kind).collect()
+        };
+        let before = of_level(&self.bodies);
+        let mut known = std::mem::take(&mut self.bodies);
+        for kind in wanted {
+            let at = known.iter().position(|body| body.kind() == kind);
+            self.bodies.push(match at {
                 Some(at) => {
-                    let mut body = self.bodies.swap_remove(at);
+                    let mut body = known.swap_remove(at);
                     body.mesh.set_costs(&self.types.costs());
                     body
                 }
-                None => {
-                    fresh = true;
-                    ForBody {
-                        name: kind.name.clone(),
-                        body: kind.body(),
-                        detail,
-                        mesh: Navmesh::new(Grid::of(&kind.body(), detail), self.types.costs()),
-                        built: HashMap::new(),
-                        dirty: BTreeSet::new(),
-                    }
-                }
+                None => ForBody::new(kind, &self.types),
             });
         }
-        self.bodies = bodies;
-        if fresh || !before.iter().eq(self.bodies.iter().map(|body| &body.name)) {
+        self.place_planets();
+        if before != of_level(&self.bodies) {
             // What is being read is for the bodies as they were.
             self.files.clear();
             self.loading.clear();
         }
         self.places = places;
+    }
+
+    /// How many of the bodies are the level's own.
+    fn of_level(&self) -> usize {
+        let on_planet = |body: &ForBody| body.planet.is_some();
+        (self.bodies.iter().position(on_planet)).unwrap_or(self.bodies.len())
+    }
+
+    /// Take the planets' navmeshes where the planets are.
+    fn place_planets(&mut self) {
+        for on in self.bodies.iter_mut().filter_map(|b| b.planet.as_mut()) {
+            let mut planets = (0..).zip(self.planets.all());
+            if let Some((number, planet)) = planets.find(|(_, known)| known.object == on.object) {
+                (on.number, on.at) = (number, planet.at);
+            }
+        }
     }
 
     fn area(&self, component: &NavAreaComponent, matrix: DMat4) -> Option<Cut> {
@@ -388,9 +650,11 @@ impl Navigation {
                 })
                 .collect(),
         };
+        let planet = self.planets.at(matrix.w_axis.truncate());
         let corners: Vec<DVec3> = corners
             .into_iter()
             .map(|corner| matrix.transform_point3(corner))
+            .map(|corner| planet.map_or(corner, |planet| planet.at.to_local(corner)))
             .collect();
         let low = corners.iter().copied().reduce(DVec3::min)?;
         let high = corners.iter().copied().reduce(DVec3::max)?;
@@ -400,15 +664,13 @@ impl Navigation {
                 .map(|corner| DVec2::new(corner.x, corner.z))
                 .collect(),
         );
-        (outline.len() >= 3).then_some(Cut {
-            area: Area {
-                outline,
-                low: low.y,
-                high: high.y,
-                kind,
-            },
+        (planet.is_some() || outline.len() >= 3).then_some(Cut {
+            kind,
+            planet: planet.map(|planet| planet.object),
+            corners,
             low,
             high,
+            outline,
         })
     }
 
@@ -448,9 +710,14 @@ impl Navigation {
             match loading.from.get_mut().try_recv() {
                 Ok((name, tiles)) if files.get(instance) == Some(&name) => {
                     for (name, body, detail, tiles) in tiles {
+                        let kind = For {
+                            name,
+                            body,
+                            detail,
+                            planet: None,
+                        };
                         // Built for a body that has changed since: not its tiles.
-                        let of =
-                            |b: &ForBody| b.name == name && b.body == body && b.detail == detail;
+                        let of = |b: &ForBody| b.kind() == kind;
                         if let Some(index) = bodies.iter().position(of) {
                             loading
                                 .waiting
@@ -484,18 +751,8 @@ impl Navigation {
         for body in &mut self.bodies {
             while let Some(key) = body.dirty.pop_first() {
                 let built = body.built.get(&key).and_then(|built| built.tile.clone());
-                let (low, high) = build::reach(body.mesh.grid(), key);
-                let areas: Vec<Area> = self
-                    .areas
-                    .values()
-                    .filter(|cut| {
-                        cut.low.x <= high.x
-                            && cut.high.x >= low.x
-                            && cut.low.z <= high.y
-                            && cut.high.z >= low.y
-                    })
-                    .map(|cut| cut.area.clone())
-                    .collect();
+                let areas = self.areas.values().filter_map(|cut| cut.on(body, key));
+                let areas: Vec<Area> = areas.collect();
                 let tile = if areas.is_empty() || built.is_none() {
                     built
                 } else {
@@ -519,13 +776,28 @@ impl Navigation {
     }
 }
 
+/// Cut the areas anew into the tiles that `cut` is in.
+fn recut(body: &mut ForBody, cut: &Cut) {
+    let tiles = cut.tiles(body);
+    let built = |key: &TileKey| body.built.contains_key(key);
+    body.dirty.extend(tiles.into_iter().filter(built));
+}
+
 /// A tile changed: it, and the tiles whose cuts look into it.
-fn mark(dirty: &mut BTreeSet<TileKey>, key: TileKey) {
+fn mark(grid: &Grid, dirty: &mut BTreeSet<TileKey>, key: TileKey) {
     for (x, z) in (-1..=1).flat_map(|z| (-1..=1).map(move |x| (x, z))) {
-        dirty.insert(TileKey {
+        let next = TileKey {
             x: key.x + x,
             z: key.z + z,
-        });
+        };
+        // Over the edge of a planet's map.
+        let there = match (grid.has(next), x, z) {
+            (true, ..) => next,
+            (_, _, 0) => grid.across(key, usize::from(x > 0)).0,
+            (_, 0, _) => grid.across(key, 2 + usize::from(z > 0)).0,
+            _ => continue,
+        };
+        dirty.insert(there);
     }
 }
 
@@ -533,7 +805,7 @@ fn sign(bit: i32) -> f64 {
     if bit == 0 { -1.0 } else { 1.0 }
 }
 
-pub(crate) fn touches(grid: &Grid, place: &Place, key: TileKey) -> bool {
+pub(crate) fn touches(grid: &Grid, place: &Covered, key: TileKey) -> bool {
     let (low, high) = build::reach(grid, key);
     place.low.x <= high.x && place.high.x >= low.x && place.low.z <= high.y && place.high.z >= low.y
 }
@@ -618,7 +890,9 @@ pub fn follow(world: &mut World) -> Option<Arc<RwLock<Navigation>>> {
         }
     };
     let mut this = navigation.write();
-    let now = fingerprint(world);
+    this.planets = Planets::follow(world, &this.planets);
+    this.place_planets();
+    let now = fingerprint(world, &this.planets);
     if this.seen != Some(now) {
         this.seen = Some(now);
         this.read(world);
@@ -630,8 +904,12 @@ pub fn follow(world: &mut World) -> Option<Arc<RwLock<Navigation>>> {
 }
 
 /// Changes when a navmesh, area or link does, or an object one is on.
-fn fingerprint(world: &World) -> u64 {
+fn fingerprint(world: &World, planets: &Planets) -> u64 {
     let mut hash = crate::solids::Hash::default();
+    for planet in planets.all() {
+        hash.write(&planet.object.bits().to_le_bytes());
+        hash.write(&planet.radius.to_le_bytes());
+    }
     let mut owners = HashSet::new();
     let mut add = |instance: Entity, value: &[u8]| {
         let Some(owner) = world.get::<ComponentOwner>(instance) else {
@@ -641,12 +919,24 @@ fn fingerprint(world: &World) -> u64 {
         hash.write(&[u8::from(owner.is_enabled())]);
         hash.write(value);
         if owners.insert(owner.entity()) {
-            for number in world_matrix_of(world, owner.entity())
-                .unwrap_or_default()
-                .to_cols_array()
-            {
-                hash.write(&number.to_le_bytes());
+            let matrix = world_matrix_of(world, owner.entity()).unwrap_or_default();
+            let Some(planet) = planets.at(matrix.w_axis.truncate()) else {
+                for number in matrix.to_cols_array() {
+                    hash.write(&number.to_le_bytes());
+                }
+                return;
+            };
+            // What goes along with its planet stays, but for the last digits.
+            let turn = planet.at.rotation.inverse();
+            for way in [matrix.x_axis, matrix.y_axis, matrix.z_axis] {
+                let way = (turn * way.truncate() * 1e3).round().as_ivec3();
+                way.to_array()
+                    .iter()
+                    .for_each(|n| hash.write(&n.to_le_bytes()));
             }
+            let at = planet.at.to_local(matrix.w_axis.truncate()) * 1e2;
+            let at = at.round().as_i64vec3().to_array();
+            at.iter().for_each(|n| hash.write(&n.to_le_bytes()));
         }
     };
     let floats = |values: &[f32]| {

@@ -14,6 +14,7 @@
 //!   [`navigation::of`] and kept matching its areas and links;
 //! - [`build`]: keeps the tiles matching the level's colliders while it is
 //!   edited, and its ground in a game too;
+//! - [`planets`]: those of the level, for who walks round them;
 //! - [`presets`]: NPCs ready to play;
 //! - [`probe`]: what the Navigation mode shows and tries;
 //! - [`show`]: what an NPC thinks, as lines;
@@ -32,6 +33,7 @@ pub mod controller;
 pub mod ground;
 pub mod group;
 pub mod navigation;
+pub mod planets;
 pub mod presets;
 pub mod probe;
 pub mod route;
