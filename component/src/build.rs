@@ -373,19 +373,21 @@ impl NavmeshBuilder {
 
     fn work(&mut self, world: &World, navigation: &RwLock<Navigation>) {
         profiling::profile_scope!("NPCs::NavmeshBuilder");
-        let playing = {
+        let (playing, lacks_tiles) = {
             let now = navigation.read();
             self.planets = now.planets.clone();
-            now.playing
+            (now.playing, now.lacks_tiles())
         };
         let mut changed = Vec::new();
         self.ground.follow(world, &self.planets, &mut changed);
         // The saved tiles are all there is to a packaged level without ground
-        // that changes, or that comes as people walk on it.
+        // that changes, or that comes as people walk on it. A level that was
+        // never saved with its tiles has them built here.
         self.asleep = playing
             && !cfg!(feature = "editor")
             && !self.ground.has(None)
             && self.planets.all().is_empty()
+            && !lacks_tiles
             && !self.scanned;
         if self.asleep {
             return;
