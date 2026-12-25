@@ -4,6 +4,7 @@ mod game;
 
 use std::time::{Duration, Instant};
 
+use audio_api::{Cause, Made, Noises};
 use game::{FRAME, Game};
 use glam::DVec3;
 use npcs_plugin::npcs_component::npcs_behavior::{document::ValueType, tree::Value};
@@ -104,6 +105,54 @@ fn a_wall_muffles_what_is_behind_it() {
     assert!(heard(-3.0, 12.0), "near, behind a wall");
     assert!(heard(-8.0, 25.0), "loud, behind a wall");
     assert!(!heard(20.0, 100.0), "further than it hears");
+}
+
+#[test]
+fn an_npc_hears_the_steps_of_other_teams_and_what_falls() {
+    let mut game = Game::new(60.0, &[]);
+    game.field.load();
+    game.settle();
+    let guard = person(&mut game, "guards", DVec3::ZERO);
+    let team = |team: &str| NoticeableComponent {
+        team: team.into(),
+        visible: false,
+        ..NoticeableComponent::default()
+    };
+    let at = DVec3::new(5.0, 0.0, 0.0);
+    let thief = game.object(at, team("thieves")).0;
+    let friend = game.object(at, team("guards")).0;
+    let nobody = game.object(at, team("")).0;
+    let vase = game.world.spawn();
+    let mut heard = |by: Entity, cause: Cause| {
+        // What it heard before is forgotten.
+        wait(&mut game, 1.5);
+        let ears = game.world.query::<&Noises>().next().unwrap().0;
+        let reach = 10.0;
+        let made = Made {
+            at,
+            reach,
+            by,
+            cause,
+        };
+        game.world.get_mut::<Noises>(ears).unwrap().make(made);
+        wait(&mut game, 0.3);
+        match known(&game, guard, "heard") {
+            Value::Object(who) => Some(Entity::from_bits(who)),
+            _ => None,
+        }
+    };
+    assert_eq!(heard(thief, Cause::Step), Some(thief));
+    assert_eq!(heard(friend, Cause::Step), None);
+    assert_eq!(heard(nobody, Cause::Step), None, "a passer-by");
+    // A vase that falls, and one that somebody runs into.
+    assert_eq!(heard(vase, Cause::Hit(guard)), None, "its own doing");
+    assert_eq!(heard(vase, Cause::Hit(friend)), None);
+    assert_eq!(heard(vase, Cause::Hit(nobody)), None);
+    assert_eq!(heard(vase, Cause::Hit(thief)), Some(thief));
+    assert_eq!(heard(vase, Cause::Hit(vase)), Some(vase));
+    // An alarm, whoever wears it.
+    assert_eq!(heard(vase, Cause::Sound), Some(vase));
+    assert_eq!(heard(nobody, Cause::Sound), Some(nobody));
 }
 
 #[test]
