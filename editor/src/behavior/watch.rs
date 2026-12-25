@@ -1,69 +1,178 @@
-//! Watching an NPC of an open level run the behavior: its cards light up, its
-//! memory shows what it holds, and what it decides is listed under the tree.
+//! Watching an NPC run the behavior, in an open level or in a game that was
+//! started from here: its cards light up, its memory shows what it holds, and
+//! what it decides is listed under the tree.
 
 use std::time::Duration;
 
-use engine_backend::services::scene_directory;
+use engine_backend::services::{game_line, scene_directory};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use npcs_component::watch::{self, Thoughts};
+use npcs_component::watch::{self, Question, Thoughts};
 use rust_i18n::t;
 use ui::button::Button;
-use ui::popup_menu::PopupMenuExt as _;
+use ui::popup_menu::{PopupMenu, PopupMenuExt as _};
 use ui::{ActiveTheme as _, IconName, Selectable as _, Sizable as _, h_flex, v_flex};
 
 use super::editor::BehaviorEditor;
 
 /// How often the NPC is looked at.
 const EVERY: Duration = Duration::from_millis(100);
+/// How often the running games are asked who runs the file, to have the answer
+/// when the list of them opens.
+const ASK_EVERY: Duration = Duration::from_secs(1);
+/// NPCs listed of each level and game.
+const NPCS: usize = 200;
 /// Decisions listed, the newest first.
 const LISTED: usize = 100;
 
-/// One NPC, by its id: it is another entity each time the level is played.
-pub struct Watching {
-    scene: u64,
-    npc: String,
+/// Where an NPC is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// An open level, by its id in [`scene_directory`].
+    Level(u64),
+    /// A game in a process of its own, by its id in [`game_line`].
+    Game(u64),
+}
+
+/// An NPC, by its id: it is another entity each time the level is played.
+#[derive(Clone)]
+struct Who {
+    place: Place,
+    id: String,
     name: String,
+}
+
+/// A running game with the NPCs in it that run the file.
+pub struct InGame {
+    name: String,
+    npcs: Vec<Who>,
+}
+
+pub struct Watching {
+    who: Who,
     /// `None` while it does not run.
     thoughts: Option<Thoughts>,
     _look: Task<()>,
 }
 
+/// What the NPC `id` thinks; an error when its place cannot tell now.
+async fn look(place: Place, id: String) -> Result<Option<Thoughts>, String> {
+    match place {
+        Place::Level(level) => {
+            let mut all = scene_directory::list().into_iter();
+            let level = all.find(|it| it.id == level).ok_or("the level is closed")?;
+            // The game may be in the middle of a step: another time, then.
+            let scene = level.scene.try_write();
+            let mut scene = scene.ok_or("the level is busy")?;
+            Ok(watch::look(&mut scene.world, &id))
+        }
+        Place::Game(game) => ask(game, &Question::Look(id)).await,
+    }
+}
+
+/// Ask a running game.
+async fn ask<T: serde::de::DeserializeOwned>(game: u64, question: &Question) -> Result<T, String> {
+    let question = serde_json::to_value(question).map_err(|error| error.to_string())?;
+    let (tell, told) = flume::bounded(1);
+    game_line::ask(game, watch::QUESTION, question, move |answer| {
+        let _ = tell.send(answer);
+    });
+    let answer = told.recv_async().await.map_err(|error| error.to_string())?;
+    serde_json::from_value(answer?).map_err(|error| error.to_string())
+}
+
+/// The running games with NPCs in them that run `file`.
+async fn in_games(file: String) -> Vec<InGame> {
+    let mut found = Vec::new();
+    for game in game_line::games() {
+        let question = Question::WhoRuns {
+            file: file.clone(),
+            most: NPCS,
+        };
+        let npcs = ask::<Vec<(String, String)>>(game.id, &question).await;
+        let npcs = npcs.unwrap_or_default().into_iter().map(|(id, name)| Who {
+            place: Place::Game(game.id),
+            id,
+            name,
+        });
+        found.push(InGame {
+            name: game.name,
+            npcs: npcs.collect(),
+        });
+    }
+    found.retain(|game| !game.npcs.is_empty());
+    found
+}
+
+impl Place {
+    fn is_there(self) -> bool {
+        match self {
+            Self::Level(id) => scene_directory::list().iter().any(|it| it.id == id),
+            Self::Game(id) => game_line::games().iter().any(|it| it.id == id),
+        }
+    }
+}
+
 impl BehaviorEditor {
-    /// The NPCs of the open levels that run this file: the scene each is in,
-    /// its id and its name.
-    fn who_runs_it(&self) -> Vec<(u64, String, String)> {
+    /// Keep [`Self::in_games`] up to date while the editor is open.
+    pub(super) fn follow_games(cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |editor, cx| {
+            while let Ok(own) = editor.read_with(cx, |editor, _| editor.own()) {
+                let found = in_games(own).await;
+                if editor.update(cx, |it, _| it.in_games = found).is_err() {
+                    return;
+                }
+                cx.background_executor().timer(ASK_EVERY).await;
+            }
+        })
+    }
+
+    /// The NPCs of the open levels that run this file.
+    fn in_levels(&self) -> Vec<Who> {
         let own = self.own();
         let mut all = Vec::new();
         for listed in scene_directory::list() {
             let Some(scene) = listed.scene.try_read() else {
                 continue;
             };
-            let npcs = watch::npcs(&scene.world).into_iter();
-            let npcs = npcs.filter(|npc| npc.behavior.eq_ignore_ascii_case(&own));
-            all.extend(npcs.map(|npc| (listed.id, npc.id, npc.name)));
+            let npcs = watch::who_runs(&scene.world, &own, NPCS).into_iter();
+            all.extend(npcs.map(|npc| Who {
+                place: Place::Level(listed.id),
+                id: npc.id,
+                name: npc.name,
+            }));
         }
         all
     }
 
     /// Watch the first NPC there is that runs it.
     pub fn watch_first(&mut self, cx: &mut Context<Self>) {
-        if let Some((scene, npc, name)) = self.who_runs_it().into_iter().next() {
-            self.watch(scene, npc, name, cx);
+        let in_games = self.in_games.iter().flat_map(|game| &game.npcs);
+        let first = self.in_levels().into_iter().next();
+        if let Some(who) = first.or_else(|| in_games.cloned().next()) {
+            self.watch(who, cx);
         }
     }
 
-    fn watch(&mut self, scene: u64, npc: String, name: String, cx: &mut Context<Self>) {
+    fn watch(&mut self, who: Who, cx: &mut Context<Self>) {
         self.stop_watching(cx);
+        let (place, id) = (who.place, who.id.clone());
         let look = cx.spawn(async move |editor, cx| {
-            while editor.update(cx, |editor, cx| editor.look(cx)).is_ok() {
+            loop {
+                let thoughts = look(place, id.clone()).await;
+                let told = editor.update(cx, |editor, cx| match thoughts {
+                    Ok(thoughts) => editor.show(thoughts, cx),
+                    Err(_) if place.is_there() => {}
+                    Err(_) => editor.stop_watching(cx),
+                });
+                if told.is_err() {
+                    return;
+                }
                 cx.background_executor().timer(EVERY).await;
             }
         });
         self.watching = Some(Watching {
-            scene,
-            npc,
-            name,
+            who,
             thoughts: None,
             _look: look,
         });
@@ -71,42 +180,17 @@ impl BehaviorEditor {
     }
 
     fn stop_watching(&mut self, cx: &mut Context<Self>) {
-        let Some(watching) = self.watching.take() else {
-            return;
-        };
-        let mut all = scene_directory::list().into_iter();
-        if let Some(listed) = all.find(|it| it.id == watching.scene) {
-            let mut scene = listed.scene.write();
-            if let Some(instance) = watch::find(&scene.world, &watching.npc) {
-                watch::set(&mut scene.world, instance, false);
-            }
+        if self.watching.take().is_some() {
+            self.draw(cx);
+            cx.notify();
         }
-        self.draw(cx);
-        cx.notify();
     }
 
-    fn look(&mut self, cx: &mut Context<Self>) {
+    /// Show what the watched NPC thinks now.
+    fn show(&mut self, thoughts: Option<Thoughts>, cx: &mut Context<Self>) {
         let Some(watching) = &mut self.watching else {
             return;
         };
-        let mut all = scene_directory::list().into_iter();
-        let listed = all.find(|it| it.id == watching.scene);
-        let mut thoughts = None;
-        if let Some(listed) = &listed {
-            // The game may be in the middle of a step: another time, then.
-            let Some(scene) = listed.scene.try_read() else {
-                return;
-            };
-            let instance = watch::find(&scene.world, &watching.npc);
-            thoughts = instance.and_then(|instance| watch::thoughts(&scene.world, instance));
-            let untold = instance.filter(|&instance| !watch::is_on(&scene.world, instance));
-            drop(scene);
-            if let Some(instance) = untold
-                && let Some(mut scene) = listed.scene.try_write()
-            {
-                watch::set(&mut scene.world, instance, true);
-            }
-        }
         if watching.thoughts == thoughts {
             return;
         }
@@ -138,7 +222,7 @@ impl BehaviorEditor {
 
     pub(super) fn watch_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let editor = cx.entity().downgrade();
-        let name = self.watching.as_ref().map(|watching| watching.name.clone());
+        let name = self.watching.as_ref().map(|it| it.who.name.clone());
         Button::new("behavior-watch")
             .small()
             .icon(IconName::Eye)
@@ -149,9 +233,16 @@ impl BehaviorEditor {
                 let Some(this) = editor.upgrade() else {
                     return menu;
                 };
-                let all = this.read(cx).who_runs_it();
+                let this = this.read(cx);
+                let item = |menu: PopupMenu, who: &Who| {
+                    let (editor, who) = (editor.clone(), who.clone());
+                    menu.menu_handler(who.name.clone(), move |_, cx| {
+                        let who = who.clone();
+                        let _ = editor.update(cx, |editor, cx| editor.watch(who, cx));
+                    })
+                };
                 let mut menu = menu.scrollable().max_h(px(400.0));
-                if this.read(cx).watching.is_some() {
+                if this.watching.is_some() {
                     let editor = editor.clone();
                     let stop = t!("Npcs.Behavior.WatchStop").to_string();
                     menu = menu
@@ -160,16 +251,17 @@ impl BehaviorEditor {
                         })
                         .separator();
                 }
-                if all.is_empty() {
+                let in_levels = this.in_levels();
+                if in_levels.is_empty() && this.in_games.is_empty() {
                     return menu.label(t!("Npcs.Behavior.WatchNobody").to_string());
                 }
-                all.into_iter().fold(menu, |menu, (scene, npc, name)| {
-                    let editor = editor.clone();
-                    menu.menu_handler(name.clone(), move |_, cx| {
-                        let (npc, name) = (npc.clone(), name.clone());
-                        let _ = editor.update(cx, |editor, cx| editor.watch(scene, npc, name, cx));
-                    })
-                })
+                menu = in_levels.iter().fold(menu, item);
+                for game in &this.in_games {
+                    let title = t!("Npcs.Behavior.WatchGame", name = game.name);
+                    menu = menu.separator().label(title.to_string());
+                    menu = game.npcs.iter().fold(menu, item);
+                }
+                menu
             })
     }
 
@@ -190,7 +282,7 @@ impl BehaviorEditor {
             .bg(theme.sidebar)
             .overflow_y_scroll();
         let Some(thoughts) = &watching.thoughts else {
-            let not = t!("Npcs.Behavior.WatchNot", name = watching.name).to_string();
+            let not = t!("Npcs.Behavior.WatchNot", name = watching.who.name).to_string();
             return Some(list.child(div().text_sm().text_color(muted).child(not)));
         };
         let now = thoughts.decided.last().map_or(0.0, |(at, _)| *at);

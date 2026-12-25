@@ -1,9 +1,12 @@
 //! Watching one NPC think: what it does, what it remembers and what it
-//! decided. The behavior editor and an assistant's tools both ask here.
+//! decided. The behavior editor and an assistant's tools both ask here, and
+//! the editor asks a game it started the same ([`Question`]).
 
 use npcs_behavior::why;
 use pulsar_scene_model::{Name, SceneWorldExt as _, attachments};
 use pulsar_scenedb::{Entity, World};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::AiControllerComponent;
 use crate::controller::Brain;
@@ -20,7 +23,7 @@ pub struct Npc {
     pub behavior: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Thoughts {
     /// The cards it is in, by their ids in the file, and in words.
     pub cards: Vec<String>,
@@ -29,7 +32,8 @@ pub struct Thoughts {
     pub memory: Vec<(String, String, String)>,
     /// Why it does nothing that comes first.
     pub not_yet: Vec<String>,
-    /// What it decided since it is watched: when, by its own clock, and what.
+    /// What it decided since it is looked at ([`look`]): when, by its own
+    /// clock, and what.
     pub decided: Vec<(f64, String)>,
     /// Why it does not run.
     pub problem: Option<String>,
@@ -41,10 +45,20 @@ fn name(world: &World, object: Entity) -> String {
         .unwrap_or_else(|| "an object that is gone".into())
 }
 
-/// Every NPC with a behavior, by name.
-pub fn npcs(world: &World) -> Vec<Npc> {
+fn npc(world: &World, instance: Entity, object: Entity, behavior: String) -> Npc {
+    Npc {
+        instance,
+        object,
+        id: world.stable_id_of(object).unwrap_or_default().to_owned(),
+        name: name(world, object),
+        behavior,
+    }
+}
+
+/// The components that run a behavior, their objects and the files.
+fn minds(world: &World) -> impl Iterator<Item = (Entity, Entity, String)> + '_ {
     let all = attachments::enabled_components::<AiControllerComponent>(world);
-    let all = all.map(|(instance, object, controller)| {
+    all.map(|(instance, object, controller)| {
         let brain = world.get::<Brain>(instance);
         let runs = brain.as_ref().map_or("", |brain| brain.file());
         let behavior = if runs.is_empty() {
@@ -52,17 +66,29 @@ pub fn npcs(world: &World) -> Vec<Npc> {
         } else {
             runs
         };
-        Npc {
-            instance,
-            object,
-            id: world.stable_id_of(object).unwrap_or_default().to_owned(),
-            name: name(world, object),
-            behavior: behavior.replace('\\', "/"),
-        }
-    });
-    let mut all: Vec<Npc> = all.collect();
-    all.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
-    all
+        (instance, object, behavior.replace('\\', "/"))
+    })
+}
+
+fn by_name(mut npcs: Vec<Npc>) -> Vec<Npc> {
+    npcs.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
+    npcs
+}
+
+/// Every NPC with a behavior, by name.
+pub fn npcs(world: &World) -> Vec<Npc> {
+    let all = minds(world);
+    let all = all.map(|(instance, object, file)| npc(world, instance, object, file));
+    by_name(all.collect())
+}
+
+/// NPCs that run the behavior `file`, by name; `most` of them, for a crowd is
+/// no list to choose from.
+pub fn who_runs(world: &World, file: &str, most: usize) -> Vec<Npc> {
+    let theirs = minds(world).filter(|(.., runs)| runs.eq_ignore_ascii_case(file));
+    let theirs = theirs.take(most);
+    let theirs = theirs.map(|(instance, object, file)| npc(world, instance, object, file));
+    by_name(theirs.collect())
 }
 
 /// The component that runs a behavior on the object `id`.
@@ -70,20 +96,6 @@ pub fn find(world: &World, id: &str) -> Option<Entity> {
     let object = world.entity_for(id)?;
     let all = attachments::enabled_components_of::<AiControllerComponent>(world, object);
     all.first().map(|&(instance, _)| instance)
-}
-
-/// Whether the decisions of `instance` are kept.
-pub fn is_on(world: &World, instance: Entity) -> bool {
-    world
-        .get::<Brain>(instance)
-        .is_none_or(|brain| brain.is_watched)
-}
-
-/// Keep the decisions of `instance` from its next step on, or stop.
-pub fn set(world: &mut World, instance: Entity, on: bool) {
-    if let Some(mut brain) = world.get_mut::<Brain>(instance) {
-        brain.is_watched = on;
-    }
 }
 
 /// What `instance` thinks now; `None` if it has not begun to.
@@ -117,4 +129,40 @@ pub fn thoughts(world: &World, instance: Entity) -> Option<Thoughts> {
             .collect(),
         problem,
     })
+}
+
+/// What the object `id` thinks now, as [`thoughts`]. What it decides from its
+/// next step on is kept for a minute after it was last looked at.
+pub fn look(world: &mut World, id: &str) -> Option<Thoughts> {
+    let instance = find(world, id)?;
+    if !world.get::<Brain>(instance)?.is_looked_at {
+        world.get_mut::<Brain>(instance)?.is_looked_at = true;
+    }
+    thoughts(world, instance)
+}
+
+/// The name [`Question`] is asked by, of a game in another process
+/// (`engine_backend::services::game_line`).
+pub const QUESTION: &str = "npcs.watch";
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Question {
+    /// Who runs a behavior ([`who_runs`]): the id and the name of each.
+    WhoRuns { file: String, most: usize },
+    /// What this one thinks, by its id ([`look`]).
+    Look(String),
+}
+
+/// Answer a [`Question`], as its variant says.
+pub fn answer(world: &mut World, question: Value) -> Result<Value, String> {
+    let question = serde_json::from_value(question).map_err(|error| error.to_string())?;
+    let answer = match question {
+        Question::WhoRuns { file, most } => {
+            let npcs = who_runs(world, &file, most).into_iter();
+            let npcs: Vec<_> = npcs.map(|npc| (npc.id, npc.name)).collect();
+            serde_json::to_value(npcs)
+        }
+        Question::Look(id) => serde_json::to_value(look(world, &id)),
+    };
+    answer.map_err(|error| error.to_string())
 }

@@ -47,6 +47,9 @@ const LOOKED_OVER: u64 = 32;
 /// Of more NPCs than this, each is asked in one of [`TURNS`] frames.
 const FEW: usize = 1000;
 const TURNS: usize = 3;
+/// Seconds an NPC keeps what it decides after someone looked at it: long enough
+/// to ask what it did, not only what it does.
+const KEPT_FOR: f64 = 60.0;
 
 pulsar_world_registry::asset_path_type! {
     /// A behavior file.
@@ -296,9 +299,11 @@ pub struct Brain {
     knows: bool,
     /// Set before the tree was there, by name.
     early: Vec<(String, Value)>,
-    /// Someone watches it: what it decides is kept. A flag, for the game does
-    /// the keeping: an editor that looks on may be another library.
-    pub(crate) is_watched: bool,
+    /// Someone looked at what it thinks ([`crate::watch::look`]): what it
+    /// decides is kept until `kept_until`, by the game's clock. A flag, for the
+    /// game does the keeping: an editor that looks on may be another library.
+    pub(crate) is_looked_at: bool,
+    kept_until: f64,
     /// Why it does not run.
     pub problem: Option<String>,
     /// When it last decided.
@@ -622,7 +627,10 @@ fn step(game: &mut Game, brain: &mut Brain, shared: &mut Behaviors, enabled: boo
     let Some(runner) = &mut brain.runner else {
         return;
     };
-    runner.watch(brain.is_watched);
+    if std::mem::take(&mut brain.is_looked_at) {
+        brain.kept_until = now.clock + KEPT_FOR;
+    }
+    runner.watch(now.clock < brain.kept_until);
     for (name, value) in brain.early.drain(..) {
         if let Err(error) = put(runner, &name, value) {
             tracing::warn!("{file}: {error}");
