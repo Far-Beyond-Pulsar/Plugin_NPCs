@@ -208,6 +208,9 @@ pub struct Navigation {
     /// The file each navmesh component's tiles were read from.
     files: HashMap<Entity, String>,
     loading: HashMap<Entity, Loading>,
+    /// Navmesh components with no file, or whose file brought no tile for the
+    /// bodies as they are.
+    bare: HashSet<Entity>,
     /// Set by the game's tick: only the ground is followed in a playing level.
     pub playing: bool,
     /// Every tile there is to read has been read and put in place.
@@ -310,6 +313,7 @@ impl Navigation {
             areas: HashMap::new(),
             files: HashMap::new(),
             loading: HashMap::new(),
+            bare: HashSet::new(),
             playing: false,
             read: false,
             preparing: false,
@@ -385,6 +389,11 @@ impl Navigation {
     /// for a way.
     pub fn is_reading(&self) -> bool {
         !self.read
+    }
+
+    /// Whether a navmesh has no saved tiles, so that somebody has to build them.
+    pub(crate) fn lacks_tiles(&self) -> bool {
+        self.read && !self.bare.is_empty()
     }
 
     /// Whether tiles may still come, so that what is not there yet is not
@@ -540,6 +549,7 @@ impl Navigation {
             if !places.contains_key(gone) {
                 self.files.remove(gone);
                 self.loading.remove(gone);
+                self.bare.remove(gone);
                 // A level that left takes its tiles along.
                 for index in 0..self.of_level() {
                     let grid = *self.bodies[index].mesh.grid();
@@ -673,11 +683,16 @@ impl Navigation {
     fn read_files(&mut self) {
         for (&instance, place) in &self.places {
             let file = place.component.tiles_asset.trim();
-            if file.is_empty() || self.files.get(&instance).is_some_and(|read| read == file) {
+            if file.is_empty() {
+                self.bare.insert(instance);
+                continue;
+            }
+            if self.files.get(&instance).is_some_and(|read| read == file) {
                 continue;
             }
             self.files.insert(instance, file.to_owned());
             self.read = false;
+            self.bare.insert(instance);
             let Some(root) = engine_state::get_project_path() else {
                 continue;
             };
@@ -701,6 +716,7 @@ impl Navigation {
         let mut arrived = Vec::new();
         let bodies = &self.bodies;
         let files = &self.files;
+        let bare = &mut self.bare;
         self.loading.retain(|instance, loading| {
             match loading.from.get_mut().try_recv() {
                 Ok((name, tiles)) if files.get(instance) == Some(&name) => {
@@ -714,6 +730,9 @@ impl Navigation {
                         // Built for a body that has changed since: not its tiles.
                         let of = |b: &ForBody| b.kind() == kind;
                         if let Some(index) = bodies.iter().position(of) {
+                            if !tiles.is_empty() {
+                                bare.remove(instance);
+                            }
                             loading
                                 .waiting
                                 .extend(tiles.into_iter().map(|(key, built)| (index, key, built)));
@@ -989,5 +1008,55 @@ mod tests {
         ];
         let around = outline(points.map(DVec2::from).to_vec());
         assert_eq!(around.len(), 4, "{around:?}");
+    }
+
+    /// A navigation with one navmesh whose tiles are in `file`, once what
+    /// arrives from there is `tiles`.
+    fn read(file: &str, tiles: Option<Vec<(TileKey, Built)>>) -> Navigation {
+        let (mut world, mut navigation) = (World::new(), Navigation::new(NavTypes::default()));
+        let instance = world.spawn();
+        let component = NavmeshComponent {
+            tiles_asset: file.to_owned().into(),
+            ..Default::default()
+        };
+        let (low, high) = (DVec3::splat(-10.0), DVec3::splat(10.0));
+        let place = Covered {
+            low,
+            high,
+            component,
+        };
+        navigation.set_places(HashMap::from([(instance, place)]));
+        navigation.read_files();
+        if let Some(tiles) = tiles {
+            let first = navigation.bodies[0].kind();
+            let (send, from) = channel();
+            let all = vec![(first.name, first.body, first.detail, tiles)];
+            send.send((file.to_owned(), all)).expect("it is waited for");
+            navigation.files.insert(instance, file.to_owned());
+            navigation.loading.insert(
+                instance,
+                Loading {
+                    from: Mutex::new(from),
+                    waiting: Vec::new(),
+                },
+            );
+            navigation.read_files();
+        }
+        navigation.cut();
+        navigation
+    }
+
+    #[test]
+    fn a_navmesh_without_saved_tiles_is_known_to_need_building() {
+        assert!(read("", None).lacks_tiles(), "it names no file");
+        let nothing = read("a.navmesh", Some(Vec::new()));
+        assert!(nothing.lacks_tiles(), "its file brought nothing");
+        let built = Built {
+            stamp: Default::default(),
+            tile: None,
+        };
+        let saved = vec![(TileKey { x: 0, z: 0 }, built)];
+        let saved = read("a.navmesh", Some(saved));
+        assert!(!saved.is_reading() && !saved.lacks_tiles());
     }
 }
