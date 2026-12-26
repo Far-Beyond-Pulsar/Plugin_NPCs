@@ -39,6 +39,7 @@ pub fn sense_title(sense: &str) -> String {
         "seen" => t!("Npcs.Behavior.Sense.Seen").to_string(),
         "heard" => t!("Npcs.Behavior.Sense.Heard").to_string(),
         "attacker" => t!("Npcs.Behavior.Sense.Attacker").to_string(),
+        "nearest" => t!("Npcs.Behavior.Sense.Nearest").to_string(),
         other => other.to_owned(),
     }
 }

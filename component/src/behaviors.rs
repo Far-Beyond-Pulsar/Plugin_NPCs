@@ -13,6 +13,7 @@ use npcs_behavior::tree::{self, Tree};
 use parking_lot::Mutex;
 
 use crate::scripts::{self, Module};
+use crate::senses::nearest;
 
 /// A behavior that can be run, or why it cannot.
 pub type Outcome = Result<Arc<Tree>, String>;
@@ -45,6 +46,8 @@ pub struct Behaviors {
     /// Seconds the level's NPCs have been deciding.
     pub clock: f64,
     pub frame: u64,
+    /// The objects the `nearest` sense chooses among.
+    pub near: nearest::Index,
 }
 
 impl Behaviors {

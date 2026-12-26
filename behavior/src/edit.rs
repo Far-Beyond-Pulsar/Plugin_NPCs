@@ -8,7 +8,9 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use serde_json::Value as Json;
 
-use crate::document::{Behavior, Condition, GraphKind, Input, Is, Node, TaskGraph};
+use crate::document::{
+    Behavior, Condition, Does, Effect, GraphKind, Input, Is, Made, Node, TaskGraph,
+};
 use crate::kinds::{self, Holds};
 
 /// Between a card and its branches, and between one branch and the next.
@@ -305,6 +307,26 @@ pub fn lines(behavior: &Behavior, node: &Node) -> Vec<String> {
         }
         lines.push(line);
     }
+    lines.extend(node.goals.iter().map(|goal| {
+        let wants: Vec<String> = goal
+            .wants
+            .iter()
+            .map(|want| condition_text(behavior, want))
+            .collect();
+        format!("goal: {}", wants.join(" and "))
+    }));
+    if let Some(action) = &node.action {
+        let effects: Vec<String> = action
+            .effects
+            .iter()
+            .map(|effect| effect_text(behavior, effect))
+            .collect();
+        lines.push(format!(
+            "then {}, costs {}",
+            effects.join(" and "),
+            action.cost
+        ));
+    }
     let limits = &node.limits;
     let mut held = Vec::new();
     if let Some(seconds) = limits.cooldown {
@@ -384,6 +406,23 @@ pub fn condition_text(behavior: &Behavior, condition: &Condition) -> String {
         Is::NotEqual => format!("{value} is not {}", than()),
         Is::More => format!("{value} > {}", than()),
         Is::Less => format!("{value} < {}", than()),
+    }
+}
+
+pub fn effect_text(behavior: &Behavior, effect: &Effect) -> String {
+    let value = memory_name(behavior, &effect.value);
+    let what = match effect.does {
+        Does::Set => format!(
+            "{value} is {}",
+            effect.to.as_ref().map_or_else(|| "…".into(), json_text)
+        ),
+        Does::Clear => format!("{value} is not set"),
+        Does::Fill => format!("{value} is set"),
+    };
+    match effect.made {
+        Made::Written => what,
+        Made::Expected => format!("{what} (expected)"),
+        Made::Hoped => format!("{what} (hoped)"),
     }
 }
 

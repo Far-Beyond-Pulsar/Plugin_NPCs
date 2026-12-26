@@ -28,6 +28,9 @@ pub struct Thoughts {
     /// The cards it is in, by their ids in the file, and in words.
     pub cards: Vec<String>,
     pub doing: String,
+    /// The goal and actions of each plan it carries out.
+    #[serde(default)]
+    pub plans: Vec<String>,
     /// Its memory: ids, names and what they hold.
     pub memory: Vec<(String, String, String)>,
     /// Why it does nothing that comes first.
@@ -117,6 +120,7 @@ pub fn thoughts(world: &World, instance: Entity) -> Option<Thoughts> {
     Some(Thoughts {
         cards: active.map(|(_, card)| card.id.clone()).collect(),
         doing: brain.branch(),
+        plans: brain.plans(),
         memory: memory
             .map(|(slot, value)| {
                 let value = why::value(value, &object);
