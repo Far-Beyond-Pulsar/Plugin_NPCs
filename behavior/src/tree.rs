@@ -11,10 +11,13 @@ use std::ops::Range;
 use serde_json::Value as Json;
 
 use crate::document::{
-    Behavior, Condition, FromMemory, GraphKind, Input, Is, Limits, Node, OnChange, SENSES,
-    ValueType,
+    Behavior, Condition, FromMemory, GraphKind, Input, Is, Limits, NEAREST, NEAREST_WITHIN, Node,
+    OnChange, SENSES, ValueType,
 };
 use crate::kinds::{self, Group, Holds};
+
+mod spec;
+pub use spec::{ActionSpec, Change, EffectSpec, Fact, GoalSpec, Outcome, PlanSpec, Tried};
 
 /// What an NPC remembers, or gives a task.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -78,6 +81,15 @@ impl Value {
             || self
                 .number()
                 .is_some_and(|number| Some(number) == other.number())
+    }
+}
+
+/// `value` as the slot holds it: a whole number in a number, and back.
+pub(crate) fn fit(value: Value, tree: &Tree, slot: usize) -> Value {
+    match (tree.memory[slot].value_type, value) {
+        (ValueType::Number, Value::Integer(number)) => Value::Number(number as f64),
+        (ValueType::Integer, Value::Number(number)) => Value::Integer(number as i64),
+        (_, value) => value,
     }
 }
 
@@ -150,6 +162,8 @@ pub enum What {
         memory: Range<usize>,
         given: Vec<(usize, Source)>,
     },
+    /// A Plan card: its children are its actions.
+    Plan(std::sync::Arc<PlanSpec>),
     /// Something the game does.
     Task,
     Graph(GraphRef),
@@ -182,6 +196,15 @@ pub struct Slot {
     pub per_npc: bool,
     /// The sense that keeps it.
     pub sense: Option<String>,
+    /// What the `nearest` sense looks for.
+    pub near: Option<Near>,
+}
+
+/// The nearest object with a component of `class`, at most `within` metres off.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Near {
+    pub class: String,
+    pub within: f64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -192,6 +215,20 @@ pub struct Tree {
     pub own: usize,
     /// For each slot, the cards with a condition that watches it.
     pub watched: Vec<Vec<usize>>,
+}
+
+impl Tree {
+    /// Whether a plan writes this value for as long as it lasts, so that it
+    /// is not to be remembered beyond that.
+    pub fn is_for_a_plan(&self, slot: usize) -> bool {
+        self.cards.iter().any(|card| {
+            let What::Plan(plan) = &card.what else {
+                return false;
+            };
+            let mut effects = plan.actions.iter().flat_map(|action| &action.effects);
+            effects.any(|effect| effect.slot == slot && effect.until_plan_ends)
+        })
+    }
 }
 
 /// How deep behaviors may run behaviors.
@@ -260,6 +297,16 @@ pub fn build(
             }
         }
     }
+    for (index, card) in tree.cards.iter().enumerate() {
+        let What::Plan(plan) = &card.what else {
+            continue;
+        };
+        for slot in plan.reads() {
+            if !tree.watched[slot].contains(&index) {
+                tree.watched[slot].push(index);
+            }
+        }
+    }
     let stands = problems.iter().all(|problem| problem.harmless);
     (stands.then_some(tree), problems)
 }
@@ -311,6 +358,32 @@ impl Building<'_> {
                     self.problem(None, format!("`{}` is filled by a sense, so it holds an object, a position, or yes or no", value.name));
                 }
             }
+            let near = value
+                .filled_by
+                .as_ref()
+                .filter(|by| by.sense == NEAREST)
+                .and_then(|by| {
+                    let class = by.class.as_deref().unwrap_or_default().trim();
+                    let within = by.within.unwrap_or(NEAREST_WITHIN);
+                    if class.is_empty() {
+                        self.problem(
+                            None,
+                            format!(
+                                "`{}` looks for the nearest of nothing: name a component",
+                                value.name
+                            ),
+                        );
+                        None
+                    } else if !(within > 0.0) {
+                        self.problem(None, format!("`{}` looks no distance at all", value.name));
+                        None
+                    } else {
+                        Some(Near {
+                            class: class.to_owned(),
+                            within,
+                        })
+                    }
+                });
             slots.insert(value.id.clone(), self.tree.memory.len());
             self.tree.memory.push(Slot {
                 id: format!("{prefix}{}", value.id),
@@ -323,6 +396,7 @@ impl Building<'_> {
                     .unwrap_or_default(),
                 per_npc: value.per_npc,
                 sense: value.filled_by.as_ref().map(|by| by.sense.clone()),
+                near,
             });
         }
         slots
@@ -463,6 +537,7 @@ impl Building<'_> {
             kinds::RUN_BEHAVIOR => self
                 .inner(file, node, &full, index, above)
                 .unwrap_or(What::Task),
+            kinds::PLAN => self.plan(file, node, &full, index),
             _ => What::Task,
         };
         above.pop();

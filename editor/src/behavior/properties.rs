@@ -1,5 +1,6 @@
 //! Properties of the selected card or memory value.
 
+mod plan;
 mod task;
 
 use std::collections::{BTreeMap, HashMap};
@@ -8,8 +9,8 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use npcs_behavior::document::{
-    Behavior, Condition, FilledBy, FromMemory, GraphKind, Input, Is, Meanwhile, Node, OnChange,
-    SENSES, TaskGraph, ValueType,
+    Behavior, Condition, FilledBy, FromMemory, GraphKind, Input, Is, Meanwhile, NEAREST,
+    NEAREST_WITHIN, Node, OnChange, SENSES, TaskGraph, ValueType,
 };
 use npcs_behavior::edit;
 use npcs_behavior::kinds::{self, GRAPH, Holds};
@@ -534,6 +535,15 @@ impl PropertiesPanel {
         }
         panel = panel.when(any, |panel| panel.child(settings));
 
+        if node.kind == kinds::PLAN {
+            panel = panel.child(self.goals(id, node, behavior, window, cx));
+            if let Some(editor) = self.editor.upgrade() {
+                panel = panel.children(self.try_it(id, &editor, window, cx));
+            }
+        }
+        if plan::is_action(behavior, id) {
+            panel = panel.child(self.action(id, node, behavior, window, cx));
+        }
         panel
             .child(self.conditions(id, node, behavior, window, cx))
             .child(self.limits(id, node, behavior, window, cx))
@@ -1044,6 +1054,44 @@ impl PropertiesPanel {
             panel = panel.child(line(
                 t!("Npcs.Behavior.FilledBy").to_string(),
                 self.menu(key("filled_by"), now, senses),
+                cx,
+            ));
+        }
+        if let Some(by) = value.filled_by.as_ref().filter(|by| by.sense == NEAREST) {
+            let owned = id.to_owned();
+            let write: Write = Rc::new(move |editor, text, cx| {
+                let class = Some(text.trim().to_owned()).filter(|class| !class.is_empty());
+                editor.edit_memory("Edit what it looks for", &owned, "class", cx, |value| {
+                    if let Some(by) = &mut value.filled_by {
+                        by.class = class;
+                    }
+                })
+            });
+            let class = self.text(
+                &format!("{id}/class"),
+                by.class.as_deref().unwrap_or_default(),
+                "PatrolRouteComponent",
+                write,
+                window,
+                cx,
+            );
+            panel = panel.child(line(t!("Npcs.Behavior.NearestOf").to_string(), class, cx));
+            let owned = id.to_owned();
+            let write: Write = Rc::new(move |editor, text, cx| {
+                let within = text.trim().parse::<f64>().ok().filter(|&n| n > 0.0);
+                if within.is_some() || text.trim().is_empty() {
+                    editor.edit_memory("Edit how far it looks", &owned, "within", cx, |value| {
+                        if let Some(by) = &mut value.filled_by {
+                            by.within = within;
+                        }
+                    })
+                }
+            });
+            let now = edit::number(by.within.unwrap_or(NEAREST_WITHIN));
+            let within = self.text(&format!("{id}/within"), &now, "", write, window, cx);
+            panel = panel.child(line(
+                t!("Npcs.Behavior.WithinMetres").to_string(),
+                within,
                 cx,
             ));
         }

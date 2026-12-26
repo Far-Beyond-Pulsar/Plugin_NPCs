@@ -2,7 +2,8 @@
 
 use crate::document::Is;
 use crate::edit::number;
-use crate::runner::{Decision, Did, Runner};
+use crate::plan::NoPlan;
+use crate::runner::{Decision, Did, Replan, Runner};
 use crate::tree::{Source, Test, Tree, Value, What};
 
 /// `object` names an object of the level.
@@ -23,6 +24,17 @@ fn condition(tree: &Tree, test: &Test, object: &dyn Fn(u64) -> String) -> String
         Test::Compare { slot, is, than } => (*slot, *is, than),
         Test::Graph { .. } => return "its condition".into(),
     };
+    comparison(tree, slot, is, than, object)
+}
+
+/// A comparison of a memory value, in words.
+pub fn comparison(
+    tree: &Tree,
+    slot: usize,
+    is: Is,
+    than: &Source,
+    object: &dyn Fn(u64) -> String,
+) -> String {
     let name = &tree.memory[slot].name;
     let than = match than {
         Source::Slot(slot) => tree.memory[*slot].name.clone(),
@@ -36,6 +48,65 @@ fn condition(tree: &Tree, test: &Test, object: &dyn Fn(u64) -> String) -> String
         Is::More => format!("{name} > {than}"),
         Is::Less => format!("{name} < {than}"),
     }
+}
+
+fn goal_name(tree: &Tree, card: usize, goal: usize) -> &str {
+    match &tree.cards[card].what {
+        What::Plan(plan) => plan.goals.get(goal).map_or("", |goal| &goal.name),
+        _ => "",
+    }
+}
+
+/// Why a search of the Plan card `card` found no plan.
+pub fn no_plan(tree: &Tree, card: usize, why: NoPlan, object: &dyn Fn(u64) -> String) -> String {
+    match why {
+        NoPlan::Missing(facts) => {
+            let What::Plan(plan) = &tree.cards[card].what else {
+                return String::new();
+            };
+            let missing: Vec<String> = plan
+                .facts
+                .iter()
+                .enumerate()
+                .filter(|(n, _)| facts & (1 << n) != 0)
+                .map(|(_, fact)| comparison(tree, fact.slot, fact.is, &fact.than, object))
+                .collect();
+            format!("nothing brings about that {}", missing.join(" and "))
+        }
+        NoPlan::NoOrder => "no order of its actions gets there".into(),
+        NoPlan::TooWide => "there are too many orders to try".into(),
+        NoPlan::TooLong => format!("it would take more than {} steps", crate::plan::STEPS),
+    }
+}
+
+/// The plans being carried out, a line each: the goal and the actions, the
+/// one being taken in brackets.
+pub fn plans(runner: &Runner) -> Vec<String> {
+    let tree = runner.tree();
+    let cards = 0..tree.cards.len();
+    cards
+        .filter_map(|card| {
+            let (What::Plan(spec), Some(plan)) = (&tree.cards[card].what, runner.plan_of(card))
+            else {
+                return None;
+            };
+            let steps: Vec<String> = plan
+                .way
+                .iter()
+                .enumerate()
+                .map(|(at, &n)| {
+                    let name = &tree.cards[spec.actions[n as usize].card].name;
+                    if at == plan.at {
+                        format!("[{name}]")
+                    } else {
+                        name.clone()
+                    }
+                })
+                .collect();
+            let goal = &spec.goals[plan.goal].name;
+            Some(format!("{goal}: {}", steps.join(" > ")))
+        })
+        .collect()
 }
 
 pub fn say(tree: &Tree, decision: &Decision, object: &dyn Fn(u64) -> String) -> String {
@@ -58,6 +129,32 @@ pub fn say(tree: &Tree, decision: &Decision, object: &dyn Fn(u64) -> String) -> 
         Did::TimeUp => format!("{} ran out of time", card(about)),
         Did::Set => format!("{} changed", tree.memory[about].name),
         Did::TooBusy => "It did more than one frame allows, and goes on in the next".into(),
+        Did::Planned { goal, steps } => {
+            format!(
+                "{}: {steps} steps to {}",
+                card(about),
+                goal_name(tree, about, goal)
+            )
+        }
+        Did::NoPlan { goal, why } => format!(
+            "{}: no way to {}, {}",
+            card(about),
+            goal_name(tree, about, goal),
+            no_plan(tree, about, why, object)
+        ),
+        Did::Replanned { cause } => format!(
+            "{} planned again: {}",
+            card(about),
+            match cause {
+                Replan::Changed => "what it knows changed",
+                Replan::Higher => "a more important goal can be reached",
+                Replan::Failed => "a step failed",
+                Replan::Refused => "a step could not begin",
+                Replan::NotBrought => "what a step was expected to bring about did not come",
+                Replan::NotReached => "the goal still does not hold",
+            }
+        ),
+        Did::LeftOut => format!("{} is left out for a while", card(about)),
     }
 }
 

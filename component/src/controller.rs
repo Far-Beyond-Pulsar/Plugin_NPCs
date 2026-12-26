@@ -13,9 +13,10 @@ use std::time::Instant;
 use engine_backend::scene::game_hooks::ScriptHost;
 use engine_class_derive::{engine_class, world_component};
 use glam::{DVec3, Vec3};
-use npcs_behavior::document::ValueType;
+use npcs_behavior::document::{NEAREST as NEAREST_SENSE, ValueType};
 use npcs_behavior::runner::Runner;
 use npcs_behavior::tree::{Tree, Value};
+use npcs_behavior::why;
 use parking_lot::Mutex;
 use pulsar_class::replication::has_authority;
 use pulsar_events::gamma::{EventDescriptor, FieldType};
@@ -32,7 +33,8 @@ use serde_json::Value as Json;
 use crate::agent::{is_own, show_to_players};
 use crate::behaviors::{Behaviors, Outcome};
 use crate::budget::Part;
-use crate::senses;
+use crate::navigation;
+use crate::senses::{self, nearest};
 use crate::tasks::{self, Game, Tasks};
 
 pub const AI_CONTROLLER_CLASS_NAME: &str = "AiControllerComponent";
@@ -313,6 +315,19 @@ pub struct Brain {
     senses: Option<Entity>,
     /// The revision of the senses that `runner` knows of.
     known: AtomicU32,
+    /// What the `nearest` sense found, by memory slot.
+    near: Vec<Near>,
+    /// When it looks for them again, by the game's clock.
+    near_at: f64,
+    /// Something other than before was found, and `runner` has not heard.
+    near_changed: bool,
+}
+
+/// What the `nearest` sense found for one memory value.
+struct Near {
+    slot: usize,
+    object: Option<Entity>,
+    value: Value,
 }
 
 impl Brain {
@@ -331,6 +346,11 @@ impl Brain {
         let named = active.filter(|&card| cards[card].parent.is_some() || cards.len() == 1);
         let names: Vec<&str> = named.map(|card| &*cards[card].name).collect();
         names.join(" > ")
+    }
+
+    /// The plans it carries out, a line each.
+    pub fn plans(&self) -> Vec<String> {
+        self.runner.as_ref().map(why::plans).unwrap_or_default()
     }
 }
 
@@ -464,6 +484,7 @@ pub fn think(world: &mut World, scripts: &mut dyn ScriptHost, seconds: f32) {
             let _ = with_brain(world, instance, |_| {});
         }
     }
+    seek(world, &mut shared.near, now.clock);
     let list = who_is_due(world, &now);
     let (started, time) = (Instant::now(), Part::Deciding.time());
     for (index, due) in list.into_iter().enumerate() {
@@ -488,6 +509,89 @@ pub fn think(world: &mut World, scripts: &mut dyn ScriptHost, seconds: f32) {
             *held = brain;
         }
     }
+}
+
+/// Look for what the `nearest` sense of NPCs is to find, whose turn it is. It
+/// has a quarter of what looking may take of a frame.
+fn seek(world: &mut World, index: &mut nearest::Index, clock: f64) {
+    let mut due: Vec<(Entity, Entity, f64)> = world
+        .query::<(&AiControllerComponent, &ComponentOwner, &Brain)>()
+        .filter(|(_, (_, link, brain))| {
+            // The clock starts again when the level does.
+            let waits = (clock..=clock + nearest::EVERY).contains(&brain.near_at);
+            !brain.near.is_empty() && !waits && decides(world, link)
+        })
+        .map(|(instance, (_, link, brain))| (instance, link.entity(), brain.near_at))
+        .collect();
+    index.forget_unasked(clock);
+    if due.is_empty() {
+        return;
+    }
+    profiling::profile_scope!("NPCs::Nearest");
+    due.sort_by(|a, b| a.2.total_cmp(&b.2));
+    let navigation = navigation::of(world);
+    let navigation = navigation.as_ref().map(|navigation| navigation.read());
+    let (started, time) = (Instant::now(), Part::Looking.time() / 4);
+    let mut found = Vec::new();
+    for (n, &(instance, owner, _)) in due.iter().enumerate() {
+        if n % AT_LEAST == 0 && n > 0 && started.elapsed() > time {
+            break;
+        }
+        let Some(brain) = world.get::<Brain>(instance) else {
+            continue;
+        };
+        let Some(runner) = &brain.runner else {
+            continue;
+        };
+        let seeker = nearest::Seeker::new(world, navigation.as_deref(), owner);
+        let near = search(world, index, seeker, runner.tree(), &brain.near, clock);
+        found.push((instance, near));
+    }
+    drop(navigation);
+    for (instance, near) in found {
+        let Some(mut brain) = world.get_mut::<Brain>(instance) else {
+            continue;
+        };
+        // Those found at once do not all look again at once.
+        let apart = (instance.bits() % 16) as f64 / 64.0;
+        brain.near_at = clock + nearest::EVERY - apart;
+        let changed = near.len() != brain.near.len()
+            || near
+                .iter()
+                .zip(&brain.near)
+                .any(|(a, b)| a.value != b.value);
+        brain.near_changed |= changed;
+        brain.near = near;
+    }
+}
+
+/// What `tree` has the `nearest` sense find for `seeker`. `had` is what it
+/// found before.
+fn search(
+    world: &World,
+    index: &mut nearest::Index,
+    seeker: Option<nearest::Seeker>,
+    tree: &Tree,
+    had: &[Near],
+    clock: f64,
+) -> Vec<Near> {
+    let slots = tree.memory.iter().enumerate();
+    slots
+        .filter_map(|(slot, known)| Some((slot, known, known.near.as_ref()?)))
+        .map(|(slot, known, near)| {
+            index.refresh(world, &near.class, clock);
+            let had = had.iter().find(|had| had.slot == slot);
+            let had = had.and_then(|had| had.object);
+            let found = seeker
+                .as_ref()
+                .and_then(|seeker| index.find(seeker, near, had));
+            Near {
+                slot,
+                object: found.map(|(object, _)| object),
+                value: nearest::value(found, known.value_type),
+            }
+        })
+        .collect()
 }
 
 /// The moment NPCs decide in.
@@ -559,6 +663,7 @@ impl Brain {
         if !runs
             || stale
             || !self.early.is_empty()
+            || self.near_changed
             || runner.is_due(elapsed)
             || self.tasks.is_due(world, self.agent, now.clock)
         {
@@ -580,6 +685,7 @@ impl Brain {
         let memory = runner.tree().memory.iter().zip(runner.memory());
         memory.into_iter().any(|(slot, before)| {
             let sense = slot.sense.as_deref();
+            let sense = sense.filter(|&sense| sense != NEAREST_SENSE);
             sense.is_some_and(|sense| senses::fill(world, owner, sense, slot.value_type) != *before)
         })
     }
@@ -641,9 +747,26 @@ fn step(game: &mut Game, brain: &mut Brain, shared: &mut Behaviors, enabled: boo
     if let Some(senses) = brain.senses {
         *brain.known.get_mut() = senses::revision(game.world, senses);
     }
+    // A tree that just began has what is nearest before it decides.
+    if brain.near.is_empty() && runner.tree().memory.iter().any(|slot| slot.near.is_some()) {
+        let navigation = navigation::of(game.world);
+        let navigation = navigation.as_ref().map(|navigation| navigation.read());
+        let seeker = nearest::Seeker::new(game.world, navigation.as_deref(), game.owner);
+        let (world, index) = (&*game.world, &mut shared.near);
+        brain.near = search(world, index, seeker, runner.tree(), &[], now.clock);
+        brain.near_at = now.clock + nearest::EVERY * (game.instance.bits() % 16) as f64 / 16.0;
+    }
+    brain.near_changed = false;
+    for near in &brain.near {
+        runner.set(near.slot, near.value.clone());
+    }
     for slot in 0..runner.tree().memory.len() {
         let known = &runner.tree().memory[slot];
-        if let Some(sense) = known.sense.as_deref() {
+        if let Some(sense) = known
+            .sense
+            .as_deref()
+            .filter(|&sense| sense != NEAREST_SENSE)
+        {
             let value = senses::fill(game.world, game.owner, sense, known.value_type);
             runner.set(slot, value);
         }
@@ -676,6 +799,7 @@ fn keep(world: &mut World, instance: Entity, brain: &mut Brain) {
     let slots = runner.tree().memory[..own].iter().enumerate();
     let values = slots
         .filter(|(n, slot)| slot.sense.is_none() && memory[*n] != brain.first[*n])
+        .filter(|&(n, _)| !runner.tree().is_for_a_plan(n))
         .filter_map(|(n, slot)| Some((slot.name.clone(), write(world, &memory[n])?)))
         .collect();
     let remembers = Remembered {
@@ -748,6 +872,7 @@ fn begin(game: &mut Game, brain: &mut Brain, file: &str, outcome: Outcome, revis
         return;
     }
     end(game, brain);
+    brain.near.clear();
     let mut runner = Runner::new(tree.clone(), game.instance.bits());
     if let Some(controller) = game.world.get::<AiControllerComponent>(game.instance) {
         for (name, json) in &controller.values.0 {

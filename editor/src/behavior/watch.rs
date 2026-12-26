@@ -299,6 +299,12 @@ impl BehaviorEditor {
         let not_yet = thoughts.not_yet.join(". ");
         Some(
             list.child(div().text_sm().child(thoughts.doing.clone()))
+                .children(
+                    thoughts
+                        .plans
+                        .iter()
+                        .map(|plan| div().text_xs().child(plan.clone())),
+                )
                 .when_some(thoughts.problem.clone(), |list, problem| {
                     list.child(div().text_xs().text_color(theme.danger).child(problem))
                 })

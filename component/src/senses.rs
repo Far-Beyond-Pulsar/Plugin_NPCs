@@ -5,6 +5,7 @@
 //! goes through all of them.
 
 mod look;
+pub mod nearest;
 mod player;
 
 use atomic_refcell::AtomicRefCell;

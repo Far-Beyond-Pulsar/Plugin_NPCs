@@ -15,6 +15,7 @@ pub mod document;
 pub mod edit;
 pub mod kinds;
 pub mod names;
+pub mod plan;
 pub mod runner;
 #[cfg(feature = "compile")]
 pub mod task_edit;

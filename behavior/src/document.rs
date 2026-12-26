@@ -60,9 +60,14 @@ pub struct MemoryValue {
 }
 
 /// What can fill a memory value, by its name in the file: who is seen, the
-/// last sound heard, whoever did harm last. Each fills an object, a position
-/// or a yes or no.
-pub const SENSES: [&str; 3] = ["seen", "heard", "attacker"];
+/// last sound heard, whoever did harm last, the nearest object with a
+/// component. Each fills an object, a position or a yes or no.
+pub const SENSES: [&str; 4] = ["seen", "heard", "attacker", NEAREST];
+
+/// The sense that finds the nearest object with a component of a class.
+pub const NEAREST: &str = "nearest";
+/// How far it looks, metres, when the file does not say.
+pub const NEAREST_WITHIN: f64 = 30.0;
 
 impl ValueType {
     pub fn can_be_sensed(self) -> bool {
@@ -73,6 +78,12 @@ impl ValueType {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct FilledBy {
     pub sense: String,
+    /// For [`NEAREST`]: the class of the component looked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+    /// For [`NEAREST`]: how far it looks, metres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within: Option<f64>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -150,6 +161,12 @@ pub struct Node {
     /// Task graphs run now and then for as long as this card does.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub meanwhile: Vec<Meanwhile>,
+    /// A Plan card's goals.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub goals: Vec<Goal>,
+    /// What the planner knows of a card under a Plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<ActionData>,
     /// Its chance under a Pick One, next to its neighbours'.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weight: Option<f64>,
@@ -161,6 +178,125 @@ pub struct Node {
     pub params: BTreeMap<String, Input>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// Something a Plan card is to make true.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Goal {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// The higher wins; equal ones go by their order.
+    #[serde(default)]
+    pub priority: Input,
+    /// Comparisons for whether it applies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub when: Vec<Condition>,
+    /// Comparisons that are to become true.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wants: Vec<Condition>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// What the planner knows of an action besides its conditions.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ActionData {
+    #[serde(default = "one")]
+    pub cost: u32,
+    /// Its cost grows with the way to this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub near: Option<NearCost>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<Effect>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for ActionData {
+    fn default() -> Self {
+        Self {
+            cost: 1,
+            near: None,
+            effects: Vec::new(),
+            extra: Map::new(),
+        }
+    }
+}
+
+fn one() -> u32 {
+    1
+}
+
+/// Cost per metre of an action whose file gives none.
+pub const PER_METRE: f64 = 0.1;
+/// Seconds an expected effect has to come true in, when the file says none.
+pub const EXPECTED_WITHIN: f64 = 0.5;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NearCost {
+    /// A memory value that holds an object or a position.
+    pub value: String,
+    #[serde(default = "per_metre")]
+    pub per_metre: f64,
+}
+
+fn per_metre() -> f64 {
+    PER_METRE
+}
+
+/// What an action is expected to change.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Effect {
+    /// The memory value.
+    pub value: String,
+    #[serde(rename = "do", default)]
+    pub does: Does,
+    /// What it is set to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<Value>,
+    /// Who makes it so.
+    #[serde(rename = "as", default)]
+    pub made: Made,
+    /// Seconds an expected one has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within: Option<f64>,
+    #[serde(default)]
+    pub keep: Keep,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Does {
+    #[default]
+    Set,
+    Clear,
+    /// It will hold something, nobody knows what.
+    Fill,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Made {
+    /// The planner writes it when the task succeeds.
+    #[default]
+    Written,
+    /// Something else has to make it true in time, or the action failed.
+    Expected,
+    /// Nothing checks it; the NPC plans again from what is true.
+    Hoped,
+}
+
+/// How long a written value stays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Keep {
+    #[default]
+    Memory,
+    /// Back to its default when the plan ends or is thrown away.
+    Plan,
 }
 
 /// "Runs only if": a memory value compared, or a condition graph.
@@ -272,6 +408,12 @@ fn half_a_second() -> f64 {
 pub enum Input {
     Memory(FromMemory),
     Fixed(Value),
+}
+
+impl Default for Input {
+    fn default() -> Self {
+        Self::Fixed(Value::from(0))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
