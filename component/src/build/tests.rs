@@ -325,6 +325,14 @@ fn a_tile_the_game_built_takes_in_what_streams_in_later() {
     world.despawn(wall);
     play_on(&mut world);
     assert!(way(&world) > 25.0, "the tile stays as it was");
+    // A neighbour comes, flat enough to walk over: the tile is built without
+    // the wall, until that is back.
+    collider(&mut world, DVec3::ZERO, [0.5, 0.01, 0.5]);
+    play_on(&mut world);
+    assert!(way(&world) < 21.0, "the wall is out");
+    self::wall(&mut world);
+    play_on(&mut world);
+    assert!(way(&world) > 25.0, "around the wall again");
 }
 
 #[test]

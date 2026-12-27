@@ -1099,6 +1099,7 @@ impl NavmeshBuilder {
         profiling::profile_scope!("NPCs::ChooseTiles");
         let mut chosen = Vec::new();
         let mut gone = Vec::new();
+        let near = near(&self.known, &self.bodies, &batch);
         {
             let now = navigation.read();
             for (index, key) in batch {
@@ -1135,9 +1136,8 @@ impl NavmeshBuilder {
                     self.left.insert((index, key));
                     continue;
                 }
-                let mut solids: Vec<(u64, Arc<Solid>)> = self
-                    .known
-                    .values()
+                let mut solids: Vec<(u64, Arc<Solid>)> = near
+                    .iter()
                     .filter(|known| known.planet == planet)
                     .filter_map(|known| known.solid.as_ref())
                     .filter(|(_, _, from, to)| {
@@ -1233,6 +1233,31 @@ impl NavmeshBuilder {
             }
         }
     }
+}
+
+/// The colliders that may reach into a tile of `batch`: of a large level most
+/// are far from all of them. On planets it takes every one.
+fn near<'a>(
+    known: &'a HashMap<Entity, Known>,
+    bodies: &[For],
+    batch: &[(usize, TileKey)],
+) -> Vec<&'a Known> {
+    let reaches = batch.iter().filter_map(|&(index, key)| {
+        let kind = bodies.get(index)?;
+        let is_level = kind.planet().is_none();
+        is_level.then(|| build::reach(&kind.grid(), key))
+    });
+    let over = reaches.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+    let is_near = |known: &&Known| {
+        let Some((_, _, from, to)) = &known.solid else {
+            return false;
+        };
+        known.planet.is_some()
+            || over.is_some_and(|(low, high)| {
+                from.x <= high.x && to.x >= low.x && from.z <= high.y && to.z >= low.y
+            })
+    };
+    known.values().filter(is_near).collect()
 }
 
 /// The box in the world that a navmesh on an object at `at` was saved with. It
