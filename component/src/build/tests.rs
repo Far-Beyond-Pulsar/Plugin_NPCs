@@ -56,7 +56,8 @@ pulsar_plugins::inventory::submit! {
     }
 }
 
-/// Names a mesh that never loads: nothing here loads any.
+/// Names a mesh: one that never loads, or, when `sheet` is not 0, one that
+/// [`load`] loads.
 #[engine_class(
     category = "Test",
     default,
@@ -74,8 +75,21 @@ pub struct LoadingComponent {
 #[register_world_component]
 impl LoadingComponent {}
 
-fn the_mesh(_: *const (), named: &mut Vec<HandleId>) {
-    named.push(AssetId::declare("npcs-test-mesh", "never").handle());
+fn the_mesh(value: *const (), named: &mut Vec<HandleId>) {
+    // SAFETY: SceneDB calls it with a live value of the type it is submitted for.
+    let component = unsafe { &*value.cast::<LoadingComponent>() };
+    let mesh = if component.sheet == 0.0 {
+        "never"
+    } else {
+        "there"
+    };
+    named.push(AssetId::declare("npcs-test-mesh", mesh).handle());
+}
+
+/// Load the meshes that `world` names by now.
+fn load(world: &mut World) {
+    pulsar_scenedb::register_loader("npcs-test-mesh", |_| Ok(Arc::new(())));
+    assert!(world.resolve_assets_blocking(Duration::from_secs(20)));
 }
 
 pulsar_scenedb::inventory::submit! {
@@ -435,6 +449,36 @@ fn a_house_is_taken_whole_or_after_the_longest_wait() {
     }
     play_on(&mut world);
     assert!(way(&world) > 25.0, "around what there is");
+}
+
+/// A lamp in a house shows no triangles though its mesh is loaded. The house is in
+/// the way a moment later, whatever else in the world loads.
+#[test]
+fn what_shows_nothing_keeps_a_house_out_only_a_moment() {
+    let mut world = streaming_game();
+    let house = house(&mut world, DVec3::ZERO);
+    give(&mut world, house, Sheet(-9.0, 9.0));
+    let lamp = part_of_house(&mut world, house);
+    let there = LoadingComponent { sheet: 1.0 };
+    attach(&mut world, lamp, "LoadingComponent", there);
+    load(&mut world);
+    let never = LoadingComponent::default();
+    object(&mut world, DVec3::Y * 50.0, "LoadingComponent", never);
+    let builder = builder_of(&world);
+    // Tiles are not held back for meshes.
+    builder.lock().hold = Some(Instant::now());
+    play_on(&mut world);
+    assert!(way(&world) < 21.0, "the lamp may take its mesh in yet");
+    {
+        let mut builder = builder.lock();
+        let waits = builder.known.values_mut();
+        for since in waits.filter_map(|known| known.loaded_since.as_mut()) {
+            *since -= TAKES_IN;
+        }
+        builder.look_again = Some((Instant::now(), LOOK_AGAIN));
+    }
+    play_on(&mut world);
+    assert!(way(&world) > 25.0, "around the house");
 }
 
 #[test]

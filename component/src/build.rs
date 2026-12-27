@@ -57,6 +57,10 @@ const SETTLE: Duration = Duration::from_millis(120);
 /// after this, then twice as long each time: a mesh may still be loading.
 const LOOK_AGAIN: Duration = Duration::from_millis(500);
 const LONGEST_WAIT: Duration = Duration::from_secs(30);
+/// How long a house whose meshes are loaded is waited for until all of them show.
+/// A guess: a component takes a loaded mesh in some ticks later, and some show no
+/// triangles at all.
+const TAKES_IN: Duration = Duration::from_secs(3);
 /// How long a game waits for them before it checks its saved tiles: one that
 /// lacks a collider would be built again without it.
 const WAIT_FOR_MESHES: Duration = Duration::from_secs(10);
@@ -113,6 +117,8 @@ struct Known {
     /// When it was read, or its object was given another part: its meshes began
     /// to load by then.
     since: Instant,
+    /// When its meshes were first seen loaded, while not all of them showed.
+    loaded_since: Option<Instant>,
     /// `None` until its object has shown something.
     solid: Option<(Arc<Solid>, u64, DVec3, DVec3)>,
 }
@@ -778,6 +784,7 @@ impl NavmeshBuilder {
                 any = true;
                 known.waits = true;
                 known.since = Instant::now();
+                known.loaded_since = None;
                 self.to_show.insert(instance);
             }
         }
@@ -850,6 +857,7 @@ impl NavmeshBuilder {
                             shown: None,
                             waits: false,
                             since: Instant::now(),
+                            loaded_since: None,
                             solid: None,
                         }
                     });
@@ -858,6 +866,7 @@ impl NavmeshBuilder {
                     known.waits = solids::shows(&known.collider);
                     if known.waits {
                         known.since = Instant::now();
+                        known.loaded_since = None;
                         self.to_show.insert(instance);
                     }
                     remake.insert(instance);
@@ -921,7 +930,8 @@ impl NavmeshBuilder {
 
     /// Take what the objects of the next colliders in `to_show` show, and add
     /// these to `remake`. A house of which a mesh is still loading stays as it
-    /// is, for `LONGEST_WAIT` at most: half a house is walked through.
+    /// is, for `LONGEST_WAIT` at most: half a house is walked through. One whose
+    /// loaded meshes do not all show does so for `TAKES_IN`.
     fn take_shown(&mut self, world: &World, at_once: usize, remake: &mut HashSet<Entity>) {
         let mut all = std::mem::take(&mut self.to_show).into_iter();
         let mut asked = Vec::new();
@@ -968,7 +978,10 @@ impl NavmeshBuilder {
             if let Some(known) = self.known.get_mut(&instance) {
                 let (triangles, lacks) = &taken[&known.owner];
                 if *lacks && !is_late {
-                    continue;
+                    let since = *known.loaded_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() < TAKES_IN {
+                        continue;
+                    }
                 }
                 known.shown = triangles.clone();
                 known.waits = known.shown.is_none() || is_loading || *lacks;
