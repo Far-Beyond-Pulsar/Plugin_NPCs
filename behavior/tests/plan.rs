@@ -355,7 +355,6 @@ fn a_goal_nothing_reaches_says_what_is_missing() {
     let said = why::no_plan(&tree, card, why, &|bits| bits.to_string());
     assert!(said.contains("Weapon is set"), "{said}");
 }
-'
 /// An effect no goal or condition reads is still seen when it comes.
 #[test]
 fn what_is_expected_is_seen_though_nothing_else_reads_it() {
