@@ -38,6 +38,7 @@ use crate::planets::{Ground, LEVEL};
 use search::{LOOK_AGAIN, Shared, search};
 use turns::{Pass, Pause, Seen, Slot, Turns};
 
+mod post;
 mod search;
 mod turns;
 
@@ -92,6 +93,10 @@ pub struct NavAgentComponent {
     /// at its own rate.
     #[property(min = 0.0, max = 3600.0, step = 10.0)]
     pub turn_rate: f32,
+    /// Walks back to where it stood when it has nowhere to go and others have
+    /// pushed it from there.
+    #[property]
+    pub returns_to_place: bool,
 }
 
 impl Default for NavAgentComponent {
@@ -105,6 +110,7 @@ impl Default for NavAgentComponent {
             stop_within: 0.3,
             avoids_others: true,
             turn_rate: 540.0,
+            returns_to_place: false,
         }
     }
 }
@@ -262,6 +268,11 @@ struct Going {
     crossing: Option<Crossing>,
     /// Stands where its way led, or with others who do.
     stands: bool,
+    /// Where it stood when it last had nowhere to go, how long it has been
+    /// off it, and whether it is walking back ([`post`]).
+    post: Option<DVec3>,
+    away: f32,
+    returning: bool,
     /// Whoever asked has been told how it ended.
     reported: bool,
     /// Its object walks by itself. Looked up now and then.
@@ -286,6 +297,7 @@ impl Going {
             return;
         }
         (self.place, self.before, self.point) = (None, None, None);
+        self.post = None;
         (self.route, self.search, self.crossing) = (None, None, None);
         (self.since, self.stands, self.is_stage) = (LOOK_AGAIN, false, false);
         (self.wanted, self.chosen, self.pace) = (DVec2::ZERO, DVec2::ZERO, DVec2::ZERO);
@@ -301,7 +313,10 @@ impl Going {
     }
 
     fn end(&mut self, status: Status) {
-        self.status = status;
+        // A walk back to its place leaves what was last said of it.
+        if !std::mem::take(&mut self.returning) {
+            self.status = status;
+        }
         (self.goal, self.route, self.search, self.crossing) = (None, None, None, None);
         (self.slow, self.stuck) = (0.0, 0.0);
     }
@@ -343,7 +358,8 @@ pub fn travel(world: &mut World, instance: Entity, goal: Goal, trip: Trip) -> Re
     let start = |going: &mut Going| {
         going.trip = trip;
         // Asked again for the same thing, as scripts do every frame.
-        if going.goal != Some(goal) {
+        if going.goal != Some(goal) || going.returning {
+            (going.post, going.returning) = (None, false);
             // The old way is walked until the new one is found.
             (going.goal, going.status, going.search) = (Some(goal), Status::Moving, None);
             (going.point, going.is_stage) = (None, false);
@@ -364,6 +380,10 @@ pub fn travel(world: &mut World, instance: Entity, goal: Goal, trip: Trip) -> Re
 pub fn stop(world: &mut World, instance: Entity) {
     if let Some(going) = world.get::<OnItsWay>(instance) {
         let mut going = going.0.borrow_mut();
+        // Stopped on its way, its place is where it stops.
+        if going.returning || going.status == Status::Moving {
+            (going.post, going.returning) = (None, false);
+        }
         going.end(Status::Idle);
         going.stands = false;
     }
@@ -482,6 +502,7 @@ pub fn drive(world: &mut World, seconds: f32) {
         give_up(world, "the level has no navmesh");
         return;
     };
+    post::follow(world);
     let done = go_on(world, &navigation.read(), seconds);
     let characters = Character::resolve();
     for done in done {
@@ -952,6 +973,13 @@ impl Everyone {
             .into_iter()
     }
 
+    /// Whether nobody but number `mine`, of `radius`, is on `at`.
+    fn is_free(&self, mine: usize, at: DVec3, radius: f64) -> bool {
+        let all = self.crowd.all().iter().enumerate();
+        let mut others = all.filter(|&(who, _)| who != mine);
+        !others.any(|(_, one)| one.mover.position.distance(flat(at)) < radius + one.mover.radius)
+    }
+
     /// Whether someone else on their way is close to number `mine`.
     fn is_in_a_crowd(&self, mine: usize) -> bool {
         let going = |who: usize| self.doing.get(who).is_some_and(|doing| doing.is_going);
@@ -1240,6 +1268,12 @@ fn aim(
         }
         return Step::Do(Act::Nothing);
     };
+    if walker.agent.returns_to_place {
+        let is_free = |at: DVec3| everyone.is_free(who, at, walker.radius);
+        post::keep(going, ground, position, close, seconds, is_free);
+    } else {
+        going.post = None;
+    }
     let mut wanted = DVec2::ZERO;
     if let Some(route) = going.route.as_mut().filter(|_| going.goal.is_some()) {
         match route.onward(mesh, here, close) {
