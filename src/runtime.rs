@@ -9,8 +9,8 @@ use engine_backend::services::game_line::GameQuestionRegistration;
 use npcs_component::{
     ActivitySpotComponent, AiControllerComponent, AttitudesComponent, NavAgentComponent,
     NavAreaComponent, NavLinkComponent, NavmeshComponent, NoticeableComponent, NpcGroupComponent,
-    PatrolRouteComponent, SensesComponent, SpawnerComponent, SquadComponent, agent,
-    build as navmesh, controller, group, navigation, senses, spawner, watch,
+    PatrolRouteComponent, SensesComponent, SpawnerComponent, SpotSearchComponent, SquadComponent,
+    agent, build as navmesh, controller, group, navigation, senses, spawner, watch,
 };
 use pulsar_settings::project::ProjectSettingsRegistration;
 use pulsar_world_registry::systems::COMPONENTS;
@@ -46,6 +46,7 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
             ..ClassSpec::default()
         })
         .class::<ActivitySpotComponent>(ClassSpec::default())
+        .class::<SpotSearchComponent>(ClassSpec::default())
         .class::<SquadComponent>(ClassSpec::default())
         .class::<SensesComponent>(ClassSpec::default())
         .class::<AttitudesComponent>(ClassSpec::default())

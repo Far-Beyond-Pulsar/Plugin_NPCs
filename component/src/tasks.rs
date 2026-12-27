@@ -19,6 +19,7 @@ use crate::activity;
 use crate::agent::{self, Goal, NavAgentComponent, Status, Trip};
 use crate::controller::{self, AiControllerComponent, BEHAVIOR_EVENT};
 use crate::planets::{Ups, turn_to};
+use crate::query;
 use crate::route::PatrolRouteComponent;
 use crate::scripts;
 use crate::spots::{self, Want};
@@ -533,6 +534,23 @@ impl Playing<'_, '_> {
                 let value = Value::Object(target.bits());
                 controller::remember(game.world, game.instance, into.clone(), value)?;
                 Doing::Noted
+            }
+            "find_spot" => {
+                let from = match field(given, "search") {
+                    Some(Value::Object(object)) => {
+                        attachments::object_of(game.world, Entity::from_bits(*object))
+                    }
+                    _ => game.owner,
+                };
+                let search = query::of(game.world, from).ok_or("there is no Spot Search")?;
+                let target = match field(given, "of") {
+                    Some(Value::Object(_) | Value::Position(_)) => Some(goal(given, "of")?),
+                    _ => None,
+                };
+                let (_, agent) = own_agent(game).ok_or("the NPC has no Nav Agent to walk with")?;
+                let spot = query::best(game.world, game.owner, agent, &search, target)?;
+                set_out(game, Goal::Point(spot), given)?;
+                Doing::Move
             }
             "look_at" => Doing::Look(goal(given, "at")?),
             "play_montage" => {

@@ -158,7 +158,8 @@ impl SpawnerComponent {
     }
 }
 
-fn find_template(world: &World, template: &str) -> Option<Entity> {
+/// The object with this id or name.
+pub(crate) fn find_object(world: &World, template: &str) -> Option<Entity> {
     let template = template.trim();
     if template.is_empty() {
         return None;
@@ -238,7 +239,7 @@ pub fn run(world: &mut World, seconds: f32) {
     }
     // Every machine has the template, and it sleeps on all of them.
     for (instance, _, spawner) in &spawners {
-        if let Some(template) = find_template(world, &spawner.template) {
+        if let Some(template) = find_object(world, &spawner.template) {
             put_to_sleep(world, *instance, template);
         }
     }
@@ -277,7 +278,7 @@ pub fn run(world: &mut World, seconds: f32) {
         let Some(mut state) = world.get::<SpawnerComponent>(instance).cloned() else {
             continue;
         };
-        let Some(template) = find_template(world, &state.template) else {
+        let Some(template) = find_object(world, &state.template) else {
             continue;
         };
         let at = senses::place(world, object);

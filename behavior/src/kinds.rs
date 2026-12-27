@@ -308,6 +308,30 @@ pub const KINDS: &[Kind] = &[
         )],
     },
     Kind {
+        id: "find_spot",
+        title: "Find Spot",
+        group: Group::Task,
+        help: "Walks to the best place of a spot search: the tests of a Spot Search component. Fails when there is none.",
+        line: "by {search}, against {of}, {speed}",
+        fields: &[
+            field(
+                "search",
+                "Search",
+                Holds::Any(&[ValueType::Object, ValueType::Text]),
+                "\"own\"",
+                "An object with a Spot Search. `own`: the NPC's.",
+            ),
+            field(
+                "of",
+                "Target",
+                Holds::Any(&[ValueType::Object, ValueType::Position, ValueType::Text]),
+                "\"none\"",
+                "What the tests of distance and sight are about; `none` for nothing.",
+            ),
+            field("speed", "Speed", SPEED, "\"run\"", SPEEDS),
+        ],
+    },
+    Kind {
         id: "look_at",
         title: "Look At",
         group: Group::Task,
