@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use audio_api::{Cause, Made, Noises};
 use game::{FRAME, Game};
 use glam::DVec3;
+use npcs_plugin::npcs_component::attitudes;
 use npcs_plugin::npcs_component::npcs_behavior::{document::ValueType, tree::Value};
 use npcs_plugin::npcs_component::senses::{self, Noise};
 use npcs_plugin::npcs_component::{NoticeableComponent, SensesComponent, build};
@@ -153,6 +154,24 @@ fn an_npc_hears_the_steps_of_other_teams_and_what_falls() {
     // An alarm, whoever wears it.
     assert_eq!(heard(vase, Cause::Sound), Some(vase));
     assert_eq!(heard(nobody, Cause::Sound), Some(nobody));
+}
+
+#[test]
+fn who_is_an_enemy_is_as_the_level_says() {
+    let mut game = Game::new(60.0, &[]);
+    game.field.load();
+    game.settle();
+    let guard = person(&mut game, "guards", DVec3::ZERO);
+    let other = person(&mut game, "townsfolk", DVec3::new(5.0, 0.0, 0.0));
+    wait(&mut game, 0.5);
+    assert_eq!(known(&game, guard, "seen"), Value::Object(other.bits()));
+    attitudes::set(&mut game.world, "townsfolk", "guards", "neutral").unwrap();
+    wait(&mut game, 0.5);
+    assert_eq!(known(&game, guard, "seen"), Value::None);
+    attitudes::set(&mut game.world, "guards", "townsfolk", "hostile").unwrap();
+    wait(&mut game, 0.5);
+    assert_eq!(known(&game, guard, "seen"), Value::Object(other.bits()));
+    assert!(attitudes::set(&mut game.world, "guards", "townsfolk", "cross").is_err());
 }
 
 #[test]

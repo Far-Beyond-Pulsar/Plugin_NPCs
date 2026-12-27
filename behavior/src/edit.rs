@@ -12,6 +12,7 @@ use crate::document::{
     Behavior, Condition, Does, Effect, GraphKind, Input, Is, Made, Node, TaskGraph,
 };
 use crate::kinds::{self, Holds};
+use crate::library;
 
 /// Between a card and its branches, and between one branch and the next.
 const ACROSS: f64 = 60.0;
@@ -274,8 +275,11 @@ pub fn title(behavior: &Behavior, node: &Node) -> String {
 /// What it is, whatever its author calls it.
 pub fn kind_title(behavior: &Behavior, node: &Node) -> String {
     if node.kind == kinds::GRAPH {
-        let task = node.task.as_deref().and_then(|id| behavior.task(id));
-        return task.map_or_else(|| "A task that is gone".into(), |task| task.name.clone());
+        let id = node.task.as_deref();
+        let task = id.and_then(|id| behavior.task(id));
+        let named = task.map(|task| task.name.clone());
+        let named = named.or_else(|| id.and_then(library::placeholder));
+        return named.unwrap_or_else(|| "A task that is gone".into());
     }
     kinds::kind(&node.kind).map_or_else(|| node.kind.clone(), |kind| kind.title.to_owned())
 }
@@ -358,9 +362,9 @@ pub fn lines(behavior: &Behavior, node: &Node) -> Vec<String> {
         lines.push(held.join(", "));
     }
     lines.extend(node.meanwhile.iter().map(|beside| {
-        let task = behavior
-            .task(&beside.task)
-            .map_or("a task that is gone", |task| &task.name);
+        let task = behavior.task(&beside.task).map(|task| task.name.clone());
+        let task = task.or_else(|| library::placeholder(&beside.task));
+        let task = task.unwrap_or_else(|| "a task that is gone".into());
         format!("meanwhile {task}, every {} s", number(beside.every))
     }));
     lines
@@ -392,10 +396,9 @@ pub fn condition_text(behavior: &Behavior, condition: &Condition) -> String {
             .tasks
             .iter()
             .find(|task| task.id == *graph && task.kind == GraphKind::Condition);
-        return task.map_or_else(
-            || "a condition that is gone".into(),
-            |task| task.name.clone(),
-        );
+        let named = task.map(|task| task.name.clone());
+        let named = named.or_else(|| library::placeholder(graph));
+        return named.unwrap_or_else(|| "a condition that is gone".into());
     }
     let value = condition
         .value
@@ -426,6 +429,10 @@ pub fn effect_text(behavior: &Behavior, effect: &Effect) -> String {
         ),
         Does::Clear => format!("{value} is not set"),
         Does::Fill => format!("{value} is set"),
+        Does::Add => format!(
+            "{value} changes by {}",
+            effect.to.as_ref().map_or_else(|| "…".into(), json_text)
+        ),
     };
     match effect.made {
         Made::Written => what,

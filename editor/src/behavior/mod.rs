@@ -11,6 +11,7 @@
 pub mod canvas;
 pub mod editor;
 pub mod graphs;
+mod library;
 pub mod memory;
 pub mod properties;
 mod record;

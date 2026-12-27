@@ -15,8 +15,11 @@ use crate::document::{
     OnChange, SENSES, ValueType,
 };
 use crate::kinds::{self, Group, Holds};
+use crate::library;
 
+mod network;
 mod spec;
+pub use network::{CACHED, MethodSpec, NetworkSpec, StepSpec, TaskSpec, network};
 pub use spec::{ActionSpec, Change, EffectSpec, Fact, GoalSpec, Outcome, PlanSpec, Tried};
 
 /// What an NPC remembers, or gives a task.
@@ -744,7 +747,20 @@ impl Building<'_> {
         params: &BTreeMap<String, Input>,
         kind: GraphKind,
     ) -> Option<(GraphRef, Inputs)> {
-        let Some(task) = file.behavior.task(id).filter(|task| task.kind == kind) else {
+        // Of this behavior, or of the one the id names ([`library`]).
+        let other;
+        let (behavior, id, from) = match library::split(id) {
+            None => (file.behavior, id, None),
+            Some((named, id)) => {
+                let Some(found) = (self.open)(named) else {
+                    self.problem(Some(full), format!("`{named}` cannot be read"));
+                    return None;
+                };
+                other = found;
+                (&other, id, Some(named.to_owned()))
+            }
+        };
+        let Some(task) = behavior.task(id).filter(|task| task.kind == kind) else {
             let what = if kind == GraphKind::Task {
                 "task"
             } else {
@@ -790,7 +806,7 @@ impl Building<'_> {
                 format!("it still has a value for a parameter that is gone (`{gone}`)"),
             );
         }
-        let behavior = self.files.last().cloned().unwrap_or_default();
+        let behavior = from.unwrap_or_else(|| self.files.last().cloned().unwrap_or_default());
         Some((
             GraphRef {
                 behavior,

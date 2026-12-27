@@ -4,6 +4,7 @@
 //! - [`cases`]: the tests saved in a behavior;
 //! - [`document`]: the `.behavior` file;
 //! - [`kinds`]: what a card can be;
+//! - [`htn`]: the search of a Task Network;
 //! - [`edit`]: changing a behavior and showing it, for the editor;
 //! - [`names`]: what a task graph and the game that runs it agree on;
 //! - [`tree`]: a file as every NPC that runs it shares it;
@@ -16,7 +17,9 @@
 pub mod cases;
 pub mod document;
 pub mod edit;
+pub mod htn;
 pub mod kinds;
+pub mod library;
 pub mod names;
 pub mod plan;
 pub mod runner;

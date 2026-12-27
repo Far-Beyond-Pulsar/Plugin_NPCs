@@ -75,8 +75,12 @@ pub fn gather(world: &mut World) {
         left -= count;
         let mut seed = instance.bits() ^ u64::from(group.count);
         let mut taken: Vec<DVec3> = Vec::new();
+        let agent = attachments::enabled_components_of::<NavAgentComponent>(world, npc);
+        let agent = agent
+            .first()
+            .map_or_else(Default::default, |(_, agent)| (*agent).clone());
         for _ in 0..count {
-            let Some(at) = place(world, npc, &group, &taken, &mut seed) else {
+            let Some(at) = place(world, npc, &agent, group.radius, &taken, &mut seed) else {
                 break;
             };
             taken.push(at);
@@ -96,18 +100,16 @@ pub fn gather(world: &mut World) {
 
 /// Where the next one stands: on ground the NPC could walk to, or beside it in
 /// a level without a navmesh.
-fn place(
+pub(crate) fn place(
     world: &World,
     npc: Entity,
-    group: &NpcGroupComponent,
+    agent: &NavAgentComponent,
+    radius: f32,
     taken: &[DVec3],
     seed: &mut u64,
 ) -> Option<DVec3> {
     let here = senses::place(world, npc)?;
-    let agent = attachments::enabled_components_of::<NavAgentComponent>(world, npc);
-    let person = NavAgentComponent::default();
-    let agent = agent.first().map_or(&person, |(_, agent)| agent);
-    let range = f64::from(group.radius.max(1.0));
+    let range = f64::from(radius.max(1.0));
     let mut best = (0.0, None);
     for _ in 0..4 {
         let found = spots::find(world, npc, agent, here, range, Want::Any, seed);
@@ -129,7 +131,12 @@ fn place(
 }
 
 /// Another `npc` at `at`, facing some way of its own.
-fn copy(world: &mut World, npc: Entity, at: DVec3, seed: &mut u64) -> Result<Entity, String> {
+pub(crate) fn copy(
+    world: &mut World,
+    npc: Entity,
+    at: DVec3,
+    seed: &mut u64,
+) -> Result<Entity, String> {
     let parent = world.parent_of(npc);
     let copy = copy_object(world, npc, parent, None)?;
     let Some(mut pose) = pulsar_scene_model::hierarchy_transform::world_transform_of(world, copy)

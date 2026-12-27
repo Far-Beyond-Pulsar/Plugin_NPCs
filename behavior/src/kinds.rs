@@ -89,6 +89,12 @@ pub const RUN_BEHAVIOR: &str = "run_behavior";
 pub const BEST_SCORE: &str = "best_score";
 /// The card that plans; its children are its actions.
 pub const PLAN: &str = "plan";
+/// The cards of a Task Network ([`crate::tree::network`]). No tree runs them
+/// yet, so [`KINDS`] does not have them.
+pub const NETWORK: &str = "network";
+pub const COMPOUND: &str = "compound";
+pub const METHOD: &str = "method";
+pub const USE: &str = "use";
 
 pub const KINDS: &[Kind] = &[
     Kind {
@@ -260,6 +266,89 @@ pub const KINDS: &[Kind] = &[
                 NUMBER,
                 "20.0",
                 "How far it looks, metres.",
+            ),
+            field("speed", "Speed", SPEED, "\"run\"", SPEEDS),
+        ],
+    },
+    Kind {
+        id: "use_spot",
+        title: "Use Spot",
+        group: Group::Task,
+        help: "Takes the nearest free activity spot, walks there and stays. Nobody else takes it until this card ends. Fails when none is free.",
+        line: "{kind} within {range} m, {stay} s, {speed}",
+        fields: &[
+            field(
+                "kind",
+                "Kind",
+                Holds::Any(&[ValueType::Text]),
+                "\"any\"",
+                "What the spot is for; `any` for any of them.",
+            ),
+            field(
+                "range",
+                "Range",
+                NUMBER,
+                "20.0",
+                "How far it looks, metres.",
+            ),
+            field(
+                "stay",
+                "Stay",
+                NUMBER,
+                "10.0",
+                "Seconds there. 0 is until something else comes up.",
+            ),
+            field("speed", "Speed", SPEED, "\"walk\"", SPEEDS),
+        ],
+    },
+    Kind {
+        id: "take_role",
+        title: "Take Role",
+        group: Group::Task,
+        help: "Takes a role that no other member of its squad has, until its behavior ends. Fails when one has it. `none` gives up its role.",
+        line: "{role}",
+        fields: &[field(
+            "role",
+            "Role",
+            Holds::Any(&[ValueType::Text]),
+            "",
+            "Any name: `flanker`, `cover`.",
+        )],
+    },
+    Kind {
+        id: "take_target",
+        title: "Take Target",
+        group: Group::Task,
+        help: "Writes into a memory value the nearest enemy its squad knows of that no other member has taken. Fails when there is none.",
+        line: "into {into}",
+        fields: &[field(
+            "into",
+            "Into",
+            Holds::Any(&[ValueType::Text]),
+            "",
+            "The name of a memory value that holds an object.",
+        )],
+    },
+    Kind {
+        id: "find_spot",
+        title: "Find Spot",
+        group: Group::Task,
+        help: "Walks to the best place of a spot search: the tests of a Spot Search component. Fails when there is none.",
+        line: "by {search}, against {of}, {speed}",
+        fields: &[
+            field(
+                "search",
+                "Search",
+                Holds::Any(&[ValueType::Object, ValueType::Text]),
+                "\"own\"",
+                "An object with a Spot Search. `own`: the NPC's.",
+            ),
+            field(
+                "of",
+                "Target",
+                Holds::Any(&[ValueType::Object, ValueType::Position, ValueType::Text]),
+                "\"none\"",
+                "What the tests of distance and sight are about; `none` for nothing.",
             ),
             field("speed", "Speed", SPEED, "\"run\"", SPEEDS),
         ],

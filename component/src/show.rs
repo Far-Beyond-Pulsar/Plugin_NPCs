@@ -8,11 +8,14 @@ use pulsar_scene_model::hierarchy_transform::world_matrix_of;
 use pulsar_scene_model::{Name, Transform};
 use pulsar_scenedb::{Entity, World};
 
-use crate::agent::{self, Status};
+use crate::activity::ActivitySpotComponent;
+use crate::agent::{self, Goal, Status};
 use crate::controller::Brain;
 use crate::planets::{Ups, way_around};
+use crate::query;
 use crate::route::PatrolRouteComponent;
 use crate::senses::{self, SensesComponent};
+use crate::spawner::{self, SpawnerComponent};
 use crate::{AiControllerComponent, NavAgentComponent};
 
 mod letters;
@@ -110,6 +113,17 @@ pub fn settings(world: &World, npc: Entity, lines: &mut Vec<Line>) {
     let ahead = -matrix.z_axis.truncate();
     let ahead = ahead.reject_from_normalized(up).try_normalize();
     let ahead = ahead.unwrap_or_else(|| way_around(up, 0.0));
+    for (_, spot) in attachments::enabled_components_of::<ActivitySpotComponent>(world, npc) {
+        // One ring, and one more for each it holds beyond the first.
+        for n in 0..spot.holds.clamp(1, 8) {
+            ring(lines, here, up, 0.35 + 0.1 * f64::from(n), ROUTE);
+        }
+        line(lines, here, here + ahead * 0.8, ROUTE);
+    }
+    search(world, npc, lines);
+    for (_, spawner) in attachments::enabled_components_of::<SpawnerComponent>(world, npc) {
+        ring(lines, here, up, f64::from(spawner.radius), ROUTE);
+    }
     for (_, senses) in attachments::enabled_components_of::<SensesComponent>(world, npc) {
         let sight = f64::from(senses.sight);
         let half = f64::from(senses.angle.clamp(0.0, 360.0)).to_radians() * 0.5;
@@ -121,6 +135,42 @@ pub fn settings(world: &World, npc: Entity, lines: &mut Vec<Line>) {
             }
         }
         ring(lines, here, up, f64::from(senses.hearing), HEARING);
+    }
+}
+
+/// The places a spot search of `object` tries, from there, each with its
+/// score out of 100 above a bar of that height. The best has a ring of its own.
+pub fn search(world: &World, object: Entity, lines: &mut Vec<Line>) {
+    let Some(search) = query::of(world, object) else {
+        return;
+    };
+    let target = spawner::find_object(world, &search.preview_target).map(Goal::Object);
+    let agent = attachments::enabled_components_of::<NavAgentComponent>(world, object);
+    let agent = agent
+        .first()
+        .map_or_else(Default::default, |&(_, agent)| agent.clone());
+    let Ok(found) = query::evaluate(world, object, &agent, &search, target, false) else {
+        return;
+    };
+    let ups = Ups::of(world);
+    for (n, &(at, score)) in found.iter().enumerate() {
+        let up = ups.at(at);
+        let low = at + up * LIFT;
+        let part = score as f32;
+        let color = [1.0 - part, part, 0.2, 1.0];
+        let top = low + up * (0.1 + score);
+        ring(lines, low, up, 0.15, color);
+        line(lines, low, top, color);
+        if n == 0 {
+            ring(lines, low, up, 0.4, color);
+        }
+        let eye = Eye {
+            at: top,
+            right: DVec3::X,
+            up,
+        };
+        let number = format!("{:.0}", score * 100.0);
+        text(lines, top + up * 0.05, eye, &[(number, color)]);
     }
 }
 

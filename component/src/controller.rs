@@ -33,8 +33,10 @@ use serde_json::Value as Json;
 use crate::agent::{is_own, show_to_players};
 use crate::behaviors::{Behaviors, Outcome};
 use crate::budget::Part;
+use crate::claims;
 use crate::navigation;
 use crate::senses::{self, nearest};
+use crate::squad;
 use crate::tasks::{self, Game, Tasks};
 
 pub const AI_CONTROLLER_CLASS_NAME: &str = "AiControllerComponent";
@@ -321,6 +323,11 @@ pub struct Brain {
     near_at: f64,
     /// Something other than before was found, and `runner` has not heard.
     near_changed: bool,
+    /// Its squad, how far its board was when `runner` last heard, and the
+    /// values it has from there, by slot.
+    squad: Option<String>,
+    squad_seen: u64,
+    lent: BTreeMap<usize, Value>,
 }
 
 /// What the `nearest` sense found for one memory value.
@@ -474,6 +481,7 @@ pub fn think(world: &mut World, scripts: &mut dyn ScriptHost, seconds: f32) {
         frame: shared.frame,
         revision: shared.revision(),
     };
+    shared.costs.frame(now.clock, now.frame);
     if world.query::<&AiControllerComponent>().count() != world.query::<&Brain>().count() {
         let all = world.query::<&AiControllerComponent>();
         let new = all.map(|(instance, _)| instance);
@@ -487,8 +495,11 @@ pub fn think(world: &mut World, scripts: &mut dyn ScriptHost, seconds: f32) {
     seek(world, &mut shared.near, now.clock);
     let list = who_is_due(world, &now);
     let (started, time) = (Instant::now(), Part::Deciding.time());
-    for (index, due) in list.into_iter().enumerate() {
+    for (index, due) in list.iter().enumerate() {
         if index % AT_LEAST == 0 && index > 0 && started.elapsed() > time {
+            for left in &list[index..] {
+                shared.costs.waits(left.instance, now.clock, now.frame);
+            }
             break;
         }
         let Some(mut held) = world.get_mut::<Brain>(due.instance) else {
@@ -502,13 +513,26 @@ pub fn think(world: &mut World, scripts: &mut dyn ScriptHost, seconds: f32) {
             instance: due.instance,
             owner: due.owner,
         };
+        let took = Instant::now();
         step(&mut game, &mut brain, &mut shared, due.enabled, &now);
+        let (took, file) = (took.elapsed(), &brain.file);
+        if brain.runner.is_some() {
+            shared.costs.decided(due.instance, file, now.clock, took);
+        }
         // A task may have asked for something of its own NPC meanwhile.
         if let Some(mut held) = world.get_mut::<Brain>(due.instance) {
             brain.early.append(&mut held.early);
             *held = brain;
         }
     }
+}
+
+/// What deciding cost of late ([`Costs::lines`](crate::costs::Costs::lines)).
+pub(crate) fn cost_lines(world: &World, instance: Entity) -> Vec<String> {
+    let here = world.query::<&BehaviorsHere>().next();
+    here.map_or_else(Vec::new, |(_, here)| {
+        here.0.lock().costs.lines(instance, Part::Deciding.time())
+    })
 }
 
 /// Look for what the `nearest` sense of NPCs is to find, whose turn it is. It
@@ -666,6 +690,8 @@ impl Brain {
             || self.near_changed
             // A held NPC decides nothing, but goes on when nobody watches it.
             || (runner.held().is_some() && (self.is_looked_at || now.clock >= self.kept_until))
+            || (self.squad.as_deref())
+                .is_some_and(|squad| squad::revision(world, squad) != self.squad_seen)
             || runner.is_due(elapsed)
             || self.tasks.is_due(world, self.agent, now.clock)
         {
@@ -762,6 +788,7 @@ fn step(game: &mut Game, brain: &mut Brain, shared: &mut Behaviors, enabled: boo
         brain.near_at = now.clock + nearest::EVERY * (game.instance.bits() % 16) as f64 / 16.0;
     }
     brain.near_changed = false;
+    let member = squad::of(game.world, game.owner);
     for near in &brain.near {
         runner.set(near.slot, near.value.clone());
     }
@@ -772,10 +799,20 @@ fn step(game: &mut Game, brain: &mut Brain, shared: &mut Behaviors, enabled: boo
             .as_deref()
             .filter(|&sense| sense != NEAREST_SENSE)
         {
-            let value = senses::fill(game.world, game.owner, sense, known.value_type);
+            let mut value = senses::fill(game.world, game.owner, sense, known.value_type);
+            if let Some(member) = &member {
+                let name = known.name.clone();
+                value = squad::sensed(game.world, member, game.owner, &name, value);
+            }
             runner.set(slot, value);
         }
     }
+    if let Some(member) = &member {
+        squad::share(game.world, member, game.owner, runner, &mut brain.lent);
+    }
+    brain.squad = member.map(|member| member.squad.trim().to_owned());
+    brain.squad_seen =
+        (brain.squad.as_deref()).map_or(0, |squad| squad::revision(game.world, squad));
     let elapsed = now.clock - brain.at;
     brain.at = now.clock;
     let tasks = &mut brain.tasks;
@@ -805,6 +842,8 @@ fn keep(world: &mut World, instance: Entity, brain: &mut Brain) {
     let values = slots
         .filter(|(n, slot)| slot.sense.is_none() && memory[*n] != brain.first[*n])
         .filter(|&(n, _)| !runner.tree().is_for_a_plan(n))
+        // What it has from its squad is not its own to keep.
+        .filter(|(n, _)| brain.lent.get(n) != Some(&memory[*n]))
         .filter_map(|(n, slot)| Some((slot.name.clone(), write(world, &memory[n])?)))
         .collect();
     let remembers = Remembered {
@@ -846,6 +885,9 @@ fn end(game: &mut Game, brain: &mut Brain) {
     if let Some(mut runner) = brain.runner.take() {
         runner.stop(&mut brain.tasks.host(game));
     }
+    claims::release_all(game.world, game.owner);
+    squad::leave(game.world, game.owner);
+    brain.lent.clear();
 }
 
 fn begin(game: &mut Game, brain: &mut Brain, file: &str, outcome: Outcome, revision: u64) {
