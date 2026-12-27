@@ -249,6 +249,37 @@ pub const KINDS: &[Kind] = &[
         ],
     },
     Kind {
+        id: "use_spot",
+        title: "Use Spot",
+        group: Group::Task,
+        help: "Takes the nearest free activity spot, walks there and stays. Nobody else takes it until this card ends. Fails when none is free.",
+        line: "{kind} within {range} m, {stay} s, {speed}",
+        fields: &[
+            field(
+                "kind",
+                "Kind",
+                Holds::Any(&[ValueType::Text]),
+                "\"any\"",
+                "What the spot is for; `any` for any of them.",
+            ),
+            field(
+                "range",
+                "Range",
+                NUMBER,
+                "20.0",
+                "How far it looks, metres.",
+            ),
+            field(
+                "stay",
+                "Stay",
+                NUMBER,
+                "10.0",
+                "Seconds there. 0 is until something else comes up.",
+            ),
+            field("speed", "Speed", SPEED, "\"walk\"", SPEEDS),
+        ],
+    },
+    Kind {
         id: "look_at",
         title: "Look At",
         group: Group::Task,

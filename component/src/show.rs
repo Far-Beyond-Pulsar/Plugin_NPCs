@@ -8,6 +8,7 @@ use pulsar_scene_model::hierarchy_transform::world_matrix_of;
 use pulsar_scene_model::{Name, Transform};
 use pulsar_scenedb::{Entity, World};
 
+use crate::activity::ActivitySpotComponent;
 use crate::agent::{self, Status};
 use crate::controller::Brain;
 use crate::planets::{Ups, way_around};
@@ -110,6 +111,13 @@ pub fn settings(world: &World, npc: Entity, lines: &mut Vec<Line>) {
     let ahead = -matrix.z_axis.truncate();
     let ahead = ahead.reject_from_normalized(up).try_normalize();
     let ahead = ahead.unwrap_or_else(|| way_around(up, 0.0));
+    for (_, spot) in attachments::enabled_components_of::<ActivitySpotComponent>(world, npc) {
+        // One ring, and one more for each it holds beyond the first.
+        for n in 0..spot.holds.clamp(1, 8) {
+            ring(lines, here, up, 0.35 + 0.1 * f64::from(n), ROUTE);
+        }
+        line(lines, here, here + ahead * 0.8, ROUTE);
+    }
     for (_, senses) in attachments::enabled_components_of::<SensesComponent>(world, npc) {
         let sight = f64::from(senses.sight);
         let half = f64::from(senses.angle.clamp(0.0, 360.0)).to_radians() * 0.5;

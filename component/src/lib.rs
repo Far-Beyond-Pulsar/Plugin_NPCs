@@ -1,6 +1,7 @@
 //! NPCs (`pulsar.npcs`): what a level is made of for something that walks.
 //!
 //! - [`components`]: the navmesh, area and link components;
+//! - [`activity`]: spots to use, and [`claims`] on them and others;
 //! - [`agent`]: walking an object along the navmesh;
 //! - [`attitudes`]: how the teams take each other;
 //! - [`controller`]: running a behavior on an NPC, with its [`tasks`], the
@@ -25,11 +26,13 @@
 //!
 //! This crate registers nothing: the plugin's root (`npcs_plugin`) does.
 
+pub mod activity;
 pub mod agent;
 pub mod attitudes;
 pub mod behaviors;
 pub mod budget;
 pub mod build;
+pub mod claims;
 pub mod components;
 pub mod controller;
 pub mod ground;
@@ -48,6 +51,7 @@ pub mod tasks;
 pub mod types;
 pub mod watch;
 
+pub use activity::ActivitySpotComponent;
 pub use agent::NavAgentComponent;
 pub use attitudes::AttitudesComponent;
 pub use components::{NavAreaComponent, NavLinkComponent, NavmeshComponent};

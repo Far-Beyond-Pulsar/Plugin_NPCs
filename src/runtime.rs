@@ -7,8 +7,8 @@ use engine_backend::scene::game_hooks::{
 use engine_backend::scene::{ClassSpec, ComponentsBuilder};
 use engine_backend::services::game_line::GameQuestionRegistration;
 use npcs_component::{
-    AiControllerComponent, AttitudesComponent, NavAgentComponent, NavAreaComponent,
-    NavLinkComponent, NavmeshComponent, NoticeableComponent, NpcGroupComponent,
+    ActivitySpotComponent, AiControllerComponent, AttitudesComponent, NavAgentComponent,
+    NavAreaComponent, NavLinkComponent, NavmeshComponent, NoticeableComponent, NpcGroupComponent,
     PatrolRouteComponent, SensesComponent, agent, build as navmesh, controller, group, navigation,
     senses, watch,
 };
@@ -41,6 +41,7 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
             ..ClassSpec::default()
         })
         .class::<PatrolRouteComponent>(ClassSpec::default())
+        .class::<ActivitySpotComponent>(ClassSpec::default())
         .class::<SensesComponent>(ClassSpec::default())
         .class::<AttitudesComponent>(ClassSpec::default())
         .class::<NoticeableComponent>(ClassSpec::default())

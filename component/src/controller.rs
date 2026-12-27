@@ -33,6 +33,7 @@ use serde_json::Value as Json;
 use crate::agent::{is_own, show_to_players};
 use crate::behaviors::{Behaviors, Outcome};
 use crate::budget::Part;
+use crate::claims;
 use crate::navigation;
 use crate::senses::{self, nearest};
 use crate::tasks::{self, Game, Tasks};
@@ -841,6 +842,7 @@ fn end(game: &mut Game, brain: &mut Brain) {
     if let Some(mut runner) = brain.runner.take() {
         runner.stop(&mut brain.tasks.host(game));
     }
+    claims::release_all(game.world, game.owner);
 }
 
 fn begin(game: &mut Game, brain: &mut Brain, file: &str, outcome: Outcome, revision: u64) {
