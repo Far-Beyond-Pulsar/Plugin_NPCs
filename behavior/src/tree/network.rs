@@ -688,7 +688,7 @@ impl Laying<'_> {
     fn effect(&mut self, scope: &Scope, full: &str, effect: &Effect, step: &mut RawStep) {
         // What is wrong with an argument is on the card that gave it.
         let is_param = scope.params.iter().any(|param| param.id == effect.value);
-        let on = if is_param { &scope.via } else { full };
+        let on: &str = if is_param { &scope.via } else { full };
         let from = Input::Memory(FromMemory {
             memory: effect.value.clone(),
         });
