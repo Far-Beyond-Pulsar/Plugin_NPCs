@@ -49,6 +49,7 @@ A task is a graph inside the behavior, with parameters each card fills in:
   set: ground is built around the people on a planet and along their ways, and goes along when the planet moves and turns.
 - **Long routes**: an NPC is sent across the whole level like across a room. A kilometre is planned in about half a
   millisecond, a goal nobody can reach is known before it is looked for, and NPCs who go to one place share the way.
+- **Driving**: an NPC on a vehicle drives it instead of walking, with the same behaviors (`docs/movement.md`).
 - **Crowds**: thousands walk at once and keep out of each other's way. Corridors and doors full of people clear, steered by
   a small network trained for it; nothing has to be set up.
 - **Senses**: sight, hearing and damage taken, by team, which can fill an NPC's memory. Walls and hills hide what is behind
@@ -79,6 +80,7 @@ A task is a graph inside the behavior, with parameters each card fills in:
 |---|---|---|
 | `npcs_nav` | `nav/` | Walkable tiles built from solid geometry, paths across them, the `.navmesh` file. No engine crate |
 | `npcs_behavior` | `behavior/` | The `.behavior` file, what a tree decides, and its task graphs |
+| `npcs_api` | `api/` | The contract a plugin implements to move NPCs that do not walk (a vehicle) |
 | `npcs_component` | `component/` | The components, movement, senses, running behaviors, and the navmesh builder |
 | `npcs_editor` | `editor/` | The behavior editor and the level editor's Navigation mode |
 | `npcs_plugin` | `.` | The root crate: every registration (`editor` feature for the editor's) |
@@ -93,7 +95,7 @@ git clone --recursive https://github.com/Far-Beyond-Pulsar/Pulsar-Native
 cd Pulsar-Native
 cargo test -p npcs_nav -p npcs_behavior --features npcs_behavior/compile
 cargo bench -p npcs_nav --bench routes --bench crowds --bench sight
-cargo test -p npcs_plugin -p profiling_impl -p scenedb_impl -p pulsar_workspace_hack --features scenedb_impl/gpu --test ground --test crowd --test senses --test spots
+cargo test -p npcs_plugin -p profiling_impl -p scenedb_impl -p pulsar_workspace_hack --features scenedb_impl/gpu --test ground --test crowd --test senses --test spots --test drive
 cargo test --release -p installed_plugins --test npcs --test npcs_behaviors --test npcs_package --test npcs_presets --test npcs_voxel
 ```
 
