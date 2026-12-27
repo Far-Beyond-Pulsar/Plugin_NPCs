@@ -18,6 +18,7 @@ use npcs_nav::walk::{Onward, Route, WALL};
 use npcs_nav::{Navmesh, PathProblem, Place, Search, TileKey};
 use pulsar_class::replication::{Copied, Replicated, has_authority};
 use pulsar_events::gamma::{DynValue, EventDescriptor, FieldType};
+use pulsar_reflection::Reflectable;
 use pulsar_scene_model::attachments::{self, ComponentAttachments, ComponentMeta, ComponentOwner};
 use pulsar_scene_model::hierarchy_transform::{
     local_for_entity, world_matrix_of, world_transform_of, write_transforms,
@@ -30,6 +31,7 @@ use pulsar_world_registry::pulsar_script_vm::{EventDecl, EventField, Type};
 use pulsar_world_registry::{ComponentEventRegistration, queue_component_event};
 use rayon::iter::{IndexedParallelIterator, IntoParallelRefMutIterator, ParallelIterator};
 use rayon::slice::ParallelSliceMut;
+use serde::{Deserialize, Serialize};
 
 use crate::budget::Part;
 use crate::components::{NAV_LINK_CLASS_NAME, NavLinkComponent};
@@ -39,6 +41,7 @@ use crate::tasks;
 use search::{LOOK_AGAIN, Shared, search};
 use turns::{Pass, Pause, Seen, Slot, Turns};
 
+mod driven;
 mod post;
 mod search;
 mod turns;
@@ -62,6 +65,17 @@ const REACT: f64 = 0.05;
 const TOLD: f64 = 4.0;
 /// Agents that one core takes at a time.
 const TOGETHER: usize = 256;
+
+/// The way of a body that another plugin moves: a vehicle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Reflectable)]
+pub enum MoverPath {
+    /// Along the navmesh of its body type, round what is in the way.
+    #[default]
+    Navmesh,
+    /// In a line to the goal. Needs no navmesh, and goes into whatever
+    /// stands between.
+    Straight,
+}
 
 /// Walks its object along the navmesh, to wherever Move To or Follow sends
 /// it. It works without a behavior: a pet, a cart, click to move.
@@ -98,6 +112,11 @@ pub struct NavAgentComponent {
     /// pushed it from there.
     #[property]
     pub returns_to_place: bool,
+    /// The way of an object that does not walk, such as a vehicle. Its body
+    /// type should be one wide enough for it. Those who walk do not look at
+    /// this.
+    #[property]
+    pub mover_path: MoverPath,
 }
 
 impl Default for NavAgentComponent {
@@ -112,6 +131,7 @@ impl Default for NavAgentComponent {
             avoids_others: true,
             turn_rate: 540.0,
             returns_to_place: false,
+            mover_path: MoverPath::Navmesh,
         }
     }
 }
@@ -294,6 +314,9 @@ struct Going {
     reported: bool,
     /// Its object walks by itself. Looked up now and then.
     is_character: bool,
+    /// Another plugin moves its object ([`driven`]), along this way.
+    driven: bool,
+    plan: Option<Box<driven::Plan>>,
 }
 
 /// Someone on a planet.
@@ -338,6 +361,7 @@ impl Going {
         (self.goal, self.route, self.search, self.crossing) = (None, None, None, None);
         (self.slow, self.stuck) = (0.0, 0.0);
         self.waits_at = None;
+        self.plan = None;
     }
 }
 
@@ -382,6 +406,7 @@ pub fn travel(world: &mut World, instance: Entity, goal: Goal, trip: Trip) -> Re
             // The old way is walked until the new one is found.
             (going.goal, going.status, going.search) = (Some(goal), Status::Moving, None);
             (going.point, going.is_stage) = (None, false);
+            going.plan = None;
             (going.since, going.stuck) = (LOOK_AGAIN, 0.0);
             (going.revision, going.reported, going.stands) = (0, false, false);
         }
@@ -426,6 +451,9 @@ pub fn ahead(world: &World, instance: Entity) -> Vec<DVec3> {
         return Vec::new();
     };
     let going = going.0.borrow();
+    if let Some(plan) = &going.plan {
+        return plan.way.ahead().to_vec();
+    }
     let ahead = going.route.iter().flat_map(Route::ahead);
     ahead.map(|to| going.to_world(to)).collect()
 }
@@ -517,11 +545,17 @@ pub fn drive(world: &mut World, seconds: f32) {
     if seconds <= 0.0 || !has_authority(world) {
         return;
     }
-    let Some(navigation) = navigation::of(world) else {
+    let navigation = navigation::of(world);
+    if navigation.is_some() {
+        post::follow(world);
+    }
+    // Those whose bodies others move are not walked.
+    let drivers = driven::mark(world);
+    let Some(navigation) = navigation else {
         give_up(world, "the level has no navmesh");
+        driven::drive(world, drivers, None, seconds);
         return;
     };
-    post::follow(world);
     let done = go_on(world, &navigation.read(), seconds);
     let characters = Character::resolve();
     for done in done {
@@ -537,6 +571,7 @@ pub fn drive(world: &mut World, seconds: f32) {
             play_montage(world, owner, montage);
         }
     }
+    driven::drive(world, drivers, Some(&navigation), seconds);
     say_courses(world);
 }
 
@@ -613,7 +648,7 @@ fn give_up(world: &mut World, why: &str) {
     let mut waiting = Vec::new();
     for (instance, going) in world.query::<&OnItsWay>() {
         let mut going = going.0.borrow_mut();
-        if going.goal.is_some() {
+        if going.goal.is_some() && !going.driven {
             going.end(Status::Failed(why.into()));
             going.reported = true;
             waiting.push(instance);
@@ -667,6 +702,11 @@ fn gather<'w>(
             return None;
         };
         if !link.is_enabled() {
+            (slot.seen, slot.doing) = (Seen::NOWHERE, Doing::default());
+            return None;
+        }
+        // Someone else moves it ([`driven`]).
+        if going.0.borrow().driven {
             (slot.seen, slot.doing) = (Seen::NOWHERE, Doing::default());
             return None;
         }

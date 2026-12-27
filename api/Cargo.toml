@@ -1,0 +1,13 @@
+[package]
+name = "npcs_api"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "The NPC plugin's contract other plugins implement: moving an NPC in another way than walking. No statics, no registrations."
+
+[dependencies]
+pulsar_scenedb = { workspace = true }
+glam = { workspace = true }
+
+[lints]
+workspace = true
