@@ -32,9 +32,10 @@ use rayon::iter::{IndexedParallelIterator, IntoParallelRefMutIterator, ParallelI
 use rayon::slice::ParallelSliceMut;
 
 use crate::budget::Part;
-use crate::components::NAV_LINK_CLASS_NAME;
+use crate::components::{NAV_LINK_CLASS_NAME, NavLinkComponent};
 use crate::navigation::{self, Navigation, REACH};
 use crate::planets::{Ground, LEVEL};
+use crate::tasks;
 use search::{LOOK_AGAIN, Shared, search};
 use turns::{Pass, Pause, Seen, Slot, Turns};
 
@@ -163,6 +164,7 @@ impl NavAgentComponent {
 const ARRIVED: &str = "NavAgentComponent.arrived";
 const COULD_NOT_REACH: &str = "NavAgentComponent.could_not_reach";
 const LINK_USED: &str = "NavLinkComponent.used";
+const LINK_WAITING: &str = "NavLinkComponent.waiting";
 
 fn event(name: &str, fields: &[(&'static str, FieldType)]) -> EventDescriptor {
     EventDescriptor::dynamic(name, fields.iter().cloned())
@@ -198,6 +200,17 @@ pulsar_world_registry::inventory::submit! {
     }
 }
 
+pulsar_world_registry::inventory::submit! {
+    ComponentEventRegistration {
+        class_name: NAV_LINK_CLASS_NAME,
+        descriptor: || event(LINK_WAITING, &[("by", FieldType::U64)]),
+        declaration: || EventDecl {
+            name: LINK_WAITING.into(),
+            fields: vec![EventField::new("by", Type::Entity)],
+        },
+    }
+}
+
 // ── Going somewhere ─────────────────────────────────────────────────────────
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -222,6 +235,8 @@ struct Crossing {
     to: DVec3,
     /// From 0 to 1.
     done: f64,
+    /// Seconds it takes; 0 for as long as walking it would.
+    takes: f64,
 }
 
 /// What an agent is doing, on its component's entity. A frame's work on it
@@ -266,6 +281,8 @@ struct Going {
     /// The velocity it was last moved with, on its way to the chosen one.
     pace: DVec2,
     crossing: Option<Crossing>,
+    /// The shut link it waits at.
+    waits_at: Option<u64>,
     /// Stands where its way led, or with others who do.
     stands: bool,
     /// Where it stood when it last had nowhere to go, how long it has been
@@ -299,6 +316,7 @@ impl Going {
         (self.place, self.before, self.point) = (None, None, None);
         self.post = None;
         (self.route, self.search, self.crossing) = (None, None, None);
+        self.waits_at = None;
         (self.since, self.stands, self.is_stage) = (LOOK_AGAIN, false, false);
         (self.wanted, self.chosen, self.pace) = (DVec2::ZERO, DVec2::ZERO, DVec2::ZERO);
     }
@@ -319,6 +337,7 @@ impl Going {
         }
         (self.goal, self.route, self.search, self.crossing) = (None, None, None, None);
         (self.slow, self.stuck) = (0.0, 0.0);
+        self.waits_at = None;
     }
 }
 
@@ -514,6 +533,9 @@ pub fn drive(world: &mut World, seconds: f32) {
         for (on, name, fields) in done.events {
             queue_component_event(world, on, name, fields);
         }
+        for (owner, montage) in done.montages {
+            play_montage(world, owner, montage);
+        }
     }
     say_courses(world);
 }
@@ -604,6 +626,13 @@ fn give_up(world: &mut World, why: &str) {
             COULD_NOT_REACH,
             vec![DynValue::Str(why.into())],
         );
+    }
+}
+
+/// Ask the animation of `owner` to play `montage`, where it has one.
+fn play_montage(world: &mut World, owner: Entity, montage: String) {
+    if let Err(why) = tasks::play_montage(world, owner, montage) {
+        tracing::debug!("a link's montage was not played: {why}");
     }
 }
 
@@ -1086,6 +1115,8 @@ struct Done {
     /// they can.
     characters: Vec<(Entity, DVec3, f64)>,
     events: Vec<Event>,
+    /// Montages to play on those that began to cross.
+    montages: Vec<(Entity, String)>,
     /// How each stands now, by its number, and how long it pauses.
     turns: Vec<(usize, Seen, Doing, Pause)>,
 }
@@ -1111,7 +1142,7 @@ fn step(
             steps.push(Step::Walk(place, going.wanted));
             continue;
         }
-        let step = aim(navigation, walker, everyone, &mut done.events);
+        let step = aim(world, navigation, walker, everyone, &mut done);
         if let Step::Walk(_, wanted) = step {
             let going = &mut *walker.going;
             let before = std::mem::replace(&mut going.wanted, wanted);
@@ -1216,10 +1247,11 @@ fn step(
 
 /// Where a walker wants to go now.
 fn aim(
+    world: &World,
     navigation: &Navigation,
     walker: &mut Walker,
     everyone: &Everyone,
-    events: &mut Vec<Event>,
+    done: &mut Done,
 ) -> Step {
     let (who, seconds) = (walker.who, walker.seconds);
     let (speed, close) = (walker.speed, walker.close);
@@ -1242,7 +1274,12 @@ fn aim(
     };
     if let Some(crossing) = &mut going.crossing {
         let way = crossing.to - crossing.from;
-        crossing.done = (crossing.done + speed * seconds / way.length().max(0.01)).min(1.0);
+        let takes = if crossing.takes > 0.0 {
+            crossing.takes
+        } else {
+            way.length().max(0.01) / speed.max(0.01)
+        };
+        crossing.done = (crossing.done + seconds / takes).min(1.0);
         // Over a gap in an arc; up a ladder straight.
         let up = ground.up(crossing.from);
         let rise = way.dot(up);
@@ -1293,14 +1330,34 @@ fn aim(
                 let way = ground.along(from, from - ground.over(here, 0.0));
                 if way.length() > close {
                     wanted = way.normalize_or_zero() * speed;
+                } else if world
+                    .get::<NavLinkComponent>(Entity::from_bits(id))
+                    .is_some_and(|link| link.shut)
+                {
+                    // Stand before it, and say so once.
+                    if going.waits_at.replace(id) != Some(id) {
+                        done.events.push((
+                            Entity::from_bits(id),
+                            LINK_WAITING,
+                            vec![DynValue::U64(walker.owner.bits())],
+                        ));
+                    }
                 } else {
+                    let link = world.get::<NavLinkComponent>(Entity::from_bits(id));
+                    let takes = link.map_or(0.0, |link| f64::from(link.seconds.max(0.0)));
+                    let montage = link.map(|link| link.montage_asset.trim());
+                    if let Some(montage) = montage.filter(|montage| !montage.is_empty()) {
+                        done.montages.push((walker.owner, montage.to_owned()));
+                    }
+                    going.waits_at = None;
                     route.crossed();
                     going.crossing = Some(Crossing {
                         from: position,
                         to: to + ground.up(to) * going.lift,
                         done: 0.0,
+                        takes,
                     });
-                    events.push((
+                    done.events.push((
                         Entity::from_bits(id),
                         LINK_USED,
                         vec![DynValue::U64(walker.owner.bits())],

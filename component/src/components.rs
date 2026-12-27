@@ -2,6 +2,7 @@
 
 use engine_class_derive::{engine_class, world_component};
 use pulsar_reflection::Reflectable;
+use pulsar_scenedb::{Entity, World};
 use serde::{Deserialize, Serialize};
 
 pub const NAVMESH_CLASS_NAME: &str = "NavmeshComponent";
@@ -136,6 +137,17 @@ pub struct NavLinkComponent {
     /// resort.
     #[property(min = 0.0, max = 10000.0, step = 0.5)]
     pub cost: f32,
+    /// A montage its NPC plays while it crosses: an asset id, or the file
+    /// name of one that no other has. Empty: none.
+    #[property]
+    pub montage_asset: String,
+    /// Seconds crossing takes, as long as the montage is. 0: as long as
+    /// walking the distance would.
+    #[property(min = 0.0, max = 60.0, step = 0.1)]
+    pub seconds: f32,
+    /// An NPC waits at its start until it is opened: a door that is shut.
+    #[property]
+    pub shut: bool,
 }
 
 impl Default for NavLinkComponent {
@@ -145,9 +157,34 @@ impl Default for NavLinkComponent {
             to: [0.0, 0.0, 3.0],
             both_ways: true,
             cost: 3.0,
+            montage_asset: String::new(),
+            seconds: 0.0,
+            shut: false,
         }
     }
 }
 
 #[world_component]
 impl NavLinkComponent {}
+
+#[pulsar_scenedb::component_methods]
+impl NavLinkComponent {
+    /// Let those waiting at it cross: the door is open.
+    #[world_method(category = "NPCs")]
+    fn open_link(world: &mut World, entity: Entity) -> Result<(), String> {
+        set_shut(world, entity, false)
+    }
+
+    /// Have NPCs wait at it from now on. One that is crossing goes on.
+    #[world_method(category = "NPCs")]
+    fn shut_link(world: &mut World, entity: Entity) -> Result<(), String> {
+        set_shut(world, entity, true)
+    }
+}
+
+fn set_shut(world: &mut World, instance: Entity, shut: bool) -> Result<(), String> {
+    let link = world.get_mut::<NavLinkComponent>(instance);
+    let mut link = link.ok_or_else(|| format!("{NAV_LINK_CLASS_NAME} is missing"))?;
+    link.shut = shut;
+    Ok(())
+}

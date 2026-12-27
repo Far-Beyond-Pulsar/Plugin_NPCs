@@ -71,7 +71,7 @@ A task is a graph inside the behavior, with parameters each card fills in:
 | `NpcGroupComponent` | Makes its NPC a group when the game begins |
 | `NavmeshComponent` | Makes the level walkable, or a box of it |
 | `NavAreaComponent` | Blocks part of the navmesh, or says what kind of ground it is |
-| `NavLinkComponent` | A way across a gap: a jump, a ladder, a door |
+| `NavLinkComponent` | A way across a gap: a jump, a ladder, a door. It can play a montage, take a set time, and be shut until opened (`Open Link`; `waiting` says who is there) |
 
 ## Crates
 

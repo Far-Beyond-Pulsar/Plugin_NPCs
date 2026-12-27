@@ -68,13 +68,23 @@ impl Path {
     /// crossing from where it starts to where it lands, as an agent takes it.
     /// Getting up to speed and braking are not counted.
     pub fn seconds(&self, speed: f64) -> f64 {
+        self.seconds_with(speed, |_| None)
+    }
+
+    /// The same where `takes` says how long a crossing lasts, by its id, for
+    /// those that have a time of their own.
+    pub fn seconds_with(&self, speed: f64, takes: impl Fn(u64) -> Option<f64>) -> f64 {
+        let speed = speed.max(0.01);
         let crossed: f64 = self
             .points
             .windows(2)
-            .filter(|pair| pair[0].crossing.is_some())
-            .map(|pair| pair[0].point.distance(pair[1].point))
+            .filter_map(|pair| {
+                let id = pair[0].crossing?;
+                let walked = pair[0].point.distance(pair[1].point) / speed;
+                Some(takes(id).unwrap_or(walked))
+            })
             .sum();
-        (self.length + crossed) / speed.max(0.01)
+        self.length / speed + crossed
     }
 }
 
@@ -504,5 +514,6 @@ mod tests {
         };
         assert_eq!(path.seconds(1.5), 6.0);
         assert_eq!(path.seconds(3.0), 3.0);
+        assert_eq!(path.seconds_with(1.5, |id| (id == 1).then_some(5.0)), 9.0);
     }
 }

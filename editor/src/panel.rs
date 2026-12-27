@@ -392,7 +392,14 @@ impl Shown {
                     metres = format!("{:.1}", route.length)
                 );
                 let (walks, runs) = speeds(&world, &now, &probe.body);
-                let seconds = |speed: f32| format!("{:.1}", route.seconds(speed.into()));
+                // A link may take a time of its own.
+                let takes = |id| {
+                    let link = world.get::<NavLinkComponent>(pulsar_scenedb::Entity::from_bits(id));
+                    link.map(|link| f64::from(link.seconds))
+                        .filter(|&s| s > 0.0)
+                };
+                let seconds =
+                    |speed: f32| format!("{:.1}", route.seconds_with(speed.into(), takes));
                 let time = t!(
                     "Npcs.Navigation.Time",
                     walk = seconds(walks),
