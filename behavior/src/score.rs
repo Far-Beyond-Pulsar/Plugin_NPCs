@@ -59,7 +59,7 @@ mod tests {
         let curve = parse("100:1, 0:0, 50:0.2").unwrap();
         assert_eq!(at(&curve, -5.0), 0.0);
         assert_eq!(at(&curve, 25.0), 0.1);
-        assert_eq!(at(&curve, 75.0), 0.6);
+        assert!((at(&curve, 75.0) - 0.6).abs() < 1e-9);
         assert_eq!(at(&curve, 500.0), 1.0);
         assert_eq!(at(&[], 7.0), 7.0);
         assert_eq!(parse(&text(&curve)), Some(curve));

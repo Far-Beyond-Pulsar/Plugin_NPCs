@@ -58,6 +58,12 @@ pub fn choose<'a>(
                 .plan
                 .extend(ids.map(|&n| tree.cards[spec.actions[usize::from(n)].card].id.clone()));
         }
+        if let Some(plan) = runner.network_plan_of(index) {
+            let ids = plan.way.iter();
+            choice
+                .plan
+                .extend(ids.map(|&n| tree.cards[card.children[usize::from(n)]].id.clone()));
+        }
         let is_leaf = !card.children.iter().any(|&child| runner.is_active(child));
         if runner.is_active(index) && is_leaf {
             choice.cards.push(card.id.clone());

@@ -68,6 +68,11 @@ impl Part {
     }
 }
 
+/// All that NPCs may take of a frame in the open project.
+pub(crate) fn whole_frame() -> Duration {
+    frame(global_config())
+}
+
 fn frame(config: &ConfigManager) -> Duration {
     let set = config.get(NS_PROJECT, OWNER, FRAME_MS).ok();
     let ms = set.and_then(|value| value.as_float().ok());

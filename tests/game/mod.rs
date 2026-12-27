@@ -5,9 +5,11 @@
 // Not every test uses all of it.
 #![allow(dead_code)]
 
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use engine_backend::scene::game_hooks::ScriptHost;
 use glam::DVec3;
 use npcs_plugin::npcs_component::{NavmeshComponent, agent, build, navigation};
 use pulsar_scene_model::attachments::{self, NewInstance};
@@ -17,6 +19,7 @@ use pulsar_solids::{
     ChangeLog, ColumnArea, Footing, PlacedSource, Region, SolidColumns, SolidSource,
     SolidsRegistration,
 };
+use pulsar_world_registry::pulsar_script_vm::Value as ScriptValue;
 
 /// Level ground at 0 m with balls dug out of it: their middles and radii.
 /// `None` until it is loaded.
@@ -90,6 +93,38 @@ pulsar_world_registry::inventory::submit! {
     }
 }
 
+/// For behaviors without task graphs: there are no scripts to run.
+pub struct NoScripts;
+
+impl ScriptHost for NoScripts {
+    fn load(&mut self, _: &[u8], _: &Path) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn start(
+        &mut self,
+        _: &mut World,
+        _: &str,
+        _: &str,
+        _: Entity,
+        _: &[(String, ScriptValue)],
+    ) -> Result<(), String> {
+        Err("no scripts in this game".into())
+    }
+
+    fn call(&mut self, _: &mut World, _: &str, _: &str) {}
+
+    fn read(&self, _: &str, _: &str) -> Option<ScriptValue> {
+        None
+    }
+
+    fn has_failed(&self, _: &str) -> bool {
+        false
+    }
+
+    fn end(&mut self, _: &mut World, _: &str) {}
+}
+
 pub const FRAME: f32 = 1.0 / 60.0;
 
 pub struct Game {
@@ -102,6 +137,22 @@ pub struct Game {
 impl Game {
     /// `side` metres a side of it, with `walls`.
     pub fn new(side: f32, walls: &[[f64; 4]]) -> Self {
+        let mut game = Self::bare(walls);
+        let size = [side, 20.0, side];
+        let navmesh = NavmeshComponent {
+            size,
+            ..NavmeshComponent::default()
+        };
+        game.object(DVec3::ZERO, navmesh);
+        game
+    }
+
+    /// The ground alone, for a level that brings its own navmesh.
+    pub fn without_navmesh() -> Self {
+        Self::bare(&[])
+    }
+
+    fn bare(walls: &[[f64; 4]]) -> Self {
         let mut world = World::new();
         world.attach_change_tracker(pulsar_scenedb::SharedChangeTracker::new());
         let field = Arc::new(Field {
@@ -110,18 +161,11 @@ impl Game {
         });
         let entity = world.spawn();
         world.insert(entity, FieldHere(field.clone()));
-        let mut game = Self {
+        Self {
             world,
             field,
             longest: Duration::ZERO,
-        };
-        let size = [side, 20.0, side];
-        let navmesh = NavmeshComponent {
-            size,
-            ..NavmeshComponent::default()
-        };
-        game.object(DVec3::ZERO, navmesh);
-        game
+        }
     }
 
     /// An object with `component` on it: both.

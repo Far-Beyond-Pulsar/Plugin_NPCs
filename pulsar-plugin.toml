@@ -8,6 +8,8 @@ description = "Characters that act on their own: navmeshes and paths, behavior t
 enabled_by_default = true
 provides = [
     { id = "pulsar.npcs.classes", kind = "class", members = ["NavmeshComponent", "NavAreaComponent", "NavLinkComponent", "NavAgentComponent", "AiControllerComponent", "PatrolRouteComponent", "SensesComponent", "NoticeableComponent", "NpcGroupComponent"], version = 1 },
+    # Moving an NPC in another way than walking, for the plugin that owns its body.
+    { id = "pulsar.npcs.movement", kind = "api", members = ["npcs_api"], version = 1 },
 ]
 # The colliders a navmesh is built from: the plugin links physics' api crate and
 # none of the simulation. Without physics a navmesh has nothing to stand on.

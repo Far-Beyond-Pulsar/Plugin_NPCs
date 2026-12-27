@@ -11,6 +11,7 @@ pub const FILES: &[engine_fs::EmbeddedFile] = engine_fs::embedded_files!("assets
     "behaviors/Wander.behavior",
     "behaviors/Patrol.behavior",
     "behaviors/Guard.behavior",
+    "behaviors/ArmedGuard.behavior",
     "behaviors/Chase.behavior",
     "behaviors/Flee.behavior",
 );

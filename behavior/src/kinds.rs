@@ -89,8 +89,8 @@ pub const RUN_BEHAVIOR: &str = "run_behavior";
 pub const BEST_SCORE: &str = "best_score";
 /// The card that plans; its children are its actions.
 pub const PLAN: &str = "plan";
-/// The cards of a Task Network ([`crate::tree::network`]). No tree runs them
-/// yet, so [`KINDS`] does not have them.
+/// The cards of a Task Network ([`crate::tree::network`]): the network, its
+/// Tasks, their methods, and the card that stands for a Task in one.
 pub const NETWORK: &str = "network";
 pub const COMPOUND: &str = "compound";
 pub const METHOD: &str = "method";
@@ -162,6 +162,44 @@ pub const KINDS: &[Kind] = &[
             "\"yes\"",
             "Under a Selector: the branches below make way when a goal can be planned.",
         )],
+    },
+    Kind {
+        id: NETWORK,
+        title: "Task Network",
+        group: Group::Order,
+        help: "Takes its first Task apart into steps that can all be taken, by the first method that fits, and runs them.",
+        line: "",
+        fields: &[field(
+            "takes_over",
+            "Takes over",
+            Holds::Choice(&["yes", "no"]),
+            "\"yes\"",
+            "Under a Selector: the branches below make way when there is a plan.",
+        )],
+    },
+    Kind {
+        id: COMPOUND,
+        title: "Task",
+        group: Group::Order,
+        help: "Something a Task Network is to get done: its methods, tried from the top.",
+        line: "",
+        fields: &[],
+    },
+    Kind {
+        id: METHOD,
+        title: "Method",
+        group: Group::Order,
+        help: "One way to do its Task: the steps, in order. Its conditions say when.",
+        line: "",
+        fields: &[],
+    },
+    Kind {
+        id: USE,
+        title: "Do",
+        group: Group::Task,
+        help: "A step that stands for a Task of the network.",
+        line: "",
+        fields: &[],
     },
     Kind {
         id: "move_to",

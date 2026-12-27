@@ -61,6 +61,11 @@ pub fn graphs(tree: &Tree) -> Vec<&GraphRef> {
             graphs.push(graph);
         }
         graphs.extend(card.meanwhile.iter().map(|(graph, ..)| graph));
+        // The methods of a Task Network are no cards of the tree.
+        if let What::Network { spec, .. } = &card.what {
+            let methods = spec.methods.iter();
+            graphs.extend(methods.flat_map(|method| method.graphs.iter().map(|(graph, _)| graph)));
+        }
         graphs.extend(card.tests.iter().filter_map(|(test, _)| {
             if let Test::Graph { graph, .. } = test {
                 Some(graph)

@@ -6,3 +6,6 @@
 "The most milliseconds of a frame that NPCs may take. They take less where few are there. With more to do than fits, NPCs far from every player look where they go less often, and who waited longest looks and decides first. A frame at 60 a second has 16.7 milliseconds": "NPC 每帧最多可用的毫秒数。NPC 少时用得更少。当任务超出预算时，远离所有玩家的 NPC 查看行进方向的频率降低，等待最久者优先查看和决策。60 帧每秒时一帧为 16.7 毫秒"
 "Time for NPCs (ms per frame)": "NPC 耗时（每帧毫秒）"
 "Performance": "性能"
+"How teams take each other, as `Team, Other: friendly`, `neutral` or `hostile`, separated by `;`. A team that is not named here is friendly with itself and hostile to every other": "各队伍如何看待彼此，格式为 `队伍, 另一队伍: friendly`、`neutral` 或 `hostile`，用 `;` 分隔。此处未列出的队伍对自己友好，对其他所有队伍敌对"
+"Team attitudes": "队伍态度"
+"What NPCs may cost, and how teams take each other": "NPC 可以花费多少，以及各队伍如何看待彼此"

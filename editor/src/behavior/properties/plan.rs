@@ -69,6 +69,60 @@ pub(super) fn is_action(behavior: &Behavior, id: &str) -> bool {
         .any(|node| node.kind == kinds::PLAN && node.children.iter().any(|child| child == id))
 }
 
+/// Which action of a Plan card can lead to which, and to which goal, as far
+/// as what they need and change says.
+pub(super) fn leads(id: &str, editor: &Entity<BehaviorEditor>, cx: &App) -> Option<AnyElement> {
+    let theme = cx.theme();
+    let tree = editor.read(cx).plan_tree()?;
+    let card = tree.cards.iter().position(|card| card.id == id)?;
+    let What::Plan(plan) = &tree.cards[card].what else {
+        return None;
+    };
+    if plan.actions.is_empty() {
+        return None;
+    }
+    let name = |n: usize| tree.cards[plan.actions[n].card].name.as_str();
+    let words = |bits: u64| why::facts(&tree, card, bits, &|_| String::new()).join(", ");
+    let said = |text: String| {
+        div()
+            .pl_2()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(text)
+    };
+    let mut panel = section(t!("Npcs.Behavior.Plan.LeadsTo").to_string(), cx);
+    for (n, leads) in plan.leads().into_iter().enumerate() {
+        let mut row = v_flex()
+            .w_full()
+            .child(div().text_xs().child(name(n).to_owned()));
+        let nowhere = leads.actions.is_empty() && leads.goals.is_empty();
+        for (to, bits) in leads.actions {
+            row = row.child(said(format!("→ {} ({})", name(to), words(bits))));
+        }
+        for (goal, bits) in leads.goals {
+            let goal = plan.goals[goal].name.clone();
+            let text = t!(
+                "Npcs.Behavior.Plan.Reaches",
+                goal = goal,
+                facts = words(bits)
+            );
+            row = row.child(said(text.to_string()));
+        }
+        if nowhere {
+            row = row.child(said(t!("Npcs.Behavior.Plan.LeadsNowhere").to_string()));
+        }
+        if leads.from_world != 0 {
+            let text = t!(
+                "Npcs.Behavior.Plan.FromWorld",
+                facts = words(leads.from_world)
+            );
+            row = row.child(said(text.to_string()));
+        }
+        panel = panel.child(row);
+    }
+    Some(panel.into_any_element())
+}
+
 impl PropertiesPanel {
     /// A text field for a number of zero or more; nothing typed is `None`.
     fn number_field(

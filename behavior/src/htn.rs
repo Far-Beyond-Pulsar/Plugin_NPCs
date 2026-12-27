@@ -124,6 +124,15 @@ pub struct Way {
     pub record: Vec<u8>,
 }
 
+/// The methods of a plan, by where among its steps they are.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Laid {
+    /// For each step, the methods it is inside of, the outermost first.
+    pub around: Vec<Vec<u8>>,
+    /// Each method with the number of steps before it.
+    pub entered: Vec<(u8, usize)>,
+}
+
 /// Why there is no plan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoPlan {
@@ -185,6 +194,54 @@ impl Network {
             .iter()
             .find(|check| !check.holds(sim, operands))
             .map(|&check| Why::Counter(check))
+    }
+
+    /// Whether the method's own conditions hold.
+    pub fn method_holds(&self, method: u8, sim: &Sim, operands: &[Option<u64>]) -> bool {
+        let method = &self.methods[usize::from(method)];
+        self.lacks(&method.needs, sim, operands).is_none()
+    }
+
+    /// Whether the step's needs hold.
+    pub fn step_holds(&self, step: u8, sim: &Sim, operands: &[Option<u64>]) -> bool {
+        let step = &self.steps[usize::from(step)];
+        self.lacks(&step.needs, sim, operands).is_none()
+    }
+
+    /// Where the methods of a plan are, from its method record.
+    pub fn laid(&self, record: &[u8]) -> Laid {
+        let mut laid = Laid::default();
+        let mut record = record.iter();
+        if !self.tasks.is_empty() {
+            self.lay(0, &mut record, &mut Vec::new(), &mut laid);
+        }
+        laid
+    }
+
+    /// The record lists the Tasks in the order the search took them apart:
+    /// depth first, each before its parts.
+    fn lay(
+        &self,
+        task: u8,
+        record: &mut std::slice::Iter<'_, u8>,
+        around: &mut Vec<u8>,
+        laid: &mut Laid,
+    ) {
+        let Some(&number) = record.next() else {
+            return;
+        };
+        let Some(&m) = self.tasks[usize::from(task)].get(usize::from(number)) else {
+            return;
+        };
+        laid.entered.push((m, laid.around.len()));
+        around.push(m);
+        for &part in &self.methods[usize::from(m)].parts {
+            match part {
+                Part::Step(_) => laid.around.push(around.clone()),
+                Part::Task(task) => self.lay(task, record, around, laid),
+            }
+        }
+        around.pop();
     }
 
     /// Whether the steps can be taken one after the other from `state`, and

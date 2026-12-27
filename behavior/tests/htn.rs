@@ -1,9 +1,15 @@
 //! What a Task Network plans: the guard of the example, shared Tasks,
-//! counters and the plans it keeps.
+//! counters and the plans it keeps; and how a running one carries them out.
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use npcs_behavior::cases;
 use npcs_behavior::document::Behavior;
 use npcs_behavior::htn::{NoPlan, Usable, Why};
-use npcs_behavior::tree::{self, NetworkSpec, Problem, Source, Value};
+use npcs_behavior::runner::{Begun, Given, Host, RunId, Runner, Task};
+use npcs_behavior::tree::{self, GraphRef, NetworkSpec, Problem, Source, Value};
+use npcs_behavior::why;
 use serde_json::{Value as Json, json};
 
 fn memory(id: &str) -> Json {
@@ -404,4 +410,237 @@ fn a_network_with_nothing_that_fits_says_so() {
     let spec = built(file);
     let (found, _) = spec.plan(&knows(&spec, &[]), Usable::default());
     assert_eq!(*found, Err(NoPlan::NoWay));
+}
+
+// ── Running ─────────────────────────────────────────────────────────────────
+
+/// Starts everything it is asked to and writes it down: a walk as `to` and
+/// the object it goes to, anything else by its name.
+#[derive(Default)]
+struct Game {
+    log: Vec<String>,
+    running: BTreeMap<u64, String>,
+}
+
+impl Host for Game {
+    fn start(&mut self, run: RunId, _: Task<'_>, given: &Given) -> Begun {
+        let name = given
+            .iter()
+            .find_map(|(id, value)| match (id.as_str(), value) {
+                ("to", Value::Object(to)) => Some(format!("to {to}")),
+                ("name", Value::Text(name)) => Some(name.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{given:?}"));
+        self.log.push(format!("+{name}"));
+        self.running.insert(run.0, name);
+        Begun::Running
+    }
+
+    fn stop(&mut self, run: RunId) {
+        let name = self
+            .running
+            .remove(&run.0)
+            .expect("only what runs is stopped");
+        self.log.push(format!("-{name}"));
+    }
+
+    fn ask(&mut self, _: &GraphRef, _: &Given) -> bool {
+        true
+    }
+}
+
+struct Npc {
+    runner: Runner,
+    game: Game,
+}
+
+impl Npc {
+    fn of(file: Json) -> Self {
+        let (tree, problems) = tree::build("main", &load(file), &|_| None);
+        let tree = tree.unwrap_or_else(|| panic!("{problems:?}"));
+        let mut runner = Runner::new(Arc::new(tree), 1);
+        runner.watch(true);
+        Self {
+            runner,
+            game: Game::default(),
+        }
+    }
+
+    /// A guard that knows of a target and a weapon, not yet begun.
+    fn alarmed() -> Self {
+        let mut npc = Self::of(guard());
+        npc.put("target", Value::Object(9));
+        npc.put("weapon", Value::Object(1));
+        npc
+    }
+
+    fn put(&mut self, name: &str, value: Value) {
+        let slot = self.runner.slot(name).unwrap();
+        self.runner.set(slot, value);
+    }
+
+    fn go(&mut self, seconds: f64) -> Vec<String> {
+        self.runner.update(seconds, &mut self.game);
+        std::mem::take(&mut self.game.log)
+    }
+
+    fn set(&mut self, name: &str, value: Value) -> Vec<String> {
+        self.put(name, value);
+        self.go(0.0)
+    }
+
+    fn end(&mut self, name: &str, ok: bool) -> Vec<String> {
+        let found = self
+            .game
+            .running
+            .iter()
+            .find(|(_, running)| *running == name);
+        let run = *found
+            .unwrap_or_else(|| panic!("{name} runs: {:?}", self.said()))
+            .0;
+        self.game.running.remove(&run);
+        self.runner.finish(RunId(run), ok);
+        self.go(0.0)
+    }
+
+    fn holds(&self, name: &str) -> Value {
+        self.runner.memory()[self.runner.slot(name).unwrap()].clone()
+    }
+
+    fn said(&self) -> Vec<String> {
+        let tree = self.runner.tree();
+        let object = |bits: u64| bits.to_string();
+        self.runner
+            .decisions()
+            .map(|decision| why::say(tree, decision, &object))
+            .collect()
+    }
+}
+
+#[test]
+fn picking_up_stops_nothing_and_a_noise_keeps_the_plan() {
+    let mut npc = Npc::alarmed();
+    assert_eq!(npc.go(0.0), ["+to 1"]);
+    assert_eq!(npc.end("to 1", true), ["+Pick Up"]);
+    // The weapon is gone from the ground as it is picked up.
+    assert_eq!(npc.set("weapon", Value::None), [] as [&str; 0]);
+    assert_eq!(npc.end("Pick Up", true), ["+to 9"]);
+    assert_eq!(npc.holds("armed"), Value::YesNo(true));
+    let noise = Value::Position([1.0, 0.0, 0.0]);
+    assert_eq!(npc.set("noise", noise), [] as [&str; 0]);
+    assert_eq!(npc.end("to 9", true), ["+Shout Warning"]);
+    assert_eq!(npc.end("Shout Warning", true), ["+Fire"]);
+}
+
+#[test]
+fn what_is_expected_may_come_after_the_step() {
+    let mut npc = Npc::alarmed();
+    npc.go(0.0);
+    npc.end("to 1", true);
+    assert_eq!(npc.end("Pick Up", true), [] as [&str; 0]);
+    assert_eq!(npc.set("weapon", Value::None), ["+to 9"]);
+}
+
+#[test]
+fn what_is_expected_and_does_not_come_leaves_the_step_out() {
+    let mut npc = Npc::alarmed();
+    npc.go(0.0);
+    npc.end("to 1", true);
+    npc.end("Pick Up", true);
+    // Armed it is: the planner wrote that.
+    assert_eq!(npc.go(1.0), ["+to 9"]);
+    assert!(npc.said().iter().any(|line| line.contains("left out")));
+}
+
+#[test]
+fn losing_the_key_plans_again() {
+    let mut npc = Npc::alarmed();
+    npc.put("armoury_open", Value::YesNo(false));
+    npc.put("has_key", Value::YesNo(true));
+    assert_eq!(npc.go(0.0), ["+to 2"]);
+    assert_eq!(npc.set("has_key", Value::YesNo(false)), ["-to 2", "+to 4"]);
+}
+
+#[test]
+fn a_step_that_fails_is_planned_without() {
+    let mut npc = Npc::alarmed();
+    npc.go(0.0);
+    assert_eq!(npc.end("to 1", false), ["+to 4"]);
+}
+
+#[test]
+fn a_higher_way_takes_over_the_plan() {
+    let mut npc = Npc::of(guard());
+    npc.put("armed", Value::YesNo(true));
+    assert_eq!(npc.go(0.0), ["+Follow Route"]);
+    assert_eq!(
+        npc.set("target", Value::Object(9)),
+        ["-Follow Route", "+to 9"]
+    );
+}
+
+#[test]
+fn counters_are_counted_as_the_steps_succeed() {
+    let mut npc = Npc::alarmed();
+    npc.put("armed", Value::YesNo(true));
+    npc.put("ammo", Value::Integer(0));
+    assert_eq!(npc.go(0.0), ["+Reload"]);
+    assert_eq!(npc.end("Reload", true), ["+to 9"]);
+    assert_eq!(npc.holds("magazines"), Value::Integer(1));
+    npc.end("to 9", true);
+    npc.end("Shout Warning", true);
+    // Done, though the target is still there, and begun again.
+    assert_eq!(npc.end("Fire", true), ["+to 9"]);
+    assert_eq!(npc.holds("ammo"), Value::Integer(5));
+}
+
+/// The plan is not handed over: another begins with what the first remembered
+/// and ends with the same.
+#[test]
+fn a_guard_handed_over_mid_plan_ends_with_the_same_memory() {
+    let fetch = || {
+        let mut npc = Npc::alarmed();
+        npc.go(0.0);
+        npc.end("to 1", true);
+        npc.set("weapon", Value::None);
+        npc.end("Pick Up", true);
+        npc
+    };
+    let attack = |npc: &mut Npc| {
+        npc.end("to 9", true);
+        npc.end("Shout Warning", true);
+        npc.end("Fire", true);
+        npc.runner.memory().to_vec()
+    };
+    let mut first = fetch();
+    let mut second = Npc::of(guard());
+    for (slot, value) in fetch().runner.memory().iter().enumerate() {
+        second.runner.set(slot, value.clone());
+    }
+    assert_eq!(second.go(0.0), ["+to 9"]);
+    assert_eq!(attack(&mut first), attack(&mut second));
+}
+
+#[test]
+fn with_no_plan_the_selector_goes_on_until_there_is_one() {
+    let mut file = guard();
+    file["root"] = json!("top");
+    file["nodes"]["top"] = json!({ "kind": "selector", "children": ["network", "idle"] });
+    file["nodes"]["idle"] = step("Idle", json!([]), json!([]));
+    file["nodes"]["t_guard"]["children"] = json!(["m_fight"]);
+    let mut npc = Npc::of(file);
+    npc.put("armed", Value::YesNo(true));
+    assert_eq!(npc.go(0.0), ["+Idle"]);
+    assert_eq!(npc.set("target", Value::Object(9)), ["-Idle", "+to 9"]);
+}
+
+#[test]
+fn a_case_says_which_steps_are_planned() {
+    let mut file = guard();
+    file["cases"] = json!([{ "id": "fetch",
+        "values": { "target": 9, "weapon": 1 },
+        "cards": ["s_thing"],
+        "plan": ["s_thing", "s_pick", "s_to_target", "s_warn", "s_fire"] }]);
+    assert_eq!(cases::run("main", &load(file), &|_| None), Ok(()));
 }

@@ -18,6 +18,9 @@ struct Game {
     at_once: BTreeMap<String, bool>,
     /// Metres to each object.
     metres: BTreeMap<u64, f64>,
+    /// The states each search looked into.
+    searched: Vec<usize>,
+    replans: u32,
 }
 
 impl Host for Game {
@@ -43,6 +46,14 @@ impl Host for Game {
 
     fn ask(&mut self, _: &GraphRef, _: &Given) -> bool {
         false
+    }
+
+    fn planned(&mut self, states: usize) {
+        self.searched.push(states);
+    }
+
+    fn replanned(&mut self) {
+        self.replans += 1;
     }
 
     fn distance(&self, to: &Value) -> Option<f64> {
@@ -372,4 +383,51 @@ fn what_is_expected_is_seen_though_nothing_else_reads_it() {
     npc.set("Target", INTRUDER);
     assert_eq!(npc.end("go", true), [] as [&str; 0], "it waits");
     assert_eq!(npc.set("Heard", Value::YesNo(true)), ["+take"]);
+}
+
+#[test]
+fn searches_and_replans_are_told_to_the_game() {
+    let mut npc = Npc::of(guard("hoped"));
+    npc.go(0.0);
+    assert!(npc.game.searched.is_empty(), "no goal applies");
+    npc.set("Target", INTRUDER);
+    assert_eq!(npc.game.searched.len(), 1);
+    assert!(npc.game.searched[0] > 0);
+    assert_eq!(npc.game.replans, 0, "the first plan is none anew");
+    npc.end("go", true);
+    npc.end("take", true);
+    npc.set("Armed", Value::YesNo(false));
+    assert_eq!((npc.game.searched.len(), npc.game.replans), (2, 1));
+}
+
+#[test]
+fn which_action_leads_to_which_is_read_from_the_card() {
+    let tree = build(guard("hoped"));
+    let card = tree
+        .cards
+        .iter()
+        .position(|card| card.id == "plan")
+        .unwrap();
+    let What::Plan(plan) = &tree.cards[card].what else {
+        panic!("no plan card");
+    };
+    let words = |bits| why::facts(&tree, card, bits, &|bits| bits.to_string());
+    let leads = plan.leads();
+    let to = |n: usize| -> Vec<(usize, Vec<String>)> {
+        let all = leads[n].actions.iter();
+        all.map(|&(to, bits)| (to, words(bits))).collect()
+    };
+    assert_eq!(to(0), [(1, vec!["At Weapon is yes".to_owned()])]);
+    assert_eq!(to(1), [(2, vec!["Armed is yes".to_owned()])]);
+    assert!(to(2).is_empty());
+    assert!(leads[0].goals.is_empty() && leads[1].goals.is_empty());
+    let reached: Vec<_> = leads[2]
+        .goals
+        .iter()
+        .map(|&(g, bits)| (g, words(bits)))
+        .collect();
+    assert_eq!(reached, [(0, vec!["Target is not set".to_owned()])]);
+    assert_eq!(words(leads[0].from_world), ["Armed is no", "Weapon is set"]);
+    assert!(words(leads[1].from_world).is_empty());
+    assert_eq!(words(leads[2].from_world), ["Target is set"]);
 }

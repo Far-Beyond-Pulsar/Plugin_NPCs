@@ -551,6 +551,7 @@ impl PropertiesPanel {
         if node.kind == kinds::PLAN {
             panel = panel.child(self.goals(id, node, behavior, window, cx));
             if let Some(editor) = self.editor.upgrade() {
+                panel = panel.children(plan::leads(id, &editor, cx));
                 panel = panel.children(self.try_it(id, &editor, window, cx));
             }
         }
