@@ -109,6 +109,8 @@ struct Known {
     /// It is made of what its object shows, and that is still to be taken, or
     /// was nothing the last time.
     waits: bool,
+    /// When it was read, which is when its meshes began to load at the latest.
+    since: Instant,
     /// `None` while its object shows nothing.
     solid: Option<(Arc<Solid>, u64, DVec3, DVec3)>,
 }
@@ -125,6 +127,12 @@ impl Known {
             let stamp = solids::stamp(&solid);
             Some((Arc::new(solid), stamp, low, high))
         });
+    }
+
+    /// Whether it has no shape yet and may get one: one that has shown nothing
+    /// for so long is not waited for.
+    fn may_come(&self) -> bool {
+        self.waits && self.solid.is_none() && self.since.elapsed() < LONGEST_WAIT
     }
 
     fn bounds(&self) -> Option<Touched> {
@@ -239,7 +247,8 @@ pub struct NavmeshBuilder {
     look_again: Option<(Instant, Duration)>,
     /// When navmeshes that fit the level are fitted again.
     fit_due: Option<Instant>,
-    /// The boxes they were given last, in the world.
+    /// The boxes they were given last, in the world, before they were cut to
+    /// `FARTHEST` and to steps.
     fitted: HashMap<Entity, (DVec3, DVec3)>,
     places: HashMap<Entity, Covered>,
     bodies: Vec<For>,
@@ -395,23 +404,29 @@ impl NavmeshBuilder {
             let around = around.filter(|&at| self.planets.number_at(at).is_none());
             boxes.extend(around.map(|at| (at - AROUND_NPC, at + AROUND_NPC)));
         }
+        let is_loading = self.known.values().any(Known::may_come);
+        let join = |a: (DVec3, DVec3), b: (DVec3, DVec3)| (a.0.min(b.0), a.1.max(b.1));
         for (instance, at, navmesh) in fitted {
             // The rest of the level may be why it is as large as it is. That
             // part stays where it is while the object is dragged.
-            let now = (!self.absent.is_empty()).then(|| {
+            // What is still loading may be why, too.
+            let now = (!self.absent.is_empty() || is_loading).then(|| {
                 let known = before.get(&instance).copied();
                 known.unwrap_or_else(|| saved_box(at, &navmesh))
             });
+            if let Some(whole) = boxes.iter().chain(&now).copied().reduce(join) {
+                // Before it is cut: the object may be dragged back.
+                self.fitted.insert(instance, whole);
+            }
             let near = boxes.iter().chain(&now).filter_map(|&(low, high)| {
                 let (low, high) = (low.max(at - FARTHEST), high.min(at + FARTHEST));
                 low.cmple(high).all().then_some((low, high))
             });
-            let Some((low, high)) = near.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))) else {
+            let Some((low, high)) = near.reduce(join) else {
                 continue;
             };
             let low = (low / FIT_STEP).floor() * FIT_STEP;
             let high = (high / FIT_STEP).ceil() * FIT_STEP;
-            self.fitted.insert(instance, (low, high));
             let fits = NavmeshComponent {
                 size: (high - low).as_vec3().to_array(),
                 middle: ((low + high) * 0.5 - at).as_vec3().to_array(),
@@ -831,6 +846,7 @@ impl NavmeshBuilder {
                             at,
                             shown: None,
                             waits: false,
+                            since: Instant::now(),
                             solid: None,
                         }
                     });

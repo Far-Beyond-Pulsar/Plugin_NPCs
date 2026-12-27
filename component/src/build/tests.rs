@@ -168,10 +168,11 @@ const FAR_REGION: Area = Area {
 /// a hair lower than it was, and at 5.0 it does not.
 #[test]
 fn a_navmesh_keeps_its_box_while_a_region_is_closed() {
-    for x in [10.3, 0.1, 5.0, -7.7] {
+    for x in [10.3, 0.1, 5.0, -7.7, 100_000.3] {
         let mut world = world();
         let at = DVec3::new(x, 0.0, 0.0);
-        let navmesh = saved_with(at, LOW, HIGH);
+        let near = (at / FIT_STEP).round() * FIT_STEP;
+        let navmesh = saved_with(at, LOW + near, HIGH + near);
         let (_, instance) = object(&mut world, at, "NavmeshComponent", navmesh);
         for _ in 0..3 {
             // Each has only what was saved to go by, as a session has.
@@ -201,6 +202,44 @@ fn dragging_a_navmesh_does_not_make_it_larger() {
         builder.fit(&mut world);
         assert_eq!(size(&world, instance), [160.0, 16.0, 160.0], "step {step}");
     }
+}
+
+/// The box ends where the object may reach. That side is back when the object is.
+#[test]
+fn a_navmesh_that_is_dragged_away_and_back_has_its_box_again() {
+    let mut world = world();
+    let low = DVec3::new(-1024.0, -8.0, -64.0);
+    let navmesh = saved_with(DVec3::ZERO, low, HIGH);
+    let (home, instance) = object(&mut world, DVec3::ZERO, "NavmeshComponent", navmesh);
+    let mut builder = NavmeshBuilder {
+        absent: Arc::from([FAR_REGION]),
+        ..NavmeshBuilder::default()
+    };
+    for (x, long) in [(0.0, 1120.0), (200.0, 928.0), (0.0, 1120.0)] {
+        move_to(&mut world, home, DVec3::X * x);
+        builder.fit(&mut world);
+        assert_eq!(size(&world, instance), [long, 16.0, 160.0], "at {x}");
+    }
+}
+
+/// The box stays while a collider in it has no shape yet, but not for ever.
+#[test]
+fn a_box_does_not_shrink_while_a_mesh_may_be_loading() {
+    let mut world = world();
+    let side = DVec3::new(128.0, 8.0, 128.0);
+    let navmesh = saved_with(DVec3::ZERO, -side, side);
+    let (_, instance) = object(&mut world, DVec3::ZERO, "NavmeshComponent", navmesh);
+    collider(&mut world, DVec3::Y * -0.5, [20.0, 0.5, 20.0]);
+    house(&mut world, DVec3::X * 100.0);
+    let mut builder = NavmeshBuilder::default();
+    settle(&mut builder, &mut world);
+    assert_eq!(size(&world, instance), [256.0, 16.0, 256.0]);
+    for known in builder.known.values_mut() {
+        known.since -= LONGEST_WAIT;
+    }
+    builder.look_again = Some((Instant::now(), LOOK_AGAIN));
+    settle(&mut builder, &mut world);
+    assert_eq!(size(&world, instance), [64.0, 16.0, 64.0]);
 }
 
 /// A box that is larger than the level (one that a closed region made grow)
