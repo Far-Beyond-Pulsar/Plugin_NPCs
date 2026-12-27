@@ -48,6 +48,7 @@ pub(crate) fn hint(tool: Tool) -> String {
         Tool::BlockArea => t!("Npcs.Navigation.BlockAreaHint"),
         Tool::PaintGround => t!("Npcs.Navigation.PaintGroundHint"),
         Tool::AddLink => t!("Npcs.Navigation.AddLinkHint"),
+        Tool::Adjust => t!("Npcs.Navigation.AdjustHint"),
     }
     .to_string()
 }

@@ -1,14 +1,18 @@
 //! The Navigation panel: the tools, what the path says, and what the level
 //! has. An object's own settings are in Properties, as everything's are.
 
+use std::any::Any;
 use std::sync::Arc;
 
 use engine_backend::scene::{Name, SceneWorldExt as _, attachments};
 use glam::DVec3;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
+use npcs_component::adjust;
 use npcs_component::navigation::{self, Navigation};
 use npcs_component::probe::Tool;
+use npcs_component::route::PATROL_ROUTE_CLASS_NAME;
+use npcs_component::senses::SENSES_CLASS_NAME;
 use npcs_component::{NavAgentComponent, NavAreaComponent, NavLinkComponent, NavmeshComponent};
 use pulsar_scenedb::World;
 use rust_i18n::t;
@@ -20,14 +24,16 @@ use ui_level_editor::extend::{add_object, spawn_frame_pump};
 use ui_level_editor::scene_edit::{ObjectType, Transform};
 
 use crate::mode::{hint, show_new_navmesh, with_probe};
+use crate::npc_memory::{self, Memory, Slot};
 
 type SharedState = Arc<parking_lot::RwLock<LevelEditorState>>;
 
-const TOOLS: [(Tool, &str); 4] = [
+const TOOLS: [(Tool, &str); 5] = [
     (Tool::TestPath, "Npcs.Navigation.TestPath"),
     (Tool::BlockArea, "Npcs.Navigation.BlockArea"),
     (Tool::PaintGround, "Npcs.Navigation.PaintGround"),
     (Tool::AddLink, "Npcs.Navigation.AddLink"),
+    (Tool::Adjust, "Npcs.Navigation.Adjust"),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -69,6 +75,8 @@ pub struct NavigationPanel {
     shown: Shown,
     /// The ground Paint ground paints.
     ground: String,
+    /// The selected NPC's own memory values.
+    pub(crate) memory: Memory,
 }
 
 impl NavigationPanel {
@@ -76,6 +84,10 @@ impl NavigationPanel {
         spawn_frame_pump(&cx.entity(), window, |this, _, cx| {
             this.finish_drag();
             show_new_navmesh(&this.state.read());
+            let who = npc_memory::selected(&this.state.read());
+            if this.memory.follow(who, cx) {
+                cx.notify();
+            }
             let shown = Shown::read(&this.state.read());
             if shown != this.shown {
                 this.shown = shown;
@@ -89,7 +101,13 @@ impl NavigationPanel {
             focus: cx.focus_handle(),
             shown,
             ground,
+            memory: Memory::default(),
         }
+    }
+
+    /// Set the selected NPC's own memory value from what was typed.
+    pub(crate) fn set_memory(&mut self, slot: &Slot, text: &str) {
+        self.memory.set(&mut self.state.write(), slot, text);
     }
 
     /// Make the object that a drag on the level asked for.
@@ -105,6 +123,10 @@ impl NavigationPanel {
         else {
             return;
         };
+        if tool == Tool::Adjust {
+            adjust_selected(&mut state, a, b);
+            return;
+        }
         if let Some((name, position, component)) = object_for(tool, a, b, &self.ground) {
             let transform = Transform {
                 position: position.to_array(),
@@ -197,6 +219,42 @@ impl NavigationPanel {
     }
 }
 
+/// Change what a drag from `a` to `b` takes hold of on the selected objects,
+/// as one undo step.
+fn adjust_selected(state: &mut LevelEditorState, a: DVec3, b: DVec3) {
+    let world = state.scene.world();
+    let objects: Vec<_> = state
+        .scene
+        .selected_objects()
+        .iter()
+        .filter_map(|id| world.entity_for(id))
+        .collect();
+    let change = adjust::drag(&world, &objects, a, b);
+    let change = change.and_then(|change| {
+        let id = world.stable_id_of(change.object)?.to_owned();
+        Some((id, change))
+    });
+    drop(world);
+    let Some((id, change)) = change else {
+        return;
+    };
+    let (class, prop, value): (_, _, Box<dyn Any + Send>) = match change.value {
+        adjust::Value::Points(points) => (PATROL_ROUTE_CLASS_NAME, "points", Box::new(points)),
+        adjust::Value::Sight(metres) => (SENSES_CLASS_NAME, "sight", Box::new(metres)),
+        adjust::Value::Hearing(metres) => (SENSES_CLASS_NAME, "hearing", Box::new(metres)),
+    };
+    drop(execute_command(
+        state,
+        SceneCommand::SetComponentProperty {
+            id,
+            class_name: class.into(),
+            component_index: change.component,
+            prop_name: prop.into(),
+            value,
+        },
+    ));
+}
+
 fn object_for(
     tool: Tool,
     a: DVec3,
@@ -222,7 +280,7 @@ fn object_for(
     // From just under the ground, so that it reaches the ground itself.
     let on_ground = middle + DVec3::Y * 0.8;
     match tool {
-        Tool::TestPath => None,
+        Tool::TestPath | Tool::Adjust => None,
         Tool::BlockArea => Some((
             t!("Npcs.Navigation.BlockedArea").to_string(),
             on_ground,
@@ -402,7 +460,7 @@ impl ui::dock::Panel for NavigationPanel {
 }
 
 impl Render for NavigationPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let root = v_flex()
             .size_full()
@@ -576,6 +634,7 @@ impl Render for NavigationPanel {
                     .overflow_y_scroll()
                     .children(rows),
             )
+            .children(self.memory.section(window, cx))
             .child(
                 h_flex()
                     .flex_shrink_0()

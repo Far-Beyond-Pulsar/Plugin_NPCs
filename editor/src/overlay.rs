@@ -214,6 +214,10 @@ fn draw_probe(now: &Navigation, lines: &mut Vec<Line>) {
     if let Some([a, b]) = probe.drag {
         match probe.tool {
             Tool::AddLink => arc(lines, a, b, now.planets.up(a), LINK),
+            Tool::Adjust => {
+                line(lines, a, b, ROUTE);
+                ring(lines, b, now.planets.up(b), 0.3, ROUTE);
+            }
             Tool::BlockArea => draw_box(lines, a.min(b), a.max(b) + DVec3::Y * 2.0, NO_WAY),
             _ => draw_box(lines, a.min(b), a.max(b) + DVec3::Y * 0.5, ROUTE),
         }

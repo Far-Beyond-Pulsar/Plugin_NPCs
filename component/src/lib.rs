@@ -1,6 +1,7 @@
 //! NPCs (`pulsar.npcs`): what a level is made of for something that walks.
 //!
 //! - [`components`]: the navmesh, area and link components;
+//! - [`adjust`]: dragging senses and routes on the level;
 //! - [`agent`]: walking an object along the navmesh;
 //! - [`controller`]: running a behavior on an NPC, with its [`tasks`], the
 //!   files it is read from ([`behaviors`]) and their graphs ([`scripts`]);
@@ -26,6 +27,7 @@
 //!
 //! This crate registers nothing: the plugin's root (`npcs_plugin`) does.
 
+pub mod adjust;
 pub mod agent;
 pub mod behaviors;
 pub mod budget;
