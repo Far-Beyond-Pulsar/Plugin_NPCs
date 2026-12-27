@@ -5,11 +5,18 @@
 //! that never waits is held to [`STEPS`] a frame and goes on in the next.
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, VecDeque};
+use std::collections::{BTreeMap, BinaryHeap, VecDeque};
 use std::sync::Arc;
 
 use crate::document::Is;
-use crate::tree::{Card, GraphRef, Inputs, Source, Test, Tree, Value, What};
+use crate::plan::{NoPlan, Planner};
+use crate::tree::{Card, GraphRef, Inputs, Source, Test, Tree, Value, What, fit};
+
+mod debug;
+mod planning;
+mod scoring;
+use planning::Memo;
+pub use planning::{LEFT_OUT, Plan, Replan, SEARCHES};
 
 /// Cards one NPC may start or end in one update.
 pub const STEPS: usize = 256;
@@ -46,6 +53,15 @@ pub trait Host {
     fn stop(&mut self, run: RunId);
     /// Ask a condition graph.
     fn ask(&mut self, graph: &GraphRef, given: &Given) -> bool;
+    /// Run one search for a plan, for a host that measures them.
+    fn search(&mut self, search: &mut dyn FnMut()) {
+        search();
+    }
+    /// Metres from the NPC to an object or a position; nothing for another
+    /// value, or where nobody can tell.
+    fn distance(&self, _to: &Value) -> Option<f64> {
+        None
+    }
 }
 
 /// Something that happened, for whoever watches.
@@ -78,6 +94,24 @@ pub enum Did {
     Set,
     /// More steps than a frame allows: the tree never waits.
     TooBusy,
+    /// A Plan card made a plan for a goal.
+    Planned {
+        goal: usize,
+        steps: usize,
+    },
+    /// It found none for a goal.
+    NoPlan {
+        goal: usize,
+        why: NoPlan,
+    },
+    /// It made its plan anew.
+    Replanned {
+        cause: Replan,
+    },
+    /// An action is planned without for a while.
+    LeftOut,
+    /// It is held before this card, at a breakpoint or a step.
+    Paused,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -103,6 +137,10 @@ enum Due {
     Cooled,
     Side(usize),
     Ask,
+    /// What a step was expected to bring about has had its time.
+    Expected,
+    /// An action that was left out or resting is back.
+    Retry,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -133,6 +171,10 @@ impl Ord for Timer {
 enum Work {
     Start(usize),
     End(usize, bool),
+    /// The action of a Plan card ended: the card, the action, how.
+    Stepped(usize, usize, bool),
+    /// The action of a Plan card could not begin.
+    Refused(usize, usize),
 }
 
 pub struct Runner {
@@ -148,8 +190,14 @@ pub struct Runner {
     runs: u64,
     random: u64,
     log: Option<VecDeque<Decision>>,
+    /// Decisions ever kept.
+    noted: u64,
     /// Said once: it never waits.
     busy: bool,
+    /// What each Plan card is about.
+    memos: BTreeMap<usize, Memo>,
+    planner: Planner,
+    debug: debug::Debug,
 }
 
 impl Runner {
@@ -178,7 +226,11 @@ impl Runner {
             runs: 0,
             random: seed ^ 0x9e37_79b9_7f4a_7c15,
             log: None,
+            noted: 0,
             busy: false,
+            memos: BTreeMap::new(),
+            planner: Planner::default(),
+            debug: Default::default(),
         }
     }
 
@@ -241,7 +293,22 @@ impl Runner {
                 log.pop_front();
             }
             log.push_back(Decision { at, about, what });
+            self.noted += 1;
         }
+    }
+
+    /// How many decisions it has kept, those since forgotten included.
+    pub fn noted(&self) -> u64 {
+        self.noted
+    }
+
+    /// Those kept after the first `noted`.
+    pub fn decisions_after(&self, noted: u64) -> impl Iterator<Item = &Decision> {
+        // A runner begun anew counts from nothing again.
+        let new = self.noted.checked_sub(noted).unwrap_or(self.noted);
+        let kept = self.decisions().count();
+        let skip = kept.saturating_sub(usize::try_from(new).unwrap_or(usize::MAX));
+        self.decisions().skip(skip)
     }
 
     /// Whether it did more than a frame allows, since this was last asked.
@@ -254,6 +321,7 @@ impl Runner {
         if !self.tree.cards.is_empty() {
             self.halt(0, host);
         }
+        self.forget_held();
         self.work.clear();
         self.timers.clear();
     }
@@ -264,6 +332,9 @@ impl Runner {
         let Some(top) = self.states.first() else {
             return false;
         };
+        if self.held().is_some() {
+            return false;
+        }
         let timer = self.timers.peek();
         !top.active
             || !self.changed.is_empty()
@@ -274,6 +345,10 @@ impl Runner {
 
     /// Go on for `seconds`.
     pub fn update(&mut self, seconds: f64, host: &mut dyn Host) {
+        // Held, its time stands still too.
+        if self.held().is_some() {
+            return;
+        }
         self.now += seconds;
         if self.tree.cards.is_empty() {
             return;
@@ -290,7 +365,7 @@ impl Runner {
                 self.settle(&mut steps, host);
             }
             while let Some(&Reverse(timer)) = self.timers.peek() {
-                if timer.at > self.now || steps >= STEPS {
+                if timer.at > self.now || steps >= STEPS || self.held().is_some() {
                     break;
                 }
                 self.timers.pop();
@@ -321,6 +396,9 @@ impl Runner {
     /// Do what there is to do, and what that leads to.
     fn settle(&mut self, steps: &mut usize, host: &mut dyn Host) {
         loop {
+            if self.held().is_some() {
+                return;
+            }
             while let Some(slot) = self.changed.pop() {
                 let tree = self.tree.clone();
                 for &card in &tree.watched[slot] {
@@ -335,6 +413,8 @@ impl Runner {
             match work {
                 Work::Start(card) => self.start(card, host),
                 Work::End(card, ok) => self.end(card, ok, host),
+                Work::Stepped(plan, action, ok) => self.step_ended(plan, action, ok, host),
+                Work::Refused(plan, _) => self.step_refused(plan, host),
             }
         }
     }
@@ -351,7 +431,7 @@ impl Runner {
 
     fn time_has_come(&mut self, timer: Timer, host: &mut dyn Host) {
         let card = timer.card;
-        if timer.due == Due::Cooled {
+        if timer.due == Due::Cooled || timer.due == Due::Retry {
             self.look(card, host);
             return;
         }
@@ -389,7 +469,8 @@ impl Runner {
                 }
                 self.timer(*every, card, Due::Side(index));
             }
-            Due::Cooled | Due::Ask => {}
+            Due::Expected => self.expected_by_now(card, host),
+            Due::Cooled | Due::Ask | Due::Retry => {}
         }
     }
 
@@ -457,24 +538,37 @@ impl Runner {
         let tree = self.tree.clone();
         let this = &tree.cards[card];
         let refused = self.refused(card, host);
+        let plan = match &this.what {
+            What::Plan(plan) => Some(plan.takes_over),
+            _ => None,
+        };
         if self.states[card].active {
             if refused.is_some_and(|test| this.tests[test].1.stops()) {
                 self.note(card, Did::Stop);
                 self.states[card].held = false;
                 self.halt(card, host);
                 self.skipped(card);
+            } else if plan.is_some() {
+                self.plan_looks(card, host);
+            } else if matches!(this.what, What::BestScore { .. }) {
+                self.rescore(card, host);
             }
             return;
         }
-        let holds = refused.is_none() && self.is_cool(card);
+        // Only a branch of a running Selector has anyone to take over from,
+        // and only for one of those is a plan worth searching for.
+        let under = this.parent.is_some_and(|parent| {
+            matches!(tree.cards[parent].what, What::Selector) && self.states[parent].active
+        });
+        let holds = refused.is_none()
+            && self.is_cool(card)
+            && (plan != Some(true) || under && self.can_plan(card, host));
         let held = std::mem::replace(&mut self.states[card].held, holds);
-        if !holds
-            || held
-            || !this
-                .tests
-                .iter()
-                .any(|(_, on_change)| on_change.takes_over())
-        {
+        let takes_over = this
+            .tests
+            .iter()
+            .any(|(_, on_change)| on_change.takes_over());
+        if !holds || held || !(takes_over || plan == Some(true)) {
             return;
         }
         let Some(parent) = this
@@ -511,6 +605,7 @@ impl Runner {
         let branch = card..self.tree.cards[card].end;
         self.work.retain(|work| match work {
             Work::Start(card) | Work::End(card, _) => !branch.contains(card),
+            Work::Stepped(_, card, _) | Work::Refused(_, card) => !branch.contains(card),
         });
     }
 
@@ -518,6 +613,13 @@ impl Runner {
     /// skipped too; a branch that cannot run is no answer for a Selector.
     fn skipped(&mut self, card: usize) {
         let this = &self.tree.cards[card];
+        if let Some(plan) = this
+            .parent
+            .filter(|&parent| matches!(self.tree.cards[parent].what, What::Plan(_)))
+        {
+            self.work.push(Work::Refused(plan, card));
+            return;
+        }
         let in_sequence = this
             .parent
             .is_some_and(|parent| matches!(self.tree.cards[parent].what, What::Sequence));
@@ -537,6 +639,9 @@ impl Runner {
             .chain(state.sides.iter_mut().filter_map(Option::take))
         {
             host.stop(run);
+        }
+        if matches!(self.tree.cards[card].what, What::Plan(_)) {
+            self.plan_left(card);
         }
         if let Some(seconds) = cooldown.filter(|&seconds| seconds > 0.0) {
             self.states[card].cool = self.now + seconds;
@@ -566,6 +671,9 @@ impl Runner {
             self.skipped(card);
             return;
         }
+        if self.holds_at(card) {
+            return;
+        }
         if let Some(seconds) = this.limits.time_limit {
             self.timer(seconds, card, Due::TimeUp);
         }
@@ -587,6 +695,8 @@ impl Runner {
                 Some(&first) => self.work.push(Work::Start(first)),
                 None => self.work.push(Work::End(card, false)),
             },
+            What::Plan(_) => self.plan_anew(card, host),
+            What::BestScore { .. } => self.run_best(card, host),
             What::Together { .. } => {
                 if this.children.is_empty() {
                     self.work.push(Work::End(card, false));
@@ -700,6 +810,7 @@ impl Runner {
         };
         let branches = &tree.cards[parent].children;
         match tree.cards[parent].what {
+            What::Plan(_) => self.work.push(Work::Stepped(parent, card, ok)),
             What::Selector | What::Sequence => {
                 let selector = matches!(tree.cards[parent].what, What::Selector);
                 let next = self.states[parent].child + 1;
@@ -722,15 +833,5 @@ impl Runner {
             }
             _ => self.work.push(Work::End(parent, ok)),
         }
-    }
-}
-
-/// `value` as the slot holds it: a whole number in a number, and back.
-fn fit(value: Value, tree: &Tree, slot: usize) -> Value {
-    use crate::document::ValueType;
-    match (tree.memory[slot].value_type, value) {
-        (ValueType::Number, Value::Integer(number)) => Value::Number(number as f64),
-        (ValueType::Integer, Value::Number(number)) => Value::Integer(number as i64),
-        (_, value) => value,
     }
 }

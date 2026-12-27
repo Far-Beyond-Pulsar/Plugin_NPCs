@@ -85,6 +85,10 @@ const fn field(
 /// task's parameters.
 pub const GRAPH: &str = "graph";
 pub const RUN_BEHAVIOR: &str = "run_behavior";
+/// The card that runs the branch worth most.
+pub const BEST_SCORE: &str = "best_score";
+/// The card that plans; its children are its actions.
+pub const PLAN: &str = "plan";
 
 pub const KINDS: &[Kind] = &[
     Kind {
@@ -124,6 +128,34 @@ pub const KINDS: &[Kind] = &[
         help: "Runs one of its branches, chosen at random by weight.",
         line: "",
         fields: &[],
+    },
+    Kind {
+        id: BEST_SCORE,
+        title: "Best Score",
+        group: Group::Order,
+        help: "Runs the branch with the highest score, and changes to another when that one is worth clearly more.",
+        line: "switch when better by {margin}",
+        fields: &[field(
+            "margin",
+            "Switch margin",
+            NUMBER,
+            "0.1",
+            "How much more another branch has to score to take over.",
+        )],
+    },
+    Kind {
+        id: PLAN,
+        title: "Plan",
+        group: Group::Order,
+        help: "Finds the order of its actions that makes its most important goal true, and runs them.",
+        line: "",
+        fields: &[field(
+            "takes_over",
+            "Takes over",
+            Holds::Choice(&["yes", "no"]),
+            "\"yes\"",
+            "Under a Selector: the branches below make way when a goal can be planned.",
+        )],
     },
     Kind {
         id: "move_to",

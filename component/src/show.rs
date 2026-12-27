@@ -198,6 +198,9 @@ fn thoughts(world: &World, npc: Entity, eye: Eye, lines: &mut Vec<Line>) {
             say(problem.chars().take(48).collect(), ENEMY);
         }
         say(brain.branch(), WAY);
+        for plan in brain.plans() {
+            say(plan.chars().take(48).collect(), WAY);
+        }
     }
 
     for (instance, _) in attachments::enabled_components_of::<NavAgentComponent>(world, npc) {

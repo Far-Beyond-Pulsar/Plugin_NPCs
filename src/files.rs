@@ -30,6 +30,7 @@ pub(crate) fn provider(origin: &'static str) -> engine_fs::FileProvider {
 
 #[cfg(test)]
 mod tests {
+    use npcs_component::npcs_behavior::cases;
     use npcs_component::npcs_behavior::document::Behavior;
     use npcs_component::npcs_behavior::tree;
 
@@ -46,6 +47,7 @@ mod tests {
                 "{}: {problems:?}",
                 file.path
             );
+            assert_eq!(cases::run(file.path, &behavior, &|_| None), Ok(()));
             assert_eq!(
                 behavior.save(),
                 text,

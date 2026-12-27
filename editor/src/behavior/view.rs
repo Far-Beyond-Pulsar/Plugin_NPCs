@@ -136,6 +136,7 @@ impl BehaviorEditor {
                     })),
             )
             .child(self.watch_button(cx))
+            .child(self.record_button(cx))
             .child(
                 div()
                     .id("behavior-status")
@@ -184,6 +185,7 @@ impl BehaviorEditor {
             .on_action(cx.listener(|editor, _: &plugin_editor_api::Redo, _, cx| editor.redo(cx)))
             .children(trail)
             .child(div().flex_1().min_h_0().w_full().child(canvas))
+            .children(self.replay_bar(cx))
             .children(self.watched(cx))
             .when(
                 self.open.is_none() && self.behavior.nodes.is_empty(),

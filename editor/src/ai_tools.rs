@@ -8,7 +8,7 @@ use anyhow::{Result, anyhow, bail};
 use glam::DVec3;
 use npcs_behavior::document::{Behavior, EXTENSION, SENSES};
 use npcs_behavior::kinds::{self, Group, Holds};
-use npcs_behavior::{edit, tree};
+use npcs_behavior::{edit, tree, why};
 use npcs_component::{navigation, watch};
 use serde_json::{Value, json};
 use tool_registry::ToolContext;
@@ -63,6 +63,7 @@ pub fn npc_why(ctx: &ToolContext, id: String) -> Result<Value> {
     let memory = memory.map(|(_, name, value)| (name.clone(), json!(value)));
     Ok(json!({
         "doing": thoughts.doing,
+        "plans": thoughts.plans,
         "cards": thoughts.cards,
         "memory": memory.collect::<serde_json::Map<_, _>>(),
         "not_yet": thoughts.not_yet,
@@ -136,6 +137,8 @@ fn check(own: &str, behavior: &Behavior) -> (Vec<Value>, bool) {
     let open = |other: &str| editor::load(&file(other).ok()?.1).ok();
     let (_, problems) = tree::build(own, behavior, &open);
     let graphs = graphs::check(own, behavior);
+    let failed = npcs_behavior::cases::run(own, behavior, &open).err();
+    let failed = failed.filter(|_| problems.iter().all(|problem| problem.harmless));
     let runs = graphs.is_empty() && problems.iter().all(|problem| problem.harmless);
     let said = problems.iter().map(|problem| {
         json!({ "card": problem.node, "problem": problem.message, "runs_anyway": problem.harmless })
@@ -143,7 +146,11 @@ fn check(own: &str, behavior: &Behavior) -> (Vec<Value>, bool) {
     let graphs = graphs
         .iter()
         .map(|problem| json!({ "problem": problem.message, "runs_anyway": false }));
-    (said.chain(graphs).collect(), runs)
+    let failed = failed
+        .into_iter()
+        .flatten()
+        .map(|problem| json!({ "problem": problem, "runs_anyway": true }));
+    (said.chain(graphs).chain(failed).collect(), runs)
 }
 
 /// The cards a behavior can be made of, with the settings of each, and how
@@ -175,6 +182,15 @@ pub fn behavior_format() -> Result<Value> {
             "root": "the id of the first card",
             "nodes": "cards by id: { kind, name?, children?: [ids, tried from the first], settings?, \
                 conditions?, limits? }",
+            "plan": "a card of kind plan has goals: [{ id, name, priority?: a setting, when?: [conditions], \
+                wants: [conditions] }] and task cards as children. Each child has action: { cost?: 1 or more, \
+                near?: { value: <object or position memory id>, per_metre?: 0.1 }, effects: [{ value: \
+                <memory id>, do: set | clear | fill, to?, as: written | expected | hoped, within?: s, \
+                keep?: memory | plan }] }. Its conditions are what the action needs",
+            "cases": "tests: [{ id, name?, values?: { <memory id>: value }, cards?: [ids of the cards \
+                expected to run], plan?: [ids of the planned actions] }]",
+            "score": "a child of a card of kind best_score has score: { value: <a setting>, curve?: \
+                [[value, score], ...] }. The highest runs",
             "settings": "by field id: the value itself, or {\"memory\": \"<memory id>\"}",
             "conditions": "all have to hold for the card to run: { value: <memory id>, \
                 is: set | not_set | equal | not_equal | more | less, than?: <a setting>, \
@@ -182,7 +198,8 @@ pub fn behavior_format() -> Result<Value> {
                 after it as soon as its conditions hold; stop makes it end when they no longer do",
             "limits": "{ cooldown?: s, time_limit?: s, repeat?: times (0 for ever), invert?, ignore_failure? }",
             "memory": "what the NPC knows: [{ id, name, type: number | integer | yes_no | text | object | \
-                position, default?, per_npc?: set on each NPC in the level, filled_by?: { sense } }]",
+                position, default?, per_npc?: set on each NPC in the level, filled_by?: { sense, class?: for \
+                nearest, the component to look for, within?: m } }]",
             "senses": SENSES,
             "tasks": "Blueprint graphs of this behavior; keep them as they are",
         },
@@ -211,6 +228,71 @@ pub fn behavior_read(path: String) -> Result<Value> {
         "outline": outline.collect::<Vec<_>>(),
         "behavior": behavior,
     }))
+}
+
+/// Plan from values you give, as the editor's Try it does, without playing
+/// the level: what each goal of each Plan card comes to.
+///
+/// # Arguments
+/// * `path` - The behavior file in the project.
+/// * `values` - Memory values by id in place of their defaults. An object is
+///   any number.
+/// * `metres` - Metres to the object or position a memory value holds, by id,
+///   for actions that get dearer with the way.
+#[tool(category = "level_editor")]
+pub fn npc_plan_try(path: String, values: Option<Value>, metres: Option<Value>) -> Result<Value> {
+    let (own, full) = file(&path)?;
+    let behavior = editor::load(&full).map_err(|why| anyhow!("{own}: {why}"))?;
+    let open = |other: &str| editor::load(&file(other).ok()?.1).ok();
+    let (tree, problems) = tree::build(&own, &behavior, &open);
+    let Some(tree) = tree else {
+        let problems: Vec<_> = problems.iter().map(|problem| &problem.message).collect();
+        return Ok(json!({ "problems": problems }));
+    };
+    let slot = |id: &str| {
+        let found = tree.memory.iter().position(|slot| slot.id == id);
+        found.ok_or_else(|| anyhow!("No memory value '{id}'"))
+    };
+    let mut memory: Vec<_> = tree
+        .memory
+        .iter()
+        .map(|slot| slot.default.clone())
+        .collect();
+    for (id, value) in values.iter().flat_map(Value::as_object).flatten() {
+        let n = slot(id)?;
+        memory[n] = tree::Value::read(tree.memory[n].value_type, value);
+    }
+    let mut far = std::collections::BTreeMap::new();
+    for (id, value) in metres.iter().flat_map(Value::as_object).flatten() {
+        let value = value.as_f64();
+        far.insert(
+            slot(id)?,
+            value.ok_or_else(|| anyhow!("Metres are a number"))?,
+        );
+    }
+    let cards = tree.cards.iter().enumerate();
+    let plans = cards.filter_map(|(card, it)| {
+        let tree::What::Plan(plan) = &it.what else {
+            return None;
+        };
+        let goals = plan.try_it(&memory, &far).into_iter().map(|tried| {
+            let goal = &plan.goals[tried.goal].name;
+            match tried.outcome {
+                tree::Outcome::DoesNotApply => json!({ "goal": goal, "applies": false }),
+                tree::Outcome::Holds => json!({ "goal": goal, "holds_already": true }),
+                tree::Outcome::Plan { cards, cost } => {
+                    let way: Vec<_> = cards.iter().map(|&card| &tree.cards[card].id).collect();
+                    json!({ "goal": goal, "plan": way, "cost": cost })
+                }
+                tree::Outcome::NoPlan(found) => {
+                    let said = why::no_plan(&tree, card, found, &|bits| bits.to_string());
+                    json!({ "goal": goal, "no_plan": said })
+                }
+            }
+        });
+        Some(json!({ "card": it.id, "goals": goals.collect::<Vec<_>>() }))
+    });
+    Ok(json!({ "cards": plans.collect::<Vec<_>>() }))
 }
 
 /// Write a behavior file, new or in place of what it holds. Nothing is written

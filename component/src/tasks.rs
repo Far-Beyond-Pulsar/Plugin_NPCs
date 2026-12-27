@@ -506,6 +506,21 @@ impl Host for Playing<'_, '_> {
         }
     }
 
+    fn distance(&self, to: &Value) -> Option<f64> {
+        let to = match to {
+            Value::Object(object) => Goal::Object(Entity::from_bits(*object)),
+            Value::Position(at) => Goal::Point(DVec3::from_array(*at)),
+            _ => return None,
+        };
+        let from = place_of(self.game.world, Goal::Object(self.game.owner))?;
+        Some(place_of(self.game.world, to)?.distance(from))
+    }
+
+    fn search(&mut self, search: &mut dyn FnMut()) {
+        profiling::profile_scope!("NPCs::Planning");
+        search();
+    }
+
     fn ask(&mut self, graph: &GraphRef, given: &Given) -> bool {
         let game = &mut *self.game;
         let variables: Vec<(String, ScriptValue)> = scripts::variables(game.owner, given);

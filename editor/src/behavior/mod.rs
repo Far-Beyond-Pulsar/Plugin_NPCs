@@ -5,13 +5,15 @@
 //! done to that graph ([`canvas`]); the panels beside it are [`memory`] and
 //! [`properties`], laid out by [`view`]. A task graph of the behavior is shown
 //! in the tree's place ([`tasks`], [`graphs`]). An NPC of the open level can be
-//! watched running it ([`watch`]).
+//! watched running it ([`watch`]), and many recorded to be gone through
+//! afterwards (`record`).
 
 pub mod canvas;
 pub mod editor;
 pub mod graphs;
 pub mod memory;
 pub mod properties;
+mod record;
 pub mod tasks;
 pub mod view;
 pub mod watch;

@@ -1,6 +1,6 @@
 //! The open behavior: its document, its history, and every edit of it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -8,9 +8,11 @@ use gpui::*;
 use graphy_gpui::canvas::{CanvasEvent, GraphCanvas, system_fonts};
 use graphy_gpui::{Action, CatalogEntry};
 use graphy_render::{Theme, ThemeColors, Vec2};
+use npcs_behavior::cases;
 use npcs_behavior::document::{Behavior, MemoryValue, Node};
 use npcs_behavior::edit;
-use npcs_behavior::tree::{self, Problem};
+use npcs_behavior::tree::{self, Problem, Value};
+use npcs_component::watch::Act;
 use plugin_editor_api::{DocumentId, History, SharedHistory, UndoEntry, UndoService};
 use ui::ActiveTheme as _;
 use ui::dock::{Panel, PanelEvent};
@@ -18,6 +20,7 @@ use ui::workspace::Workspace;
 
 use super::canvas::{self, BehaviorProfile, Marks};
 use super::graphs::{self, GraphProblem};
+use super::record::Tape;
 use super::tasks::OpenTask;
 use super::view::Framed;
 use super::watch::{InGame, Watching};
@@ -62,6 +65,14 @@ pub enum Selected {
     },
 }
 
+/// What *Try it* plans from: values set by hand in place of the defaults, and
+/// metres to the values an action gets dearer with. Never written to the file.
+#[derive(Clone, Debug, Default)]
+pub struct Trial {
+    pub values: BTreeMap<String, Value>,
+    pub metres: BTreeMap<usize, f64>,
+}
+
 pub struct BehaviorEditor {
     pub(super) file: PathBuf,
     pub(super) behavior: Arc<Behavior>,
@@ -79,6 +90,15 @@ pub struct BehaviorEditor {
     pub(super) workspace: Option<Entity<Workspace>>,
     pub(super) focus: FocusHandle,
     catalog: Arc<RwLock<Vec<CatalogEntry>>>,
+    pub(super) trial: Trial,
+    /// Cards the watched NPC is held before. Of this editor, not the file.
+    pub(super) breakpoints: BTreeSet<String>,
+    /// What the watched NPC has not been told yet.
+    pub(super) acts: Vec<Act>,
+    /// What was recorded, and where in it we are.
+    pub(super) tape: Tape,
+    /// The behavior as it would run, when nothing stops it.
+    tree: Option<Arc<tree::Tree>>,
     /// Behaviors this one runs, read for the checks.
     others: HashMap<String, Option<Behavior>>,
     pub(super) framed: Framed,
@@ -198,6 +218,11 @@ impl BehaviorEditor {
             focus: cx.focus_handle(),
             catalog,
             others: HashMap::new(),
+            trial: Trial::default(),
+            breakpoints: BTreeSet::new(),
+            acts: Vec::new(),
+            tape: Tape::default(),
+            tree: None,
             framed: Framed::default(),
             watching: None,
             in_games: Vec::new(),
@@ -344,6 +369,9 @@ impl BehaviorEditor {
             &Marks {
                 bad,
                 active: self.active_cards(),
+                scores: self.active_scores(),
+                breaks: self.breakpoints.iter().cloned().collect(),
+                held: self.held_card(),
             },
         );
         let behavior = self.behavior.clone();
@@ -382,9 +410,24 @@ impl BehaviorEditor {
                 .clone()
         };
         let own = self.own();
-        let (_, problems) = tree::build(&own, &self.behavior, &open);
+        let (tree, problems) = tree::build(&own, &self.behavior, &open);
+        self.tree = tree.map(Arc::new);
         self.problems = problems;
+        // Failed tests are listed with the problems; it runs all the same.
+        if let Some(tree) = &self.tree {
+            let cases = self.behavior.cases.iter();
+            let failed = cases.filter_map(|case| cases::failure(tree, case));
+            self.problems.extend(failed.map(|message| Problem {
+                node: None,
+                message,
+                harmless: true,
+            }));
+        }
         self.others = others.into_inner().unwrap_or_default();
+    }
+
+    pub(super) fn plan_tree(&self) -> Option<Arc<tree::Tree>> {
+        self.tree.clone()
     }
 
     pub fn save(&mut self, cx: &mut Context<Self>) {

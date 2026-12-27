@@ -1,5 +1,7 @@
 //! Properties of the selected card or memory value.
 
+mod cases;
+mod plan;
 mod task;
 
 use std::collections::{BTreeMap, HashMap};
@@ -8,11 +10,13 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use npcs_behavior::document::{
-    Behavior, Condition, FilledBy, FromMemory, GraphKind, Input, Is, Meanwhile, Node, OnChange,
-    SENSES, TaskGraph, ValueType,
+    Behavior, Condition, FilledBy, FromMemory, GraphKind, Input, Is, Meanwhile, NEAREST,
+    NEAREST_WITHIN, Node, OnChange, SENSES, TaskGraph, ValueType,
 };
 use npcs_behavior::edit;
 use npcs_behavior::kinds::{self, GRAPH, Holds};
+use npcs_behavior::score;
+use npcs_component::watch::Act;
 use rust_i18n::t;
 use serde_json::{Value, json};
 use ui::button::{Button, ButtonVariants as _};
@@ -534,11 +538,80 @@ impl PropertiesPanel {
         }
         panel = panel.when(any, |panel| panel.child(settings));
 
+        if node.kind == kinds::PLAN {
+            panel = panel.child(self.goals(id, node, behavior, window, cx));
+            if let Some(editor) = self.editor.upgrade() {
+                panel = panel.children(self.try_it(id, &editor, window, cx));
+            }
+        }
+        panel = panel.child(self.breakpoint(id, cx));
+        if is_scored(behavior, id) {
+            panel = panel.child(self.score(id, node, behavior, window, cx));
+        }
+        if plan::is_action(behavior, id) {
+            panel = panel.child(self.action(id, node, behavior, window, cx));
+        }
         panel
             .child(self.conditions(id, node, behavior, window, cx))
             .child(self.limits(id, node, behavior, window, cx))
             .children(self.meanwhile(id, node, behavior, window, cx))
             .into_any_element()
+    }
+
+    /// The switch that holds a watched NPC before this card.
+    fn breakpoint(&self, id: &str, cx: &mut Context<Self>) -> Div {
+        let on = self
+            .editor
+            .upgrade()
+            .is_some_and(|editor| editor.read(cx).breakpoints.contains(id));
+        let card = id.to_owned();
+        let switch = self.switch(format!("{id}/break"), on, move |editor, _, cx| {
+            editor.toggle_breakpoint(&card, cx)
+        });
+        line(t!("Npcs.Behavior.Debug.Breakpoint").to_string(), switch, cx)
+    }
+
+    /// What a card under a Best Score is worth.
+    fn score(
+        &mut self,
+        id: &str,
+        node: &Node,
+        behavior: &Behavior,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let set: Set = Rc::new(|node, input| match input {
+            Some(value) => node.score.get_or_insert_default().value = value,
+            None => node.score = None,
+        });
+        let now = node.score.as_ref().map(|score| &score.value);
+        let fits = [ValueType::Number, ValueType::Integer, ValueType::YesNo];
+        let value = self.input(id, "score", behavior, &fits, now, set, window, cx);
+        let mut panel = section(t!("Npcs.Behavior.Score").to_string(), cx).child(value);
+        if let Some(score) = &node.score {
+            let card = id.to_owned();
+            let write: Write = Rc::new(move |editor, text, cx| {
+                // Half typed is no curve yet, and leaves the one there is.
+                if let Some(curve) = score::parse(&text) {
+                    editor.edit_card("Edit curve", &card, "curve", cx, |node| {
+                        if let Some(score) = &mut node.score {
+                            score.curve = curve;
+                        }
+                    });
+                }
+            });
+            let hint = t!("Npcs.Behavior.CurveHint").to_string();
+            let curve = self.text(
+                &format!("{id}/curve"),
+                &score::text(&score.curve),
+                &hint,
+                write,
+                window,
+                cx,
+            );
+            panel = panel.child(line(t!("Npcs.Behavior.Curve").to_string(), curve, cx));
+        }
+        panel.into_any_element()
     }
 
     /// An edit of a card, for a menu or a button.
@@ -996,6 +1069,21 @@ impl PropertiesPanel {
                 value.name = text.trim().to_owned()
             })
         });
+        // Held at a breakpoint, what it remembers can be changed.
+        let held_now = self.editor.upgrade().and_then(|editor| {
+            let editor = editor.read(cx);
+            editor.held_card()?;
+            editor.remembered(id).map(str::to_owned)
+        });
+        let held_now = held_now.map(|now| {
+            let value = id.to_owned();
+            let write: Write = Rc::new(move |editor, text, cx| {
+                let value = value.clone();
+                editor.act(Act::Set { value, text }, cx)
+            });
+            let control = self.text(&key("held"), &now, "", write, window, cx);
+            line(t!("Npcs.Behavior.Debug.Now").to_string(), control, cx)
+        });
         let name = self.text(&key("name"), &value.name, "", name, window, cx);
         let types = TYPES.map(|value_type| {
             let id = id.to_owned();
@@ -1047,6 +1135,44 @@ impl PropertiesPanel {
                 cx,
             ));
         }
+        if let Some(by) = value.filled_by.as_ref().filter(|by| by.sense == NEAREST) {
+            let owned = id.to_owned();
+            let write: Write = Rc::new(move |editor, text, cx| {
+                let class = Some(text.trim().to_owned()).filter(|class| !class.is_empty());
+                editor.edit_memory("Edit what it looks for", &owned, "class", cx, |value| {
+                    if let Some(by) = &mut value.filled_by {
+                        by.class = class;
+                    }
+                })
+            });
+            let class = self.text(
+                &format!("{id}/class"),
+                by.class.as_deref().unwrap_or_default(),
+                "PatrolRouteComponent",
+                write,
+                window,
+                cx,
+            );
+            panel = panel.child(line(t!("Npcs.Behavior.NearestOf").to_string(), class, cx));
+            let owned = id.to_owned();
+            let write: Write = Rc::new(move |editor, text, cx| {
+                let within = text.trim().parse::<f64>().ok().filter(|&n| n > 0.0);
+                if within.is_some() || text.trim().is_empty() {
+                    editor.edit_memory("Edit how far it looks", &owned, "within", cx, |value| {
+                        if let Some(by) = &mut value.filled_by {
+                            by.within = within;
+                        }
+                    })
+                }
+            });
+            let now = edit::number(by.within.unwrap_or(NEAREST_WITHIN));
+            let within = self.text(&format!("{id}/within"), &now, "", write, window, cx);
+            panel = panel.child(line(
+                t!("Npcs.Behavior.WithinMetres").to_string(),
+                within,
+                cx,
+            ));
+        }
         if value.value_type != ValueType::Object && value.filled_by.is_none() {
             let (owned, value_type) = (id.to_owned(), value.value_type);
             let write: Write = Rc::new(move |editor, text, cx| {
@@ -1082,6 +1208,7 @@ impl PropertiesPanel {
             });
         });
         panel
+            .children(held_now)
             .child(line(t!("Npcs.Behavior.OnEachNpc").to_string(), per_npc, cx))
             .child(
                 h_flex().pt_2().child(
@@ -1103,6 +1230,14 @@ fn params_of<F: Fn(&mut Node) -> Option<&mut BTreeMap<String, Input>> + Clone + 
     find: F,
 ) -> F {
     find
+}
+
+/// Whether a Best Score card leads to the card `id`.
+fn is_scored(behavior: &Behavior, id: &str) -> bool {
+    behavior
+        .nodes
+        .values()
+        .any(|node| node.kind == kinds::BEST_SCORE && node.children.iter().any(|child| child == id))
 }
 
 fn set_text(node: &mut Node, field: &str, text: &str) {
@@ -1174,10 +1309,15 @@ impl Render for PropertiesPanel {
             self.pins.clear();
         }
         let content = match &selected {
-            Selected::Nothing => div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(t!("Npcs.Behavior.SelectSomething").to_string())
+            Selected::Nothing => v_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t!("Npcs.Behavior.SelectSomething").to_string()),
+                )
+                .child(self.tests(&behavior, &editor, window, cx))
                 .into_any_element(),
             Selected::Card(id) => self.card(id, &behavior, &problems, window, cx),
             Selected::Memory(id) => self.memory(id, &behavior, window, cx),

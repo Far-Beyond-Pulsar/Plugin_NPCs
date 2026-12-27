@@ -17,6 +17,7 @@
 //! - [`planets`]: those of the level, for who walks round them;
 //! - [`presets`]: NPCs ready to play;
 //! - [`probe`]: what the Navigation mode shows and tries;
+//! - [`record`]: what NPCs decided, to go through afterwards;
 //! - [`show`]: what an NPC thinks, as lines;
 //! - [`solids`]: those colliders as triangles;
 //! - [`ground`]: that ground as columns;
@@ -36,6 +37,7 @@ pub mod navigation;
 pub mod planets;
 pub mod presets;
 pub mod probe;
+pub mod record;
 pub mod route;
 pub mod scripts;
 pub mod senses;
