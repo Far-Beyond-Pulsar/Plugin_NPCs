@@ -429,6 +429,10 @@ pub fn effect_text(behavior: &Behavior, effect: &Effect) -> String {
         ),
         Does::Clear => format!("{value} is not set"),
         Does::Fill => format!("{value} is set"),
+        Does::Add => format!(
+            "{value} changes by {}",
+            effect.to.as_ref().map_or_else(|| "…".into(), json_text)
+        ),
     };
     match effect.made {
         Made::Written => what,
