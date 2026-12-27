@@ -24,6 +24,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
+use engine_backend::scene::content::content_assets;
 use glam::{DMat4, DVec3, Vec3};
 use npcs_nav::build::{self, BuildError, Solid};
 use npcs_nav::file::{self, BuiltTile};
@@ -52,8 +53,8 @@ use crate::unread::Unread;
 /// A change waits this long for the next one, so a drag is not built at
 /// every step of it.
 const SETTLE: Duration = Duration::from_millis(120);
-/// Colliders whose object shows nothing are looked at again after this, then
-/// twice as long each time: a mesh may still be loading.
+/// Colliders whose object does not show everything yet are looked at again
+/// after this, then twice as long each time: a mesh may still be loading.
 const LOOK_AGAIN: Duration = Duration::from_millis(500);
 const LONGEST_WAIT: Duration = Duration::from_secs(30);
 /// How long a game waits for them before it checks its saved tiles: one that
@@ -107,11 +108,12 @@ struct Known {
     at: DMat4,
     shown: Option<Arc<Vec<[Vec3; 3]>>>,
     /// It is made of what its object shows, and that is still to be taken, or
-    /// was nothing the last time.
+    /// was not all there the last time.
     waits: bool,
-    /// When it was read, which is when its meshes began to load at the latest.
+    /// When it was read, or its object was given another part: its meshes began
+    /// to load by then.
     since: Instant,
-    /// `None` while its object shows nothing.
+    /// `None` until its object has shown something.
     solid: Option<(Arc<Solid>, u64, DVec3, DVec3)>,
 }
 
@@ -775,6 +777,7 @@ impl NavmeshBuilder {
             if solids::shows(&known.collider) && above.contains(&known.owner) {
                 any = true;
                 known.waits = true;
+                known.since = Instant::now();
                 self.to_show.insert(instance);
             }
         }
@@ -854,6 +857,7 @@ impl NavmeshBuilder {
                     known.is_moved(&self.planets, placed);
                     known.waits = solids::shows(&known.collider);
                     if known.waits {
+                        known.since = Instant::now();
                         self.to_show.insert(instance);
                     }
                     remake.insert(instance);
@@ -916,16 +920,23 @@ impl NavmeshBuilder {
     }
 
     /// Take what the objects of the next colliders in `to_show` show, and add
-    /// these to `remake`.
+    /// these to `remake`. A house of which a mesh is still loading stays as it
+    /// is, for `LONGEST_WAIT` at most: half a house is walked through.
     fn take_shown(&mut self, world: &World, at_once: usize, remake: &mut HashSet<Entity>) {
         let mut all = std::mem::take(&mut self.to_show).into_iter();
         let mut asked = Vec::new();
         let mut wanted = HashMap::new();
+        let mut loaded = HashMap::new();
         for instance in all.by_ref().take(at_once) {
             let known = self.known.get(&instance);
             if let Some(known) = known.filter(|known| solids::shows(&known.collider)) {
-                asked.push(instance);
-                wanted.insert(known.owner, known.placed);
+                let assets = content_assets(world, known.owner);
+                let is_late = known.since.elapsed() >= LONGEST_WAIT;
+                if !assets.is_loading || is_late {
+                    asked.push((instance, assets.is_loading, is_late));
+                    wanted.insert(known.owner, known.placed);
+                    loaded.insert(known.owner, assets.loaded);
+                }
             }
         }
         self.to_show = all.collect();
@@ -937,23 +948,38 @@ impl NavmeshBuilder {
             .filter(|known| solids::shows(&known.collider))
             .map(|known| known.owner)
             .collect();
-        let shown = solids::shown(world, &owners, &wanted);
-        let shown: HashMap<Entity, Arc<Vec<[Vec3; 3]>>> = shown
-            .into_iter()
-            .map(|(owner, triangles)| (owner, Arc::new(triangles)))
-            .collect();
-        for instance in asked {
+        let mut shown = solids::shown(world, &owners, &wanted);
+        // A component takes a loaded mesh in some ticks later.
+        let is_pending = world.asset_work_pending();
+        let lacks = |owner: Entity, objects: &HashSet<Entity>| {
+            let is_missing = |&object: &Entity| {
+                !objects.contains(&object)
+                    && solids::owner_above(world, &owners, object) == Some(owner)
+            };
+            is_pending && loaded[&owner].iter().any(is_missing)
+        };
+        let taken = wanted.keys().map(|&owner| {
+            let solids::Shown { triangles, objects } = shown.remove(&owner).unwrap_or_default();
+            let triangles = (!triangles.is_empty()).then(|| Arc::new(triangles));
+            (owner, (triangles, lacks(owner, &objects)))
+        });
+        let taken: HashMap<Entity, (Option<Arc<Vec<[Vec3; 3]>>>, bool)> = taken.collect();
+        for (instance, is_loading, is_late) in asked {
             if let Some(known) = self.known.get_mut(&instance) {
-                known.shown = shown.get(&known.owner).cloned();
-                known.waits = known.shown.is_none();
+                let (triangles, lacks) = &taken[&known.owner];
+                if *lacks && !is_late {
+                    continue;
+                }
+                known.shown = triangles.clone();
+                known.waits = known.shown.is_none() || is_loading || *lacks;
                 remake.insert(instance);
             }
         }
     }
 
-    /// Say when those that show nothing yet are looked at again: twice as long
-    /// after each time, and soon when something `is_new`, whose meshes may be
-    /// there in a moment.
+    /// Say when those that do not show everything yet are looked at again: twice
+    /// as long after each time, and soon when something `is_new`, whose meshes
+    /// may be there in a moment.
     fn wait_for_meshes(&mut self, is_new: bool) {
         if !self.known.values().any(|known| known.waits) {
             self.look_again = None;

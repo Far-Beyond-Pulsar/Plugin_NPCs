@@ -214,6 +214,28 @@ pub fn placed(world: &World, owner: Entity) -> Option<DMat4> {
     ))
 }
 
+/// What the object of a collider shows, with everything under it.
+#[derive(Default)]
+pub struct Shown {
+    /// In the frame the collider is placed in, metres.
+    pub triangles: Vec<[Vec3; 3]>,
+    /// The objects that they are of.
+    pub objects: HashSet<Entity>,
+}
+
+/// The nearest of `owners` that `object` is, or is under: what the object shows
+/// is part of its collider. `None` when there is none.
+pub fn owner_above(world: &World, owners: &HashSet<Entity>, object: Entity) -> Option<Entity> {
+    let mut at = object;
+    for _ in 0..MAX_DEPTH {
+        if owners.contains(&at) {
+            return Some(at);
+        }
+        at = world.get::<Parent>(at)?.0;
+    }
+    None
+}
+
 /// The triangles each of the `wanted` among `owners` shows, with everything
 /// under it, in the frame its collider is placed in, which `wanted` says. A
 /// triangle belongs to the nearest of `owners` above it. One that shows nothing
@@ -222,21 +244,13 @@ pub fn shown(
     world: &World,
     owners: &HashSet<Entity>,
     wanted: &HashMap<Entity, DMat4>,
-) -> HashMap<Entity, Vec<[Vec3; 3]>> {
+) -> HashMap<Entity, Shown> {
     let into: HashMap<Entity, DMat4> = wanted
         .iter()
         .map(|(&owner, at)| (owner, at.inverse()))
         .collect();
-    let claimed = |mut at: Entity| {
-        for _ in 0..MAX_DEPTH {
-            if owners.contains(&at) {
-                return Some(at);
-            }
-            at = world.get::<Parent>(at)?.0;
-        }
-        None
-    };
-    let mut found: HashMap<Entity, Vec<[Vec3; 3]>> = HashMap::new();
+    let claimed = |object| owner_above(world, owners, object);
+    let mut found: HashMap<Entity, Shown> = HashMap::new();
     let mut current: Option<(Entity, Option<(Entity, DMat4)>)> = None;
     let wanted = |object| claimed(object).is_some_and(|owner| into.contains_key(&owner));
     content_triangles(world, &wanted, &mut |object, corners| {
@@ -247,6 +261,9 @@ pub fn shown(
                 Some((owner, *into.get(&owner)? * matrix))
             });
             current = Some((object, place));
+            if let Some((owner, _)) = place {
+                found.entry(owner).or_default().objects.insert(object);
+            }
         }
         if let Some((_, Some((owner, matrix)))) = current {
             let corners = corners.map(|c| {
@@ -254,7 +271,7 @@ pub fn shown(
                     .transform_point3(DVec3::new(c.x.into(), c.y.into(), c.z.into()))
                     .as_vec3()
             });
-            found.entry(owner).or_default().push(corners);
+            found.entry(owner).or_default().triangles.push(corners);
         }
         true
     });

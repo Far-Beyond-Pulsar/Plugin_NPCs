@@ -2,7 +2,8 @@ use engine_backend::scene::pick::PickRegistration;
 use engine_class_derive::{engine_class, register_world_component};
 use pulsar_scene_model::attachments::NewInstance;
 use pulsar_scene_model::components::TransformValue;
-use pulsar_scenedb::{Component, SharedChangeTracker};
+use pulsar_scenedb::handle_ledger::{HandleId, HandleLedgerRegistration};
+use pulsar_scenedb::{AssetId, Component, SharedChangeTracker};
 use pulsar_solids::absent;
 
 use super::*;
@@ -52,6 +53,35 @@ pulsar_plugins::inventory::submit! {
             }
         }),
         sub_objects: None,
+    }
+}
+
+/// Names a mesh that never loads: nothing here loads any.
+#[engine_class(
+    category = "Test",
+    default,
+    clone,
+    debug,
+    serialize,
+    deserialize,
+    no_register
+)]
+pub struct LoadingComponent {
+    #[property]
+    pub sheet: f32,
+}
+
+#[register_world_component]
+impl LoadingComponent {}
+
+fn the_mesh(_: *const (), named: &mut Vec<HandleId>) {
+    named.push(AssetId::declare("npcs-test-mesh", "never").handle());
+}
+
+pulsar_scenedb::inventory::submit! {
+    HandleLedgerRegistration {
+        component_id: pulsar_scenedb::component_id::<LoadingComponent>,
+        collect_from_value: the_mesh,
     }
 }
 
@@ -111,8 +141,12 @@ fn part_of_house(world: &mut World, house: Entity) -> Entity {
 }
 
 fn give(world: &mut World, object: Entity, sheet: Sheet) {
-    let instance = attachments::spawn_instance(world, object, NewInstance::new("Sheet"));
-    world.insert(instance.expect("the object is alive"), sheet);
+    attach(world, object, "Sheet", sheet);
+}
+
+fn attach<T: Component>(world: &mut World, object: Entity, class: &str, component: T) {
+    let instance = attachments::spawn_instance(world, object, NewInstance::new(class));
+    world.insert(instance.expect("the object is alive"), component);
 }
 
 /// What waits a while for the next change is due now.
@@ -371,6 +405,36 @@ fn a_house_has_the_parts_that_came_after_it_was_read() {
     assert!(way(&world) > 25.0, "around both");
 }
 
+/// The parts that are there first are no house to walk around, and one mesh that
+/// never comes does not leave the rest out.
+#[test]
+fn a_house_is_taken_whole_or_after_the_longest_wait() {
+    let mut world = streaming_game();
+    let house = house(&mut world, DVec3::ZERO);
+    give(&mut world, house, Sheet(-9.0, 9.0));
+    let door = part_of_house(&mut world, house);
+    attach(
+        &mut world,
+        door,
+        "LoadingComponent",
+        LoadingComponent::default(),
+    );
+    let builder = builder_of(&world);
+    // Tiles are not held back for meshes.
+    builder.lock().hold = Some(Instant::now());
+    play_on(&mut world);
+    assert!(way(&world) < 21.0, "its door is loading");
+    {
+        let mut builder = builder.lock();
+        for known in builder.known.values_mut() {
+            known.since -= LONGEST_WAIT;
+        }
+        builder.look_again = Some((Instant::now(), LOOK_AGAIN));
+    }
+    play_on(&mut world);
+    assert!(way(&world) > 25.0, "around what there is");
+}
+
 #[test]
 fn a_game_reads_a_cell_that_arrives_some_at_a_time() {
     let mut world = streaming_game();
@@ -434,6 +498,11 @@ fn an_object_shows_what_is_under_it_but_for_the_colliders_there() {
     let wanted = HashMap::from([(outer, DMat4::IDENTITY)]);
     let shown = solids::shown(&world, &owners, &wanted);
     assert_eq!(shown.len(), 1);
-    let reaches = shown[&outer].iter().flatten().map(|corner| corner.z);
+    let reaches = shown[&outer]
+        .triangles
+        .iter()
+        .flatten()
+        .map(|corner| corner.z);
     assert_eq!(reaches.fold(0.0, f32::max), 1.0);
+    assert_eq!(shown[&outer].objects, HashSet::from([outer]));
 }
