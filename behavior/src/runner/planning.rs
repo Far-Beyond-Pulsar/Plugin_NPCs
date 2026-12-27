@@ -279,7 +279,18 @@ impl Runner {
             .filter(|&at| at > now)
             .min_by(f64::total_cmp);
         if let Some(at) = next {
-            self.timer(at - now, card, Due::Retry);
+            self.retry_at(card, at);
+        }
+    }
+
+    /// Look at `card` again at `at`, unless it will be by then: a value that
+    /// changes every frame would pile timers up.
+    fn retry_at(&mut self, card: usize, at: f64) {
+        let is_set = self.timers.iter().any(|std::cmp::Reverse(timer)| {
+            timer.card == card && timer.due == Due::Retry && timer.at <= at
+        });
+        if !is_set {
+            self.timer(at - self.now, card, Due::Retry);
         }
     }
 
@@ -422,12 +433,7 @@ impl Runner {
         };
         let n = plan.way[plan.at] as usize;
         if plan.waits.is_some() {
-            let brought = spec.actions[n]
-                .effects
-                .iter()
-                .filter(|effect| effect.made == Made::Expected)
-                .all(|effect| self.is_brought(effect.slot, &effect.change));
-            if brought {
+            if self.has_brought(&spec, n) {
                 self.next_step(card, &spec, host);
             }
             return;
@@ -484,8 +490,22 @@ impl Runner {
             return;
         }
         let n = plan.way[plan.at] as usize;
+        // It may have come in the very update its time ran out.
+        if self.has_brought(&spec, n) {
+            self.next_step(card, &spec, host);
+            return;
+        }
         self.leave_out(card, &spec, n);
         self.replan(card, Replan::NotBrought, host);
+    }
+
+    /// Whether all that action `n` is expected to bring about is there.
+    fn has_brought(&self, spec: &PlanSpec, n: usize) -> bool {
+        spec.actions[n]
+            .effects
+            .iter()
+            .filter(|effect| effect.made == Made::Expected)
+            .all(|effect| self.is_brought(effect.slot, &effect.change))
     }
 
     /// Whether a goal of the Plan card `card` could be begun now.
@@ -499,7 +519,12 @@ impl Runner {
                 self.wake_when_usable(card, &spec);
                 false
             }
-            Chosen::Nothing | Chosen::TooOften => false,
+            Chosen::TooOften => {
+                // Nothing may change again, so it is asked once more by itself.
+                self.retry_at(card, self.now + 1.0);
+                false
+            }
+            Chosen::Nothing => false,
         }
     }
 

@@ -355,3 +355,22 @@ fn a_goal_nothing_reaches_says_what_is_missing() {
     let said = why::no_plan(&tree, card, why, &|bits| bits.to_string());
     assert!(said.contains("Weapon is set"), "{said}");
 }
+'
+/// An effect no goal or condition reads is still seen when it comes.
+#[test]
+fn what_is_expected_is_seen_though_nothing_else_reads_it() {
+    let mut file = guard("hoped");
+    file["memory"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "heard", "name": "Heard", "type": "yes_no", "default": false}));
+    file["nodes"]["go"]["action"]["effects"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"value": "heard", "do": "set", "to": true, "as": "expected", "within": 1.0}));
+    let mut npc = Npc::of(file);
+    npc.go(0.0);
+    npc.set("Target", INTRUDER);
+    assert_eq!(npc.end("go", true), [] as [&str; 0], "it waits");
+    assert_eq!(npc.set("Heard", Value::YesNo(true)), ["+take"]);
+}

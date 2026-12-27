@@ -301,7 +301,12 @@ pub fn build(
         let What::Plan(plan) = &card.what else {
             continue;
         };
-        for slot in plan.reads() {
+        // What a step waits to see is looked at too, though no goal reads it.
+        let expected = plan.actions.iter().flat_map(|action| &action.effects);
+        let expected = expected
+            .filter(|effect| effect.made == crate::document::Made::Expected)
+            .map(|effect| effect.slot);
+        for slot in plan.reads().into_iter().chain(expected) {
             if !tree.watched[slot].contains(&index) {
                 tree.watched[slot].push(index);
             }
