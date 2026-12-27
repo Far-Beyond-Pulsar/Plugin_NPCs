@@ -16,7 +16,9 @@ use crate::document::{
 };
 use crate::kinds::{self, Group, Holds};
 
+mod network;
 mod spec;
+pub use network::{CACHED, MethodSpec, NetworkSpec, StepSpec, TaskSpec, network};
 pub use spec::{ActionSpec, Change, EffectSpec, Fact, GoalSpec, Outcome, PlanSpec, Tried};
 
 /// What an NPC remembers, or gives a task.

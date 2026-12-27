@@ -89,6 +89,12 @@ pub const RUN_BEHAVIOR: &str = "run_behavior";
 pub const BEST_SCORE: &str = "best_score";
 /// The card that plans; its children are its actions.
 pub const PLAN: &str = "plan";
+/// The cards of a Task Network ([`crate::tree::network`]). No tree runs them
+/// yet, so [`KINDS`] does not have them.
+pub const NETWORK: &str = "network";
+pub const COMPOUND: &str = "compound";
+pub const METHOD: &str = "method";
+pub const USE: &str = "use";
 
 pub const KINDS: &[Kind] = &[
     Kind {

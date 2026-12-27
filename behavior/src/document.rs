@@ -201,6 +201,12 @@ pub struct Node {
     /// What this card gives the task's parameters, by parameter id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, Input>,
+    /// The Task a `use` card stands for; `file.behavior#id` for a shared one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of: Option<String>,
+    /// The parameters of a `compound` card, a Task of a Task Network.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub task_params: Vec<Param>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -312,6 +318,8 @@ pub enum Does {
     Clear,
     /// It will hold something, nobody knows what.
     Fill,
+    /// A whole number grows by `to`, or shrinks. Only a Task Network counts.
+    Add,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -417,7 +425,7 @@ pub struct Limits {
 }
 
 impl Limits {
-    fn is_none(&self) -> bool {
+    pub(crate) fn is_none(&self) -> bool {
         *self == Self::default()
     }
 }
