@@ -272,7 +272,7 @@ impl Memory {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{ValueType, parse, shown};
     use serde_json::json;
 
     #[core::prelude::v1::test]
