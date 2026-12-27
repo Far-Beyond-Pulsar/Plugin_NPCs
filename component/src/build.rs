@@ -13,9 +13,10 @@
 //!
 //! A level that streams brings colliders as it is played, so there those that
 //! come are followed too. Saved tiles have them already and stay; the tiles the
-//! game built itself are built again with them. A collider that leaves changes
-//! no tile, and one that play destroys does not either. A tile that is built
-//! while a collider over it is out lacks it until it is back.
+//! game built itself are built again with them. A collider that leaves the world
+//! changes no tile, whether its cell took it or play destroyed it; one that is
+//! switched off does. A tile that is built while a collider over it is out lacks
+//! it until it is back.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -66,8 +67,8 @@ const FEW: usize = 128;
 /// and in steps this large, metres: it is seldom that it has to grow.
 const ROOM: DVec3 = DVec3::new(1.0, 3.0, 1.0);
 const FIT_STEP: DVec3 = DVec3::new(32.0, 8.0, 32.0);
-/// The box is kept as f32, from its object: more than that rounds off, metres,
-/// and far less than a step.
+/// The box is kept as f32, from its object. This is more than what that rounds
+/// off, and far less than a step, metres.
 const ROUNDING: DVec3 = DVec3::splat(0.01);
 /// How far around an NPC it covers terrain, and the most it reaches from its
 /// object: what lies further is for one of its own.
@@ -1292,9 +1293,9 @@ fn make(
 /// The builder of a playing level, beside its navigation.
 struct Playing(Arc<Mutex<NavmeshBuilder>>);
 
-/// A game's frame: read the level's tiles, follow its areas and links, and
-/// the ground where it changes. A multiplayer client needs none of it: its
-/// server walks the NPCs.
+/// A game's frame: read the level's tiles, follow its areas and links, the
+/// ground where it changes, and in a level that streams the colliders that come
+/// in. A multiplayer client needs none of it: its server walks the NPCs.
 pub fn play(world: &mut World) {
     if !has_authority(world) {
         return;

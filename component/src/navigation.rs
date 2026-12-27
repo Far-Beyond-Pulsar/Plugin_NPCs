@@ -211,7 +211,8 @@ pub struct Navigation {
     /// Navmesh components with no file, or whose file brought no tile for the
     /// bodies as they are.
     bare: HashSet<Entity>,
-    /// Set by the game's tick: only the ground is followed in a playing level.
+    /// Set by the game's tick: a playing level follows the ground, and
+    /// colliders only while it streams.
     pub playing: bool,
     /// Every tile there is to read has been read and put in place.
     read: bool,
