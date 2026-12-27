@@ -7,9 +7,10 @@ use engine_backend::scene::{Name, SceneWorldExt as _, attachments};
 use glam::DVec3;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use npcs_component::navigation;
+use npcs_component::navigation::{self, Navigation};
 use npcs_component::probe::Tool;
-use npcs_component::{NavAreaComponent, NavLinkComponent, NavmeshComponent};
+use npcs_component::{NavAgentComponent, NavAreaComponent, NavLinkComponent, NavmeshComponent};
+use pulsar_scenedb::World;
 use rust_i18n::t;
 use ui::button::{Button, ButtonVariants as _};
 use ui::{ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, h_flex, v_flex};
@@ -261,6 +262,18 @@ pub fn add_navmesh(state: &mut LevelEditorState) {
     );
 }
 
+/// How fast those of body `name` walk and run: as the first of them in the
+/// level is set, or as a new one is.
+fn speeds(world: &World, navigation: &Navigation, name: &str) -> (f32, f32) {
+    let body = |name: &str| navigation.body(name).map(|body| body.name.clone());
+    let shown = body(name);
+    let mut agents = attachments::enabled_components::<NavAgentComponent>(world);
+    let own = agents.find(|(_, _, agent)| body(&agent.body) == shown);
+    let fresh = NavAgentComponent::default();
+    let agent = own.map_or(&fresh, |(_, _, agent)| agent);
+    (agent.walk_speed, agent.run_speed)
+}
+
 impl Shown {
     fn read(state: &LevelEditorState) -> Self {
         let world = state.scene.world();
@@ -315,14 +328,20 @@ impl Shown {
             Some(Ok(route)) if route.partial => {
                 Some((t!("Npcs.Navigation.NotConnected").to_string(), true))
             }
-            Some(Ok(route)) => Some((
-                t!(
+            Some(Ok(route)) => {
+                let length = t!(
                     "Npcs.Navigation.Length",
                     metres = format!("{:.1}", route.length)
-                )
-                .to_string(),
-                false,
-            )),
+                );
+                let (walks, runs) = speeds(&world, &now, &probe.body);
+                let seconds = |speed: f32| format!("{:.1}", route.seconds(speed.into()));
+                let time = t!(
+                    "Npcs.Navigation.Time",
+                    walk = seconds(walks),
+                    run = seconds(runs)
+                );
+                Some((format!("{length}\n{time}"), false))
+            }
             Some(Err(npcs_nav::PathProblem::StartOffMesh)) => {
                 Some((t!("Npcs.Navigation.StartOff").to_string(), true))
             }

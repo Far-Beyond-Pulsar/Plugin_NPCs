@@ -18,6 +18,7 @@ Npcs.Navigation.EmptyHelp: "Un navmesh cubre una caja del nivel. Sigue por sí s
 Npcs.Navigation.GoalOff: "El final no está en suelo transitable."
 Npcs.Navigation.InThisLevel: "En este nivel"
 Npcs.Navigation.Length: "%{metres} m a pie"
+Npcs.Navigation.Time: "%{walk} s andando, %{run} s corriendo"
 Npcs.Navigation.Link: "Enlace"
 Npcs.Navigation.Navmesh: "Navmesh"
 Npcs.Navigation.NotConnected: "No pueden llegar allí. Esto es lo más cerca que llegan."

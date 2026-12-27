@@ -18,6 +18,7 @@ Npcs.Navigation.EmptyHelp: "导航网格覆盖关卡中的一个盒状区域，�
 Npcs.Navigation.GoalOff: "终点不在可行走的地面上。"
 Npcs.Navigation.InThisLevel: "此关卡中"
 Npcs.Navigation.Length: "步行 %{metres} 米"
+Npcs.Navigation.Time: "步行 %{walk} 秒，奔跑 %{run} 秒"
 Npcs.Navigation.Link: "链接"
 Npcs.Navigation.Navmesh: "导航网格"
 Npcs.Navigation.NotConnected: "无法到达那里。这是能到达的最近位置。"

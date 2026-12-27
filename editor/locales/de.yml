@@ -18,6 +18,7 @@ Npcs.Navigation.EmptyHelp: "Ein Navmesh deckt einen Quader des Levels ab. Es fol
 Npcs.Navigation.GoalOff: "Das Ziel liegt nicht auf begehbarem Boden."
 Npcs.Navigation.InThisLevel: "In diesem Level"
 Npcs.Navigation.Length: "%{metres} m zu gehen"
+Npcs.Navigation.Time: "%{walk} s gehend, %{run} s laufend"
 Npcs.Navigation.Link: "Verbindung"
 Npcs.Navigation.Navmesh: "Navmesh"
 Npcs.Navigation.NotConnected: "Sie kommen nicht dorthin. Näher kommen sie nicht heran."

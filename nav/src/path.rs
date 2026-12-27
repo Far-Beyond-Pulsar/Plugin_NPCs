@@ -63,6 +63,21 @@ pub struct Path {
     pub over: Vec<PolygonId>,
 }
 
+impl Path {
+    /// How long it takes at `speed` metres a second: what is walked, and each
+    /// crossing from where it starts to where it lands, as an agent takes it.
+    /// Getting up to speed and braking are not counted.
+    pub fn seconds(&self, speed: f64) -> f64 {
+        let crossed: f64 = self
+            .points
+            .windows(2)
+            .filter(|pair| pair[0].crossing.is_some())
+            .map(|pair| pair[0].point.distance(pair[1].point))
+            .sum();
+        (self.length + crossed) / speed.max(0.01)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PathProblem {
     #[error("the start is not on walkable ground")]
@@ -463,4 +478,31 @@ fn pull(grid: &Grid, points: &mut Vec<Waypoint>, openings: &[[DVec3; 2]], end: D
         i += 1;
     }
     add(end);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_crossing_takes_time_though_it_is_not_walked() {
+        let point = |x: f64, crossing| Waypoint {
+            point: DVec3::new(x, 0.0, 0.0),
+            crossing,
+            left: 0.0,
+        };
+        let path = Path {
+            points: vec![
+                point(0.0, None),
+                point(4.0, Some(1)),
+                point(7.0, None),
+                point(9.0, None),
+            ],
+            partial: false,
+            length: 6.0,
+            over: Vec::new(),
+        };
+        assert_eq!(path.seconds(1.5), 6.0);
+        assert_eq!(path.seconds(3.0), 3.0);
+    }
 }
