@@ -1,6 +1,6 @@
 //! The open behavior: its document, its history, and every edit of it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -12,6 +12,7 @@ use npcs_behavior::cases;
 use npcs_behavior::document::{Behavior, MemoryValue, Node};
 use npcs_behavior::edit;
 use npcs_behavior::tree::{self, Problem, Value};
+use npcs_component::watch::Act;
 use plugin_editor_api::{DocumentId, History, SharedHistory, UndoEntry, UndoService};
 use ui::ActiveTheme as _;
 use ui::dock::{Panel, PanelEvent};
@@ -89,6 +90,10 @@ pub struct BehaviorEditor {
     pub(super) focus: FocusHandle,
     catalog: Arc<RwLock<Vec<CatalogEntry>>>,
     pub(super) trial: Trial,
+    /// Cards the watched NPC is held before. Of this editor, not the file.
+    pub(super) breakpoints: BTreeSet<String>,
+    /// What the watched NPC has not been told yet.
+    pub(super) acts: Vec<Act>,
     /// The behavior as it would run, when nothing stops it.
     tree: Option<Arc<tree::Tree>>,
     /// Behaviors this one runs, read for the checks.
@@ -211,6 +216,8 @@ impl BehaviorEditor {
             catalog,
             others: HashMap::new(),
             trial: Trial::default(),
+            breakpoints: BTreeSet::new(),
+            acts: Vec::new(),
             tree: None,
             framed: Framed::default(),
             watching: None,
@@ -359,6 +366,8 @@ impl BehaviorEditor {
                 bad,
                 active: self.active_cards(),
                 scores: self.active_scores(),
+                breaks: self.breakpoints.iter().cloned().collect(),
+                held: self.held_card(),
             },
         );
         let behavior = self.behavior.clone();

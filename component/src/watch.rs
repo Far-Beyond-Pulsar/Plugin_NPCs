@@ -2,6 +2,8 @@
 //! decided. The behavior editor and an assistant's tools both ask here, and
 //! the editor asks a game it started the same ([`Question`]).
 
+use npcs_behavior::document::ValueType;
+use npcs_behavior::tree::Value as Held;
 use npcs_behavior::why;
 use pulsar_scene_model::{Name, SceneWorldExt as _, attachments};
 use pulsar_scenedb::{Entity, World};
@@ -34,6 +36,9 @@ pub struct Thoughts {
     /// What each branch of a running Best Score is worth, by its id.
     #[serde(default)]
     pub scores: Vec<(String, String)>,
+    /// The id and name of the card it is held before, at a breakpoint.
+    #[serde(default)]
+    pub held: Option<(String, String)>,
     /// Its memory: ids, names and what they hold.
     pub memory: Vec<(String, String, String)>,
     /// Why it does nothing that comes first.
@@ -125,6 +130,10 @@ pub fn thoughts(world: &World, instance: Entity) -> Option<Thoughts> {
         doing: brain.branch(),
         plans: brain.plans(),
         scores: why::scores(runner),
+        held: runner.held().map(|card| {
+            let card = &tree.cards[card];
+            (card.id.clone(), card.name.clone())
+        }),
         memory: memory
             .map(|(slot, value)| {
                 let value = why::value(value, &object);
@@ -149,6 +158,96 @@ pub fn look(world: &mut World, id: &str) -> Option<Thoughts> {
     thoughts(world, instance)
 }
 
+/// What someone debugging the NPC asks of it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Debugging {
+    /// The ids of the cards to hold it before.
+    pub breakpoints: Vec<String>,
+    pub acts: Vec<Act>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Act {
+    Continue,
+    /// Start the card it is held before, and hold before the next.
+    Step,
+    /// Write a memory value of its behavior, by id, from text: nothing or
+    /// `not set` clears, an object is its id in the level.
+    Set {
+        value: String,
+        text: String,
+    },
+}
+
+/// The value `text` says, for a memory value of `value_type`.
+fn said(world: &World, value_type: ValueType, text: &str) -> Option<Held> {
+    let text = text.trim();
+    if text.is_empty() || text == "not set" {
+        return Some(Held::None);
+    }
+    match value_type {
+        ValueType::Number => text.parse().ok().map(Held::Number),
+        ValueType::Integer => text.parse().ok().map(Held::Integer),
+        ValueType::YesNo => match text {
+            "yes" | "true" => Some(Held::YesNo(true)),
+            "no" | "false" => Some(Held::YesNo(false)),
+            _ => None,
+        },
+        ValueType::Text => Some(Held::Text(text.trim_matches('"').into())),
+        ValueType::Object => world
+            .entity_for(text)
+            .map(|object| Held::Object(object.bits())),
+        ValueType::Position => {
+            let parts = text.split(',').map(|part| part.trim().parse::<f64>());
+            let parts: Vec<f64> = parts.collect::<Result<_, _>>().ok()?;
+            <[f64; 3]>::try_from(parts).ok().map(Held::Position)
+        }
+    }
+}
+
+/// [`look`], after doing what `asked` says.
+pub fn debug(world: &mut World, id: &str, asked: &Debugging) -> Option<Thoughts> {
+    let instance = find(world, id)?;
+    // Read what is to be written first: finding an object needs the world.
+    let writes = writes(world, instance, &asked.acts)?;
+    if let Some(mut brain) = world.get_mut::<Brain>(instance) {
+        brain.is_looked_at = true;
+        if let Some(runner) = &mut brain.runner {
+            let cards = runner.tree().cards.iter().enumerate();
+            let cards = cards
+                .filter(|(_, card)| asked.breakpoints.contains(&card.id))
+                .map(|(n, _)| n)
+                .collect();
+            runner.set_breakpoints(cards);
+            for (slot, value) in writes {
+                runner.set(slot, value);
+            }
+            for act in &asked.acts {
+                match act {
+                    Act::Continue => runner.resume(),
+                    Act::Step => runner.step(),
+                    Act::Set { .. } => {}
+                }
+            }
+        }
+    }
+    thoughts(world, instance)
+}
+
+/// The memory slots `acts` write, and what; nothing for an NPC with no mind.
+fn writes(world: &World, instance: Entity, acts: &[Act]) -> Option<Vec<(usize, Held)>> {
+    let brain = world.get::<Brain>(instance)?;
+    let writes = acts.iter().filter_map(|act| {
+        let Act::Set { value, text } = act else {
+            return None;
+        };
+        let memory = &brain.runner.as_ref()?.tree().memory;
+        let slot = memory.iter().position(|slot| slot.id == *value)?;
+        Some((slot, said(world, memory[slot].value_type, text)?))
+    });
+    Some(writes.collect())
+}
+
 /// The name [`Question`] is asked by, of a game in another process
 /// (`engine_backend::services::game_line`).
 pub const QUESTION: &str = "npcs.watch";
@@ -159,6 +258,8 @@ pub enum Question {
     WhoRuns { file: String, most: usize },
     /// What this one thinks, by its id ([`look`]).
     Look(String),
+    /// [`debug`], by its id.
+    Debug { id: String, asked: Debugging },
 }
 
 /// Answer a [`Question`], as its variant says.
@@ -171,6 +272,7 @@ pub fn answer(world: &mut World, question: Value) -> Result<Value, String> {
             serde_json::to_value(npcs)
         }
         Question::Look(id) => serde_json::to_value(look(world, &id)),
+        Question::Debug { id, asked } => serde_json::to_value(debug(world, &id, &asked)),
     };
     answer.map_err(|error| error.to_string())
 }

@@ -49,6 +49,10 @@ pub struct Marks {
     pub active: Vec<String>,
     /// What cards under a Best Score are worth in the watched game.
     pub scores: Vec<(String, String)>,
+    /// Cards with a breakpoint.
+    pub breaks: Vec<String>,
+    /// The card the watched NPC is held before.
+    pub held: Option<String>,
 }
 
 pub fn color(kind: &str) -> Color {
@@ -66,6 +70,11 @@ fn card(behavior: &Behavior, id: &str, node: &Node, marks: &Marks) -> NodeInstan
     let mut lines = edit::lines(behavior, node);
     if let Some((_, score)) = marks.scores.iter().find(|(card, _)| card == id) {
         lines.push(format!("score now {score}"));
+    }
+    if marks.held.as_deref() == Some(id) {
+        lines.push("● paused before this".into());
+    } else if marks.breaks.iter().any(|card| card == id) {
+        lines.push("● breakpoint".into());
     }
     for line in 1..lines.len() {
         shown.add_input_pin(format!("line_{line}"), DataType::typed(LINE));

@@ -16,6 +16,7 @@ use npcs_behavior::document::{
 use npcs_behavior::edit;
 use npcs_behavior::kinds::{self, GRAPH, Holds};
 use npcs_behavior::score;
+use npcs_component::watch::Act;
 use rust_i18n::t;
 use serde_json::{Value, json};
 use ui::button::{Button, ButtonVariants as _};
@@ -543,6 +544,7 @@ impl PropertiesPanel {
                 panel = panel.children(self.try_it(id, &editor, window, cx));
             }
         }
+        panel = panel.child(self.breakpoint(id, cx));
         if is_scored(behavior, id) {
             panel = panel.child(self.score(id, node, behavior, window, cx));
         }
@@ -554,6 +556,19 @@ impl PropertiesPanel {
             .child(self.limits(id, node, behavior, window, cx))
             .children(self.meanwhile(id, node, behavior, window, cx))
             .into_any_element()
+    }
+
+    /// The switch that holds a watched NPC before this card.
+    fn breakpoint(&self, id: &str, cx: &mut Context<Self>) -> Div {
+        let on = self
+            .editor
+            .upgrade()
+            .is_some_and(|editor| editor.read(cx).breakpoints.contains(id));
+        let card = id.to_owned();
+        let switch = self.switch(format!("{id}/break"), on, move |editor, _, cx| {
+            editor.toggle_breakpoint(&card, cx)
+        });
+        line(t!("Npcs.Behavior.Debug.Breakpoint").to_string(), switch, cx)
     }
 
     /// What a card under a Best Score is worth.
@@ -1054,6 +1069,21 @@ impl PropertiesPanel {
                 value.name = text.trim().to_owned()
             })
         });
+        // Held at a breakpoint, what it remembers can be changed.
+        let held_now = self.editor.upgrade().and_then(|editor| {
+            let editor = editor.read(cx);
+            editor.held_card()?;
+            editor.remembered(id).map(str::to_owned)
+        });
+        let held_now = held_now.map(|now| {
+            let value = id.to_owned();
+            let write: Write = Rc::new(move |editor, text, cx| {
+                let value = value.clone();
+                editor.act(Act::Set { value, text }, cx)
+            });
+            let control = self.text(&key("held"), &now, "", write, window, cx);
+            line(t!("Npcs.Behavior.Debug.Now").to_string(), control, cx)
+        });
         let name = self.text(&key("name"), &value.name, "", name, window, cx);
         let types = TYPES.map(|value_type| {
             let id = id.to_owned();
@@ -1178,6 +1208,7 @@ impl PropertiesPanel {
             });
         });
         panel
+            .children(held_now)
             .child(line(t!("Npcs.Behavior.OnEachNpc").to_string(), per_npc, cx))
             .child(
                 h_flex().pt_2().child(

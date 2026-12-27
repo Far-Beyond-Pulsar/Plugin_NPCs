@@ -169,6 +169,7 @@ pub fn say(tree: &Tree, decision: &Decision, object: &dyn Fn(u64) -> String) -> 
             }
         ),
         Did::LeftOut => format!("{} is left out for a while", card(about)),
+        Did::Paused => format!("Paused before {}", card(about)),
     }
 }
 

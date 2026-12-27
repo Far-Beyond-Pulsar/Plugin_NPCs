@@ -17,6 +17,8 @@ rust-i18n = { workspace = true }
 engine_backend = { workspace = true }
 engine_fs = { workspace = true }
 engine_state = { workspace = true }
+# Pausing and stepping play at a card breakpoint.
+pulsar_events = { workspace = true }
 graphy = { workspace = true }
 graphy-render = { path = "../../../../crates/third-party/graphy/crates/graphy-render" }
 graphy-gpui = { path = "../../../../crates/third-party/graphy/crates/graphy-gpui", features = ["gpui"] }

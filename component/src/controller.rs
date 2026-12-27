@@ -664,6 +664,8 @@ impl Brain {
             || stale
             || !self.early.is_empty()
             || self.near_changed
+            // A held NPC decides nothing, but goes on when nobody watches it.
+            || (runner.held().is_some() && (self.is_looked_at || now.clock >= self.kept_until))
             || runner.is_due(elapsed)
             || self.tasks.is_due(world, self.agent, now.clock)
         {
@@ -737,6 +739,9 @@ fn step(game: &mut Game, brain: &mut Brain, shared: &mut Behaviors, enabled: boo
         brain.kept_until = now.clock + KEPT_FOR;
     }
     runner.watch(now.clock < brain.kept_until);
+    if now.clock >= brain.kept_until {
+        runner.release();
+    }
     for (name, value) in brain.early.drain(..) {
         if let Err(error) = put(runner, &name, value) {
             tracing::warn!("{file}: {error}");

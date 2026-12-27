@@ -12,6 +12,7 @@ use crate::document::Is;
 use crate::plan::{NoPlan, Planner};
 use crate::tree::{Card, GraphRef, Inputs, Source, Test, Tree, Value, What, fit};
 
+mod debug;
 mod planning;
 mod scoring;
 use planning::Memo;
@@ -109,6 +110,8 @@ pub enum Did {
     },
     /// An action is planned without for a while.
     LeftOut,
+    /// It is held before this card, at a breakpoint or a step.
+    Paused,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -192,6 +195,7 @@ pub struct Runner {
     /// What each Plan card is about.
     memos: BTreeMap<usize, Memo>,
     planner: Planner,
+    debug: debug::Debug,
 }
 
 impl Runner {
@@ -223,6 +227,7 @@ impl Runner {
             busy: false,
             memos: BTreeMap::new(),
             planner: Planner::default(),
+            debug: Default::default(),
         }
     }
 
@@ -298,6 +303,7 @@ impl Runner {
         if !self.tree.cards.is_empty() {
             self.halt(0, host);
         }
+        self.forget_held();
         self.work.clear();
         self.timers.clear();
     }
@@ -308,6 +314,9 @@ impl Runner {
         let Some(top) = self.states.first() else {
             return false;
         };
+        if self.held().is_some() {
+            return false;
+        }
         let timer = self.timers.peek();
         !top.active
             || !self.changed.is_empty()
@@ -318,6 +327,10 @@ impl Runner {
 
     /// Go on for `seconds`.
     pub fn update(&mut self, seconds: f64, host: &mut dyn Host) {
+        // Held, its time stands still too.
+        if self.held().is_some() {
+            return;
+        }
         self.now += seconds;
         if self.tree.cards.is_empty() {
             return;
@@ -334,7 +347,7 @@ impl Runner {
                 self.settle(&mut steps, host);
             }
             while let Some(&Reverse(timer)) = self.timers.peek() {
-                if timer.at > self.now || steps >= STEPS {
+                if timer.at > self.now || steps >= STEPS || self.held().is_some() {
                     break;
                 }
                 self.timers.pop();
@@ -365,6 +378,9 @@ impl Runner {
     /// Do what there is to do, and what that leads to.
     fn settle(&mut self, steps: &mut usize, host: &mut dyn Host) {
         loop {
+            if self.held().is_some() {
+                return;
+            }
             while let Some(slot) = self.changed.pop() {
                 let tree = self.tree.clone();
                 for &card in &tree.watched[slot] {
@@ -635,6 +651,9 @@ impl Runner {
         if refused.is_some() || !cool {
             self.note(card, Did::Skip { condition: refused });
             self.skipped(card);
+            return;
+        }
+        if self.holds_at(card) {
             return;
         }
         if let Some(seconds) = this.limits.time_limit {
