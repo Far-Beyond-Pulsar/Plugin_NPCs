@@ -2,6 +2,7 @@
 //!
 //! - [`components`]: the navmesh, area and link components;
 //! - [`agent`]: walking an object along the navmesh;
+//! - [`attitudes`]: how the teams take each other;
 //! - [`controller`]: running a behavior on an NPC, with its [`tasks`], the
 //!   files it is read from ([`behaviors`]) and their graphs ([`scripts`]);
 //! - [`group`]: many NPCs from one;
@@ -25,6 +26,7 @@
 //! This crate registers nothing: the plugin's root (`npcs_plugin`) does.
 
 pub mod agent;
+pub mod attitudes;
 pub mod behaviors;
 pub mod budget;
 pub mod build;
@@ -47,6 +49,7 @@ pub mod types;
 pub mod watch;
 
 pub use agent::NavAgentComponent;
+pub use attitudes::AttitudesComponent;
 pub use components::{NavAreaComponent, NavLinkComponent, NavmeshComponent};
 pub use controller::AiControllerComponent;
 pub use group::NpcGroupComponent;

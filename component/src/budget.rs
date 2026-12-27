@@ -87,7 +87,9 @@ pub fn register(config: &'static ConfigManager) {
 }
 
 fn schema() -> NamespaceSchema {
-    NamespaceSchema::new("NPCs", "What NPCs may cost").setting(
+    NamespaceSchema::new("NPCs", "What NPCs may cost, and how teams take each other")
+        .setting(crate::attitudes::SETTING, crate::attitudes::schema())
+        .setting(
         FRAME_MS,
         SchemaEntry::new(
             "The most milliseconds of a frame that NPCs may take. They take less where few are \
