@@ -474,6 +474,7 @@ pub fn think(world: &mut World, scripts: &mut dyn ScriptHost, seconds: f32) {
         frame: shared.frame,
         revision: shared.revision(),
     };
+    shared.costs.frame(now.clock, now.frame);
     if world.query::<&AiControllerComponent>().count() != world.query::<&Brain>().count() {
         let all = world.query::<&AiControllerComponent>();
         let new = all.map(|(instance, _)| instance);
@@ -487,8 +488,11 @@ pub fn think(world: &mut World, scripts: &mut dyn ScriptHost, seconds: f32) {
     seek(world, &mut shared.near, now.clock);
     let list = who_is_due(world, &now);
     let (started, time) = (Instant::now(), Part::Deciding.time());
-    for (index, due) in list.into_iter().enumerate() {
+    for (index, due) in list.iter().enumerate() {
         if index % AT_LEAST == 0 && index > 0 && started.elapsed() > time {
+            for left in &list[index..] {
+                shared.costs.waits(left.instance, now.clock, now.frame);
+            }
             break;
         }
         let Some(mut held) = world.get_mut::<Brain>(due.instance) else {
@@ -502,13 +506,26 @@ pub fn think(world: &mut World, scripts: &mut dyn ScriptHost, seconds: f32) {
             instance: due.instance,
             owner: due.owner,
         };
+        let took = Instant::now();
         step(&mut game, &mut brain, &mut shared, due.enabled, &now);
+        let (took, file) = (took.elapsed(), &brain.file);
+        if brain.runner.is_some() {
+            shared.costs.decided(due.instance, file, now.clock, took);
+        }
         // A task may have asked for something of its own NPC meanwhile.
         if let Some(mut held) = world.get_mut::<Brain>(due.instance) {
             brain.early.append(&mut held.early);
             *held = brain;
         }
     }
+}
+
+/// What deciding cost of late ([`Costs::lines`](crate::costs::Costs::lines)).
+pub(crate) fn cost_lines(world: &World, instance: Entity) -> Vec<String> {
+    let here = world.query::<&BehaviorsHere>().next();
+    here.map_or_else(Vec::new, |(_, here)| {
+        here.0.lock().costs.lines(instance, Part::Deciding.time())
+    })
 }
 
 /// Look for what the `nearest` sense of NPCs is to find, whose turn it is. It

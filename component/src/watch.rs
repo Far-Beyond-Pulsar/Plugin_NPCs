@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::AiControllerComponent;
-use crate::controller::Brain;
+use crate::controller::{self, Brain};
 
 /// An NPC with a behavior, and the component that runs it.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,6 +33,10 @@ pub struct Thoughts {
     pub plans: Vec<String>,
     /// Its memory: ids, names and what they hold.
     pub memory: Vec<(String, String, String)>,
+    /// What deciding cost in the last second: this NPC and the behaviors
+    /// ([`crate::costs`]).
+    #[serde(default)]
+    pub costs: Vec<String>,
     /// Why it does nothing that comes first.
     pub not_yet: Vec<String>,
     /// What it decided since it is looked at ([`look`]): when, by its own
@@ -121,6 +125,7 @@ pub fn thoughts(world: &World, instance: Entity) -> Option<Thoughts> {
         cards: active.map(|(_, card)| card.id.clone()).collect(),
         doing: brain.branch(),
         plans: brain.plans(),
+        costs: controller::cost_lines(world, instance),
         memory: memory
             .map(|(slot, value)| {
                 let value = why::value(value, &object);

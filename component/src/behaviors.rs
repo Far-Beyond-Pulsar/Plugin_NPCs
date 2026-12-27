@@ -12,6 +12,7 @@ use npcs_behavior::document::Behavior;
 use npcs_behavior::tree::{self, Tree};
 use parking_lot::Mutex;
 
+use crate::costs::Costs;
 use crate::scripts::{self, Module};
 use crate::senses::nearest;
 
@@ -48,6 +49,8 @@ pub struct Behaviors {
     pub frame: u64,
     /// The objects the `nearest` sense chooses among.
     pub near: nearest::Index,
+    /// What deciding costs.
+    pub costs: Costs,
 }
 
 impl Behaviors {

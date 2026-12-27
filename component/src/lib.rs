@@ -10,6 +10,7 @@
 //! - [`spots`]: good places to go;
 //! - [`types`]: the project's bodies and kinds of ground (`.navtypes`);
 //! - [`budget`]: how long all of this may take of a frame;
+//! - [`costs`]: what each behavior and NPC takes of it;
 //! - [`navigation`]: a level's navmeshes, found in the `World` with
 //!   [`navigation::of`] and kept matching its areas and links;
 //! - [`build`]: keeps the tiles matching the level's colliders while it is
@@ -31,6 +32,7 @@ pub mod budget;
 pub mod build;
 pub mod components;
 pub mod controller;
+pub mod costs;
 pub mod ground;
 pub mod group;
 pub mod navigation;
