@@ -44,7 +44,8 @@ fn size(thoughts: &Thoughts) -> usize {
         .map(|(a, b, c)| a.len() + b.len() + c.len() + 72)
         .chain(thoughts.decided.iter().map(|(_, said)| said.len() + 32))
         .chain(thoughts.cards.iter().map(|card| card.len() + 24))
-        .chain(thoughts.plans.iter().map(|plan| plan.len() + 24));
+        .chain(thoughts.plans.iter().map(|plan| plan.len() + 24))
+        .chain(thoughts.planning.iter().map(|line| line.len() + 24));
     std::mem::size_of::<Frame>() + thoughts.doing.len() + text.sum::<usize>()
 }
 

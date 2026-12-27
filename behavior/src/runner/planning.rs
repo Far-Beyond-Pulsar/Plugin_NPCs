@@ -173,6 +173,7 @@ impl Runner {
                 let wants = spec.goals[goal].wants;
                 found = planner.plan(&spec.search, wants, state, usable, &costs);
             });
+            host.planned(planner.expanded);
             let memo = self.memo(card, spec);
             match found {
                 Ok(way) => {
@@ -258,6 +259,7 @@ impl Runner {
             return;
         };
         self.note(card, Did::Replanned { cause });
+        host.replanned();
         for action in &spec.actions {
             self.halt(action.card, host);
         }
@@ -377,6 +379,7 @@ impl Runner {
                     cause: Replan::Higher,
                 },
             );
+            host.replanned();
             for action in &spec.actions {
                 self.halt(action.card, host);
             }

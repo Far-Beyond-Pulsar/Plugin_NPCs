@@ -1,6 +1,7 @@
 //! What a behavior's tasks do in the level.
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use engine_backend::scene::game_hooks::ScriptHost;
 use glam::{DMat4, DVec3};
@@ -18,6 +19,7 @@ use pulsar_world_registry::{component_id_for_class, queue_component_event};
 use crate::activity;
 use crate::agent::{self, Goal, NavAgentComponent, Status, Trip};
 use crate::controller::{self, AiControllerComponent, BEHAVIOR_EVENT};
+use crate::costs::Planning;
 use crate::planets::{Ups, turn_to};
 use crate::query;
 use crate::route::PatrolRouteComponent;
@@ -71,6 +73,10 @@ pub struct Tasks {
     home: Option<DMat4>,
     /// What its choices of a place are made from.
     seed: u64,
+    /// What its Plan cards searched and have not told yet, and how long its
+    /// last search took.
+    planning: Planning,
+    searched_for: Duration,
 }
 
 impl Tasks {
@@ -91,6 +97,10 @@ impl Tasks {
         if let Some(mut controller) = controller {
             controller.began_at = self.home.map(|home| home.to_cols_array());
         }
+    }
+
+    pub(crate) fn take_planning(&mut self) -> Planning {
+        std::mem::take(&mut self.planning)
     }
 
     pub fn host<'a, 'g>(&'a mut self, game: &'a mut Game<'g>) -> Playing<'a, 'g> {
@@ -658,7 +668,20 @@ impl Host for Playing<'_, '_> {
 
     fn search(&mut self, search: &mut dyn FnMut()) {
         profiling::profile_scope!("NPCs::Planning");
+        let began = Instant::now();
         search();
+        self.tasks.searched_for = began.elapsed();
+    }
+
+    fn planned(&mut self, states: usize) {
+        let planning = &mut self.tasks.planning;
+        planning.searches += 1;
+        planning.states += states;
+        planning.time += self.tasks.searched_for;
+    }
+
+    fn replanned(&mut self) {
+        self.tasks.planning.replans += 1;
     }
 
     fn ask(&mut self, graph: &GraphRef, given: &Given) -> bool {

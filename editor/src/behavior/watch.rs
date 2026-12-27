@@ -417,6 +417,12 @@ impl BehaviorEditor {
                         .iter()
                         .map(|plan| div().text_xs().child(plan.clone())),
                 )
+                .children(
+                    thoughts
+                        .planning
+                        .iter()
+                        .map(|cost| div().text_xs().text_color(muted).child(cost.clone())),
+                )
                 .when_some(thoughts.problem.clone(), |list, problem| {
                     list.child(div().text_xs().text_color(theme.danger).child(problem))
                 })

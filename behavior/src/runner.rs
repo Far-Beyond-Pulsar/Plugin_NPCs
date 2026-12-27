@@ -62,6 +62,10 @@ pub trait Host {
     fn search(&mut self, search: &mut dyn FnMut()) {
         search();
     }
+    /// The search just run was a Plan card's and looked into `states` states.
+    fn planned(&mut self, _states: usize) {}
+    /// A Plan card gives up the plan it carries out for another.
+    fn replanned(&mut self) {}
     /// Metres from the NPC to an object or a position; nothing for another
     /// value, or where nobody can tell.
     fn distance(&self, _to: &Value) -> Option<f64> {

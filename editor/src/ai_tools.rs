@@ -64,6 +64,7 @@ pub fn npc_why(ctx: &ToolContext, id: String) -> Result<Value> {
     Ok(json!({
         "doing": thoughts.doing,
         "plans": thoughts.plans,
+        "planning": thoughts.planning,
         "cards": thoughts.cards,
         "memory": memory.collect::<serde_json::Map<_, _>>(),
         "not_yet": thoughts.not_yet,

@@ -32,8 +32,9 @@ use serde_json::Value as Json;
 
 use crate::agent::{is_own, show_to_players};
 use crate::behaviors::{Behaviors, Outcome};
-use crate::budget::Part;
+use crate::budget::{self, Part};
 use crate::claims;
+use crate::costs::Planning;
 use crate::navigation;
 use crate::senses::{self, nearest};
 use crate::squad;
@@ -515,9 +516,14 @@ pub fn think(world: &mut World, scripts: &mut dyn ScriptHost, seconds: f32) {
         };
         let took = Instant::now();
         step(&mut game, &mut brain, &mut shared, due.enabled, &now);
-        let (took, file) = (took.elapsed(), &brain.file);
+        let took = took.elapsed();
+        let planning = brain.tasks.take_planning();
+        let file = &brain.file;
         if brain.runner.is_some() {
             shared.costs.decided(due.instance, file, now.clock, took);
+            if planning != Planning::default() {
+                shared.costs.planned(due.instance, file, planning);
+            }
         }
         // A task may have asked for something of its own NPC meanwhile.
         if let Some(mut held) = world.get_mut::<Brain>(due.instance) {
@@ -532,6 +538,18 @@ pub(crate) fn cost_lines(world: &World, instance: Entity) -> Vec<String> {
     let here = world.query::<&BehaviorsHere>().next();
     here.map_or_else(Vec::new, |(_, here)| {
         here.0.lock().costs.lines(instance, Part::Deciding.time())
+    })
+}
+
+/// What planning cost of late ([`Costs::planning_lines`]); `plans` says
+/// `instance` has a Plan card.
+///
+/// [`Costs::planning_lines`]: crate::costs::Costs::planning_lines
+pub(crate) fn planning_lines(world: &World, instance: Entity, plans: bool) -> Vec<String> {
+    let here = world.query::<&BehaviorsHere>().next();
+    here.map_or_else(Vec::new, |(_, here)| {
+        let whole = budget::whole_frame();
+        here.0.lock().costs.planning_lines(instance, plans, whole)
     })
 }
 

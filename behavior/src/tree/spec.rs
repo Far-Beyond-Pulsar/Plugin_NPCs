@@ -97,6 +97,18 @@ impl ActionSpec {
     }
 }
 
+/// What one action of a Plan card can lead to, each with the facts it is
+/// about, as bits.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Leads {
+    /// The other actions that need something this one makes hold.
+    pub actions: Vec<(usize, u64)>,
+    /// The goals that want something it makes hold.
+    pub goals: Vec<(usize, u64)>,
+    /// What it needs that no other action makes hold.
+    pub from_world: u64,
+}
+
 /// A Plan card. Its actions are its children, in the same order.
 #[derive(Clone, Debug, Default)]
 pub struct PlanSpec {
@@ -138,6 +150,33 @@ impl PlanSpec {
                 .total_cmp(&self.priority(a, memory))
         });
         goals
+    }
+
+    /// Which action can lead to which, one entry an action. It is read from
+    /// what they need and change, whatever memory holds now; condition graphs
+    /// are not seen.
+    pub fn leads(&self) -> Vec<Leads> {
+        let shared = |to: u64, made: u64| (to & made != 0).then_some(to & made);
+        self.search
+            .iter()
+            .enumerate()
+            .map(|(n, action)| {
+                let others = self.search.iter().enumerate().filter(|&(m, _)| m != n);
+                let made = others.clone().fold(0, |all, (_, other)| all | other.adds);
+                Leads {
+                    actions: others
+                        .filter_map(|(m, other)| Some((m, shared(other.needs, action.adds)?)))
+                        .collect(),
+                    goals: self
+                        .goals
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(g, goal)| Some((g, shared(goal.wants, action.adds)?)))
+                        .collect(),
+                    from_world: action.needs & !made,
+                }
+            })
+            .collect()
     }
 
     /// Every memory value it reads.

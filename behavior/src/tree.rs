@@ -20,7 +20,7 @@ use crate::library;
 mod network;
 mod spec;
 pub use network::{CACHED, Found, MethodSpec, NetworkSpec, StepSpec, TaskSpec, network};
-pub use spec::{ActionSpec, Change, EffectSpec, Fact, GoalSpec, Outcome, PlanSpec, Tried};
+pub use spec::{ActionSpec, Change, EffectSpec, Fact, GoalSpec, Leads, Outcome, PlanSpec, Tried};
 
 /// What an NPC remembers, or gives a task.
 #[derive(Clone, Debug, Default, PartialEq)]

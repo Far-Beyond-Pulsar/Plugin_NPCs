@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use npcs_behavior::document::ValueType;
-use npcs_behavior::tree::Value as Held;
+use npcs_behavior::tree::{Value as Held, What};
 use npcs_behavior::why;
 use pulsar_scene_model::{Name, SceneWorldExt as _, attachments};
 use pulsar_scenedb::{Entity, World};
@@ -47,6 +47,10 @@ pub struct Thoughts {
     /// ([`crate::costs`]).
     #[serde(default)]
     pub costs: Vec<String>,
+    /// What planning cost in the last second: this NPC and each NPC of the
+    /// behaviors that planned.
+    #[serde(default)]
+    pub planning: Vec<String>,
     /// Why it does nothing that comes first.
     pub not_yet: Vec<String>,
     /// What it decided since it is looked at ([`look`]): when, by its own
@@ -150,6 +154,11 @@ fn thoughts_after(world: &World, instance: Entity, noted: u64) -> Option<Thought
             (card.id.clone(), card.name.clone())
         }),
         costs: controller::cost_lines(world, instance),
+        planning: controller::planning_lines(
+            world,
+            instance,
+            (tree.cards.iter()).any(|card| matches!(card.what, What::Plan(_))),
+        ),
         memory: memory
             .map(|(slot, value)| {
                 let value = why::value(value, &object);

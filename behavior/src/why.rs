@@ -58,22 +58,26 @@ fn goal_name(tree: &Tree, card: usize, goal: usize) -> &str {
     }
 }
 
+/// The facts in `bits` of the Plan card `card`, each in words.
+pub fn facts(tree: &Tree, card: usize, bits: u64, object: &dyn Fn(u64) -> String) -> Vec<String> {
+    let What::Plan(plan) = &tree.cards[card].what else {
+        return Vec::new();
+    };
+    plan.facts
+        .iter()
+        .enumerate()
+        .filter(|(n, _)| bits & (1 << n) != 0)
+        .map(|(_, fact)| comparison(tree, fact.slot, fact.is, &fact.than, object))
+        .collect()
+}
+
 /// Why a search of the Plan card `card` found no plan.
 pub fn no_plan(tree: &Tree, card: usize, why: NoPlan, object: &dyn Fn(u64) -> String) -> String {
     match why {
-        NoPlan::Missing(facts) => {
-            let What::Plan(plan) = &tree.cards[card].what else {
-                return String::new();
-            };
-            let missing: Vec<String> = plan
-                .facts
-                .iter()
-                .enumerate()
-                .filter(|(n, _)| facts & (1 << n) != 0)
-                .map(|(_, fact)| comparison(tree, fact.slot, fact.is, &fact.than, object))
-                .collect();
-            format!("nothing brings about that {}", missing.join(" and "))
-        }
+        NoPlan::Missing(missing) => format!(
+            "nothing brings about that {}",
+            facts(tree, card, missing, object).join(" and ")
+        ),
         NoPlan::NoOrder => "no order of its actions gets there".into(),
         NoPlan::TooWide => "there are too many orders to try".into(),
         NoPlan::TooLong => format!("it would take more than {} steps", crate::plan::STEPS),
