@@ -9,14 +9,19 @@ use std::collections::{BTreeMap, BinaryHeap, VecDeque};
 use std::sync::Arc;
 
 use crate::document::Is;
+use crate::htn;
 use crate::plan::{NoPlan, Planner};
 use crate::tree::{Card, GraphRef, Inputs, Source, Test, Tree, Value, What, fit};
 
 mod debug;
+mod network;
 mod planning;
 mod scoring;
+mod steps;
+pub use network::NetworkPlan;
 use planning::Memo;
-pub use planning::{LEFT_OUT, Plan, Replan, SEARCHES};
+pub use planning::{Plan, Replan};
+pub use steps::{LEFT_OUT, SEARCHES};
 
 /// Cards one NPC may start or end in one update.
 pub const STEPS: usize = 256;
@@ -108,6 +113,14 @@ pub enum Did {
     Replanned {
         cause: Replan,
     },
+    /// A Task Network made a plan.
+    Decomposed {
+        steps: usize,
+    },
+    /// It found none.
+    NoWay {
+        why: htn::NoPlan,
+    },
     /// An action is planned without for a while.
     LeftOut,
     /// It is held before this card, at a breakpoint or a step.
@@ -196,6 +209,8 @@ pub struct Runner {
     busy: bool,
     /// What each Plan card is about.
     memos: BTreeMap<usize, Memo>,
+    /// What each Task Network card is about.
+    networks: BTreeMap<usize, network::Memo>,
     planner: Planner,
     debug: debug::Debug,
 }
@@ -229,6 +244,7 @@ impl Runner {
             noted: 0,
             busy: false,
             memos: BTreeMap::new(),
+            networks: BTreeMap::new(),
             planner: Planner::default(),
             debug: Default::default(),
         }
@@ -413,7 +429,13 @@ impl Runner {
             match work {
                 Work::Start(card) => self.start(card, host),
                 Work::End(card, ok) => self.end(card, ok, host),
+                Work::Stepped(plan, action, ok) if self.is_network(plan) => {
+                    self.network_step_ended(plan, action, ok, host);
+                }
                 Work::Stepped(plan, action, ok) => self.step_ended(plan, action, ok, host),
+                Work::Refused(plan, _) if self.is_network(plan) => {
+                    self.network_step_refused(plan, host);
+                }
                 Work::Refused(plan, _) => self.step_refused(plan, host),
             }
         }
@@ -469,6 +491,7 @@ impl Runner {
                 }
                 self.timer(*every, card, Due::Side(index));
             }
+            Due::Expected if self.is_network(card) => self.network_expected_by_now(card, host),
             Due::Expected => self.expected_by_now(card, host),
             Due::Cooled | Due::Ask | Due::Retry => {}
         }
@@ -540,6 +563,7 @@ impl Runner {
         let refused = self.refused(card, host);
         let plan = match &this.what {
             What::Plan(plan) => Some(plan.takes_over),
+            What::Network { takes_over, .. } => Some(*takes_over),
             _ => None,
         };
         if self.states[card].active {
@@ -548,6 +572,8 @@ impl Runner {
                 self.states[card].held = false;
                 self.halt(card, host);
                 self.skipped(card);
+            } else if matches!(this.what, What::Network { .. }) {
+                self.network_looks(card, host);
             } else if plan.is_some() {
                 self.plan_looks(card, host);
             } else if matches!(this.what, What::BestScore { .. }) {
@@ -562,7 +588,13 @@ impl Runner {
         });
         let holds = refused.is_none()
             && self.is_cool(card)
-            && (plan != Some(true) || under && self.can_plan(card, host));
+            && (plan != Some(true)
+                || under
+                    && if self.is_network(card) {
+                        self.can_decompose(card, host)
+                    } else {
+                        self.can_plan(card, host)
+                    });
         let held = std::mem::replace(&mut self.states[card].held, holds);
         let takes_over = this
             .tests
@@ -613,10 +645,12 @@ impl Runner {
     /// skipped too; a branch that cannot run is no answer for a Selector.
     fn skipped(&mut self, card: usize) {
         let this = &self.tree.cards[card];
-        if let Some(plan) = this
-            .parent
-            .filter(|&parent| matches!(self.tree.cards[parent].what, What::Plan(_)))
-        {
+        if let Some(plan) = this.parent.filter(|&parent| {
+            matches!(
+                self.tree.cards[parent].what,
+                What::Plan(_) | What::Network { .. }
+            )
+        }) {
             self.work.push(Work::Refused(plan, card));
             return;
         }
@@ -642,6 +676,9 @@ impl Runner {
         }
         if matches!(self.tree.cards[card].what, What::Plan(_)) {
             self.plan_left(card);
+        }
+        if self.is_network(card) {
+            self.network_left(card);
         }
         if let Some(seconds) = cooldown.filter(|&seconds| seconds > 0.0) {
             self.states[card].cool = self.now + seconds;
@@ -696,6 +733,7 @@ impl Runner {
                 None => self.work.push(Work::End(card, false)),
             },
             What::Plan(_) => self.plan_anew(card, host),
+            What::Network { .. } => self.decompose_anew(card, host),
             What::BestScore { .. } => self.run_best(card, host),
             What::Together { .. } => {
                 if this.children.is_empty() {
@@ -810,7 +848,9 @@ impl Runner {
         };
         let branches = &tree.cards[parent].children;
         match tree.cards[parent].what {
-            What::Plan(_) => self.work.push(Work::Stepped(parent, card, ok)),
+            What::Plan(_) | What::Network { .. } => {
+                self.work.push(Work::Stepped(parent, card, ok));
+            }
             What::Selector | What::Sequence => {
                 let selector = matches!(tree.cards[parent].what, What::Selector);
                 let next = self.states[parent].child + 1;

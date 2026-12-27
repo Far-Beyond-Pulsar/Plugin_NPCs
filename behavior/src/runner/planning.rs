@@ -1,17 +1,11 @@
 //! How a Plan card runs: choosing a goal, taking its actions in turn and
 //! planning again when the world is not as the plan has it.
 
-use super::{Did, Due, Host, Runner, Test, Value, What, Work};
+use super::steps::{Book, LEFT_OUT};
+use super::{Did, Due, Host, Runner, Test, What, Work};
 use crate::document::Made;
 use crate::plan::{self, NoPlan};
-use crate::tree::{Change, PlanSpec};
-
-/// Seconds an action that failed is planned without.
-pub const LEFT_OUT: f64 = 5.0;
-/// Searches one NPC may make for a card in a second.
-pub const SEARCHES: usize = 4;
-/// Seconds a card rests that had to search more often than that.
-const RESTS: f64 = 5.0;
+use crate::tree::PlanSpec;
 
 /// Why a plan was made anew.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,14 +43,10 @@ pub struct Plan {
 #[derive(Clone, Debug)]
 pub(super) struct Memo {
     plan: Option<Plan>,
-    /// Until when each action is planned without.
-    left_out: [f64; plan::ACTIONS],
-    searched: [f64; SEARCHES],
+    book: Book,
     /// The state and usable actions of a goal's last failed search, and why
     /// it failed.
     failed: Vec<Option<(u64, u32, NoPlan)>>,
-    /// Values written for as long as the plan lasts.
-    scoped: Vec<usize>,
     /// What was found when asking whether the card could begin, so that
     /// beginning does not search again: when, from what, and the plan.
     ready: Option<(f64, u64, u32, usize, Vec<u8>)>,
@@ -66,23 +56,10 @@ impl Memo {
     fn new(spec: &PlanSpec) -> Self {
         Self {
             plan: None,
-            left_out: [0.0; plan::ACTIONS],
-            searched: [f64::NEG_INFINITY; SEARCHES],
+            book: Book::default(),
             failed: vec![None; spec.goals.len()],
-            scoped: Vec::new(),
             ready: None,
         }
-    }
-
-    /// Note a search at `now`; false when there have been too many.
-    fn may_search(&mut self, now: f64) -> bool {
-        let oldest = &mut self.searched[0];
-        if now - *oldest < 1.0 {
-            return false;
-        }
-        *oldest = now;
-        self.searched.rotate_left(1);
-        true
     }
 }
 
@@ -122,7 +99,7 @@ impl Runner {
     /// The actions that may be planned with now.
     fn usable(&mut self, card: usize, spec: &PlanSpec, host: &mut dyn Host) -> u32 {
         let now = self.now;
-        let left_out = self.memo(card, spec).left_out;
+        let left_out = self.memo(card, spec).book.left_out;
         let tree = self.tree.clone();
         let mut usable = 0;
         for (n, action) in spec.actions.iter().enumerate() {
@@ -182,7 +159,7 @@ impl Runner {
         if goals.iter().all(|&goal| known(memo, goal)) {
             return Chosen::NoWay;
         }
-        if !memo.may_search(now) {
+        if !memo.book.may_search(now) {
             return Chosen::TooOften;
         }
         let costs = self.costs(spec, host);
@@ -217,10 +194,8 @@ impl Runner {
         let Some(memo) = self.memos.get_mut(&card) else {
             return;
         };
-        for slot in std::mem::take(&mut memo.scoped) {
-            let default = self.tree.memory[slot].default.clone();
-            self.set(slot, default);
-        }
+        let scoped = std::mem::take(&mut memo.book.scoped);
+        self.set_back(scoped);
     }
 
     /// Choose a goal and begin on it, or end the card.
@@ -239,13 +214,7 @@ impl Runner {
                 self.wake_when_usable(card, &spec);
                 self.work.push(Work::End(card, false));
             }
-            Chosen::TooOften => {
-                self.note(card, Did::TooBusy);
-                self.states[card].cool = self.now + RESTS;
-                self.states[card].held = false;
-                self.timer(RESTS, card, Due::Cooled);
-                self.work.push(Work::End(card, false));
-            }
+            Chosen::TooOften => self.rest_from_searching(card),
         }
     }
 
@@ -270,7 +239,7 @@ impl Runner {
     /// resting comes back, which changes no memory value.
     fn wake_when_usable(&mut self, card: usize, spec: &PlanSpec) {
         let now = self.now;
-        let left_out = self.memo(card, spec).left_out;
+        let left_out = self.memo(card, spec).book.left_out;
         let next = spec
             .actions
             .iter()
@@ -280,17 +249,6 @@ impl Runner {
             .min_by(f64::total_cmp);
         if let Some(at) = next {
             self.retry_at(card, at);
-        }
-    }
-
-    /// Look at `card` again at `at`, unless it will be by then: a value that
-    /// changes every frame would pile timers up.
-    fn retry_at(&mut self, card: usize, at: f64) {
-        let is_set = self.timers.iter().any(|std::cmp::Reverse(timer)| {
-            timer.card == card && timer.due == Due::Retry && timer.at <= at
-        });
-        if !is_set {
-            self.timer(at - self.now, card, Due::Retry);
         }
     }
 
@@ -332,26 +290,9 @@ impl Runner {
             self.replan(card, Replan::Failed, host);
             return;
         }
-        let mut waits: Option<f64> = None;
-        for effect in &spec.actions[n].effects {
-            match effect.made {
-                Made::Written => {
-                    if let Change::To(value) = &effect.change {
-                        if effect.until_plan_ends {
-                            self.memo(card, &spec).scoped.push(effect.slot);
-                        }
-                        self.set(effect.slot, value.clone());
-                    }
-                }
-                Made::Expected => {
-                    if !self.is_brought(effect.slot, &effect.change) {
-                        let longest = waits.unwrap_or(0.0).max(effect.within);
-                        waits = Some(longest);
-                    }
-                }
-                Made::Hoped => {}
-            }
-        }
+        let mut scoped = std::mem::take(&mut self.memo(card, &spec).book.scoped);
+        let waits = self.write_effects(&spec.actions[n].effects, &mut scoped);
+        self.memo(card, &spec).book.scoped = scoped;
         let now = self.now;
         match waits {
             Some(seconds) => {
@@ -366,18 +307,8 @@ impl Runner {
 
     fn leave_out(&mut self, card: usize, spec: &PlanSpec, n: usize) {
         let until = self.now + LEFT_OUT;
-        self.memo(card, spec).left_out[n] = until;
+        self.memo(card, spec).book.left_out[n] = until;
         self.note(spec.actions[n].card, Did::LeftOut);
-    }
-
-    fn is_brought(&self, slot: usize, change: &Change) -> bool {
-        match change {
-            Change::To(Value::None) => !self.memory[slot].is_set(),
-            Change::To(value) => {
-                Test::compare(crate::document::Is::Equal, &self.memory[slot], value)
-            }
-            Change::Fill => self.memory[slot].is_set(),
-        }
     }
 
     /// On to the step after the one that is done.
@@ -400,11 +331,11 @@ impl Runner {
                 .effects
                 .iter()
                 .any(|effect| effect.made == Made::Hoped);
-            let left_out = self.memo(card, spec).left_out[n] > self.now;
+            let left_out = self.memo(card, spec).book.left_out[n] > self.now;
             // A try that took no time counts as a search, or one that never
             // reaches its goal would be taken without end.
             let now = self.now;
-            if is_hoped && plan.began == now && !self.memo(card, spec).may_search(now) {
+            if is_hoped && plan.began == now && !self.memo(card, spec).book.may_search(now) {
                 self.leave_out(card, spec, n);
                 self.replan(card, Replan::NotReached, host);
                 return;
@@ -433,7 +364,7 @@ impl Runner {
         };
         let n = plan.way[plan.at] as usize;
         if plan.waits.is_some() {
-            if self.has_brought(&spec, n) {
+            if self.all_brought(&spec.actions[n].effects) {
                 self.next_step(card, &spec, host);
             }
             return;
@@ -491,21 +422,12 @@ impl Runner {
         }
         let n = plan.way[plan.at] as usize;
         // It may have come in the very update its time ran out.
-        if self.has_brought(&spec, n) {
+        if self.all_brought(&spec.actions[n].effects) {
             self.next_step(card, &spec, host);
             return;
         }
         self.leave_out(card, &spec, n);
         self.replan(card, Replan::NotBrought, host);
-    }
-
-    /// Whether all that action `n` is expected to bring about is there.
-    fn has_brought(&self, spec: &PlanSpec, n: usize) -> bool {
-        spec.actions[n]
-            .effects
-            .iter()
-            .filter(|effect| effect.made == Made::Expected)
-            .all(|effect| self.is_brought(effect.slot, &effect.change))
     }
 
     /// Whether a goal of the Plan card `card` could be begun now.

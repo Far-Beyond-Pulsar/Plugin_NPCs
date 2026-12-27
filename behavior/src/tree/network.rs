@@ -12,7 +12,7 @@ use super::{
 };
 use crate::document::{
     Behavior, Condition, Does, EXPECTED_WITHIN, Effect, FromMemory, GraphKind, Input, Is, Keep,
-    Made, Node, OnChange, Param, ValueType,
+    Limits, Made, Node, OnChange, Param, ValueType,
 };
 use crate::htn::{self, COMPARISONS, COUNTERS, METHODS, Part, STEP_CARDS, TASKS};
 use crate::kinds;
@@ -46,13 +46,17 @@ pub struct StepSpec {
     /// The task graph a `graph` step runs.
     pub graph: Option<GraphRef>,
     pub graphs: Vec<(GraphRef, Inputs)>,
+    pub limits: Limits,
+    /// Task graphs run now and then for as long as it does, and how often.
+    pub meanwhile: Vec<(GraphRef, Inputs, f64)>,
     /// What it changes, but for what it adds.
     pub effects: Vec<EffectSpec>,
     /// Whole numbers it adds to when it succeeds, by slot.
     pub adds: Vec<(usize, i64)>,
 }
 
-type Found = Arc<Result<htn::Way, htn::NoPlan>>;
+/// What a search came to, as the plans kept hold it.
+pub type Found = Arc<Result<htn::Way, htn::NoPlan>>;
 
 /// The plans found, by what they were searched from.
 #[derive(Debug, Default)]
@@ -111,12 +115,27 @@ impl NetworkSpec {
 
     /// The plan from `memory`, and whether it had to be searched for.
     pub fn plan(&self, memory: &[Value], usable: htn::Usable) -> (Found, bool) {
-        let key = (self.state(memory), usable);
+        let state = self.state(memory);
+        match self.kept(&state, usable) {
+            Some(found) => (found, false),
+            None => (self.search_from(state, usable), true),
+        }
+    }
+
+    /// The plan already found from `state`.
+    pub fn kept(&self, state: &htn::State, usable: htn::Usable) -> Option<Found> {
+        let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.plans.get(&(state.clone(), usable)).cloned()
+    }
+
+    /// Search from `state` and keep what is found.
+    pub fn search_from(&self, state: htn::State, usable: htn::Usable) -> Found {
+        let found = Arc::new(htn::decompose(&self.search, &state, usable, None));
+        let key = (state, usable);
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(found) = cache.plans.get(&key) {
-            return (found.clone(), false);
+            return found.clone();
         }
-        let found = Arc::new(htn::decompose(&self.search, &key.0, usable, None));
         if cache.order.len() == CACHED
             && let Some(oldest) = cache.order.pop_front()
         {
@@ -124,7 +143,23 @@ impl NetworkSpec {
         }
         cache.order.push_back(key.clone());
         cache.plans.insert(key, found.clone());
-        (found, true)
+        found
+    }
+
+    /// The slots a search and the rest of a plan read.
+    pub fn reads(&self) -> BTreeSet<usize> {
+        let slot = |from: &Source| match from {
+            Source::Slot(slot) => Some(*slot),
+            Source::Fixed(_) => None,
+        };
+        let facts = self.facts.iter();
+        facts
+            .clone()
+            .map(|fact| fact.slot)
+            .chain(facts.filter_map(|fact| slot(&fact.than)))
+            .chain(self.operands.iter().filter_map(slot))
+            .chain(self.counters.iter().copied())
+            .collect()
     }
 
     /// The plan from `memory` with every method looked at on the way. Nothing
@@ -155,27 +190,49 @@ pub fn network(
         problems: Vec::new(),
         open,
         files: vec![name.to_owned()],
+        under_networks: HashSet::new(),
     };
     let slots = building.remember(behavior, "");
-    let mut laying = Laying {
-        building,
-        slots,
-        files: vec![(name.to_owned(), behavior.clone())],
-        instances: Vec::new(),
-        methods: Vec::new(),
-        steps: Vec::new(),
-        lists: Vec::new(),
+    let file = File {
+        behavior,
+        slots: &slots,
+        prefix: "",
     };
-    laying.lay_out(card);
-    let mut spec = laying.number();
-    let Laying { mut building, .. } = laying;
-    let mut seen = HashSet::new();
-    building
-        .problems
-        .retain(|problem| seen.insert((problem.node.clone(), problem.message.clone())));
+    let mut spec = building.network(&file, card);
     spec.memory = std::mem::take(&mut building.tree.memory);
     let stands = building.problems.iter().all(|problem| problem.harmless);
     (stands.then_some(spec), building.problems)
+}
+
+impl Building<'_> {
+    /// Lay out the Task Network card `card` of `file` for the search, against
+    /// the memory laid out so far. Its `memory` is left empty.
+    pub(super) fn network(&mut self, file: &File, card: &str) -> NetworkSpec {
+        let name = self.files.last().cloned().unwrap_or_default();
+        // Graphs of a shared Task are found in its file, which sets this.
+        let files = self.files.clone();
+        let from = self.problems.len();
+        let mut laying = Laying {
+            building: &mut *self,
+            slots: file.slots.clone(),
+            prefix: file.prefix.to_owned(),
+            files: vec![(name, file.behavior.clone())],
+            instances: Vec::new(),
+            methods: Vec::new(),
+            steps: Vec::new(),
+            lists: Vec::new(),
+        };
+        laying.lay_out(card);
+        let spec = laying.number();
+        self.files = files;
+        let mut seen = HashSet::new();
+        for problem in self.problems.split_off(from) {
+            if seen.insert((problem.node.clone(), problem.message.clone())) {
+                self.problems.push(problem);
+            }
+        }
+        spec
+    }
 }
 
 /// What a parameter stands for: a memory value of the network's behavior, or a
@@ -214,14 +271,18 @@ struct RawStep {
     kind: String,
     inputs: Inputs,
     graph: Option<GraphRef>,
+    limits: Limits,
+    meanwhile: Vec<(GraphRef, Inputs, f64)>,
     effects: Vec<EffectSpec>,
     adds: Vec<(usize, i64)>,
 }
 
-struct Laying<'a> {
-    building: Building<'a>,
+struct Laying<'b, 'a> {
+    building: &'b mut Building<'a>,
     /// The memory of the network's behavior, by id.
     slots: HashMap<String, usize>,
+    /// Before the ids of its cards, for a behavior that another runs.
+    prefix: String,
     /// The behavior, then each a shared Task is in.
     files: Vec<(String, Behavior)>,
     instances: Vec<Instance>,
@@ -231,15 +292,17 @@ struct Laying<'a> {
     lists: Vec<(TaskSpec, Vec<u8>)>,
 }
 
-impl Laying<'_> {
+impl Laying<'_, '_> {
     fn problem(&mut self, node: &str, message: impl Into<String>) {
         self.building.problem(Some(node), message);
     }
 
     fn lay_out(&mut self, card: &str) {
+        let full = format!("{}{card}", self.prefix);
         let Some(node) = self.files[0].1.nodes.get(card).cloned() else {
-            return self.problem(card, "the card is gone");
+            return self.problem(&full, "the card is gone");
         };
+        let card = full.as_str();
         if node.kind != kinds::NETWORK {
             return self.problem(card, "this card is no Task Network");
         }
@@ -260,7 +323,8 @@ impl Laying<'_> {
                 .iter()
                 .any(|it| it.file == 0 && it.task == *id);
             if !used {
-                self.building.warn(id, "nothing uses this Task");
+                let id = format!("{}{id}", self.prefix);
+                self.building.warn(&id, "nothing uses this Task");
             }
         }
     }
@@ -398,9 +462,9 @@ impl Laying<'_> {
         let (file, task, args, via) = (it.file, it.task.clone(), it.args.clone(), it.via.clone());
         let node = self.files[file].1.nodes[&task].clone();
         let prefix = if file == 0 {
-            String::new()
+            self.prefix.clone()
         } else {
-            format!("{}#", self.files[file].0)
+            format!("{}{}#", self.prefix, self.files[file].0)
         };
         let scope = Scope {
             file,
@@ -650,6 +714,12 @@ impl Laying<'_> {
         .unwrap_or_default()
         .to_owned();
         let raw = self.conditions(scope, node, full, name);
+        let mut beside = node.meanwhile.clone();
+        for side in &mut beside {
+            for input in side.params.values_mut() {
+                *input = self.resolve(scope, input, full)?;
+            }
+        }
 
         let behavior = &self.files[scope.file].1;
         let file = File {
@@ -670,11 +740,23 @@ impl Laying<'_> {
             }
         }
 
+        let mut meanwhile = Vec::new();
+        for side in &beside {
+            if let Some((found, given)) =
+                self.building
+                    .graph(&file, full, &side.task, &side.params, GraphKind::Task)
+            {
+                meanwhile.push((found, given, side.every.max(0.05)));
+            }
+        }
+
         let mut step = RawStep {
             raw,
             kind: node.kind.clone(),
             inputs,
             graph,
+            limits: node.limits.clone(),
+            meanwhile,
             effects: Vec::new(),
             adds: Vec::new(),
         };
@@ -855,6 +937,8 @@ impl Laying<'_> {
                 inputs: step.inputs,
                 graph: step.graph,
                 graphs: step.raw.graphs,
+                limits: step.limits,
+                meanwhile: step.meanwhile,
                 effects: step.effects,
                 adds: step.adds,
             });

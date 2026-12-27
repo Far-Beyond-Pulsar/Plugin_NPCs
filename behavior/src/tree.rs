@@ -19,7 +19,7 @@ use crate::library;
 
 mod network;
 mod spec;
-pub use network::{CACHED, MethodSpec, NetworkSpec, StepSpec, TaskSpec, network};
+pub use network::{CACHED, Found, MethodSpec, NetworkSpec, StepSpec, TaskSpec, network};
 pub use spec::{ActionSpec, Change, EffectSpec, Fact, GoalSpec, Outcome, PlanSpec, Tried};
 
 /// What an NPC remembers, or gives a task.
@@ -172,6 +172,12 @@ pub enum What {
     },
     /// A Plan card: its children are its actions.
     Plan(std::sync::Arc<PlanSpec>),
+    /// A Task Network card: its children are its steps, one for each step of
+    /// [`NetworkSpec::steps`], in that order.
+    Network {
+        spec: std::sync::Arc<NetworkSpec>,
+        takes_over: bool,
+    },
     /// Something the game does.
     Task,
     Graph(GraphRef),
@@ -231,12 +237,17 @@ impl Tree {
     /// Whether a plan writes this value for as long as it lasts, so that it
     /// is not to be remembered beyond that.
     pub fn is_for_a_plan(&self, slot: usize) -> bool {
-        self.cards.iter().any(|card| {
-            let What::Plan(plan) = &card.what else {
-                return false;
-            };
-            let mut effects = plan.actions.iter().flat_map(|action| &action.effects);
-            effects.any(|effect| effect.slot == slot && effect.until_plan_ends)
+        let kept = |effect: &EffectSpec| effect.slot == slot && effect.until_plan_ends;
+        self.cards.iter().any(|card| match &card.what {
+            What::Plan(plan) => plan
+                .actions
+                .iter()
+                .flat_map(|action| &action.effects)
+                .any(kept),
+            What::Network { spec, .. } => {
+                spec.steps.iter().flat_map(|step| &step.effects).any(kept)
+            }
+            _ => false,
         })
     }
 }
@@ -257,6 +268,7 @@ pub fn build(
         problems: Vec::new(),
         open,
         files: vec![name.to_owned()],
+        under_networks: HashSet::new(),
     };
     let slots = building.remember(behavior, "");
     building.tree.own = building.tree.memory.len();
@@ -279,6 +291,7 @@ pub fn build(
                 .iter()
                 .filter_map(|problem| problem.node.clone()),
         )
+        .chain(building.under_networks.iter().cloned())
         .collect();
     for id in behavior.nodes.keys().filter(|id| !laid_out.contains(*id)) {
         building.warn(id, "nothing leads to this card, so it never runs");
@@ -333,6 +346,20 @@ pub fn build(
         }
     }
     for (index, card) in tree.cards.iter().enumerate() {
+        let What::Network { spec, .. } = &card.what else {
+            continue;
+        };
+        let expected = spec.steps.iter().flat_map(|step| &step.effects);
+        let expected = expected
+            .filter(|effect| effect.made == crate::document::Made::Expected)
+            .map(|effect| effect.slot);
+        for slot in spec.reads().into_iter().chain(expected) {
+            if !tree.watched[slot].contains(&index) {
+                tree.watched[slot].push(index);
+            }
+        }
+    }
+    for (index, card) in tree.cards.iter().enumerate() {
         let What::Plan(plan) = &card.what else {
             continue;
         };
@@ -363,6 +390,8 @@ struct Building<'a> {
     open: &'a dyn Fn(&str) -> Option<Behavior>,
     /// The behaviors being laid out, outermost first.
     files: Vec<String>,
+    /// The cards a Task Network holds, which are not laid out one by one.
+    under_networks: HashSet<String>,
 }
 
 impl Building<'_> {
@@ -520,7 +549,14 @@ impl Building<'_> {
             }
         }
         above.push(full.clone());
-        if kind.is_some_and(|kind| kind.group == Group::Order) {
+        if matches!(
+            node.kind.as_str(),
+            kinds::COMPOUND | kinds::METHOD | kinds::USE
+        ) {
+            self.problem(Some(&full), "it belongs inside a Task Network");
+        } else if node.kind == kinds::NETWORK {
+            // Its steps are laid out from what the search knows of them.
+        } else if kind.is_some_and(|kind| kind.group == Group::Order) {
             if node.children.is_empty() {
                 self.warn(&full, "it has no branches, so it always fails");
             }
@@ -603,12 +639,73 @@ impl Building<'_> {
                 .inner(file, node, &full, index, above)
                 .unwrap_or(What::Task),
             kinds::PLAN => self.plan(file, node, &full, index),
+            kinds::NETWORK => self.steps(file, id, node, index),
             _ => What::Task,
         };
         above.pop();
         self.tree.cards[index].what = what;
         self.tree.cards[index].end = self.tree.cards.len();
         Some(index)
+    }
+
+    /// The Task Network card `index`, `id` in its file, with its steps as its
+    /// children.
+    fn steps(&mut self, file: &File, id: &str, node: &Node, index: usize) -> What {
+        let takes_over = !matches!(
+            node.settings.get("takes_over"),
+            Some(Input::Fixed(Json::String(no))) if no == "no"
+        );
+        let mut under = node.children.clone();
+        while let Some(card) = under.pop() {
+            if !self.under_networks.insert(format!("{}{card}", file.prefix)) {
+                continue;
+            }
+            if let Some(node) = file.behavior.nodes.get(&card) {
+                under.extend(node.children.iter().cloned());
+            }
+        }
+        let spec = self.network(file, id);
+        for step in &spec.steps {
+            let child = self.tree.cards.len();
+            let written = step.inputs.iter().find_map(|(id, from)| match from {
+                Source::Slot(slot) if id == "value" => Some(*slot),
+                _ => None,
+            });
+            let what = match (step.kind.as_str(), &step.graph) {
+                (_, Some(graph)) => What::Graph(graph.clone()),
+                ("wait", _) => What::Wait,
+                ("set_value" | "clear_value", _) => {
+                    written.map_or(What::Task, |slot| What::SetValue { slot })
+                }
+                _ => What::Task,
+            };
+            let graphs = step.graphs.iter().map(|(graph, params)| {
+                let test = Test::Graph {
+                    graph: graph.clone(),
+                    params: params.clone(),
+                };
+                (test, OnChange::Nothing)
+            });
+            self.tree.cards.push(Card {
+                id: step.card.clone(),
+                name: step.name.clone(),
+                kind: step.kind.clone(),
+                what,
+                parent: Some(index),
+                children: Vec::new(),
+                end: child + 1,
+                inputs: step.inputs.clone(),
+                tests: graphs.collect(),
+                limits: step.limits.clone(),
+                meanwhile: step.meanwhile.clone(),
+                score: None,
+            });
+            self.tree.cards[index].children.push(child);
+        }
+        What::Network {
+            spec: std::sync::Arc::new(spec),
+            takes_over,
+        }
     }
 
     fn settings(&mut self, file: &File, node: &Node, full: &str) -> Inputs {

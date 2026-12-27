@@ -187,6 +187,11 @@ pub fn behavior_format() -> Result<Value> {
                 near?: { value: <object or position memory id>, per_metre?: 0.1 }, effects: [{ value: \
                 <memory id>, do: set | clear | fill, to?, as: written | expected | hoped, within?: s, \
                 keep?: memory | plan }] }. Its conditions are what the action needs",
+            "network": "a card of kind network has Tasks (kind compound, with task_params?) as children, \
+                the first where planning starts. A Task's children are methods (kind method, with conditions), \
+                tried from the first. A method's children are steps: task cards with conditions and \
+                action: { effects } (do may also be add, with a whole number), or a card of kind use with \
+                of: <Task id, or file.behavior#id> and params: by task parameter id",
             "cases": "tests: [{ id, name?, values?: { <memory id>: value }, cards?: [ids of the cards \
                 expected to run], plan?: [ids of the planned actions] }]",
             "score": "a child of a card of kind best_score has score: { value: <a setting>, curve?: \

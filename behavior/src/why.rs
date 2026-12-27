@@ -2,6 +2,7 @@
 
 use crate::document::Is;
 use crate::edit::number;
+use crate::htn;
 use crate::plan::NoPlan;
 use crate::runner::{Decision, Did, Replan, Runner};
 use crate::tree::{Source, Test, Tree, Value, What};
@@ -79,6 +80,16 @@ pub fn no_plan(tree: &Tree, card: usize, why: NoPlan, object: &dyn Fn(u64) -> St
     }
 }
 
+/// Why a search of a Task Network found no plan.
+pub fn no_way(why: htn::NoPlan) -> String {
+    match why {
+        htn::NoPlan::NoWay => "no way through its methods fits".into(),
+        htn::NoPlan::TooMany => format!("there are more than {} methods to try", htn::ENTERED),
+        htn::NoPlan::TooLong => format!("it would take more than {} steps", htn::STEPS),
+        htn::NoPlan::TooDeep => format!("its Tasks go more than {} deep", htn::DEPTH),
+    }
+}
+
 /// What each branch of a running Best Score card is worth, by its id.
 pub fn scores(runner: &Runner) -> Vec<(String, String)> {
     let tree = runner.tree();
@@ -93,32 +104,47 @@ pub fn scores(runner: &Runner) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The plans being carried out, a line each: the goal and the actions, the
-/// one being taken in brackets.
+/// The names of a plan's steps, the one being taken in brackets.
+fn in_order<'a>(names: impl Iterator<Item = &'a str>, at: usize) -> String {
+    let steps: Vec<String> = names
+        .enumerate()
+        .map(|(n, name)| {
+            if n == at {
+                format!("[{name}]")
+            } else {
+                name.to_owned()
+            }
+        })
+        .collect();
+    steps.join(" > ")
+}
+
+/// The plans being carried out, a line each: the goal or the card and the
+/// steps.
 pub fn plans(runner: &Runner) -> Vec<String> {
     let tree = runner.tree();
     let cards = 0..tree.cards.len();
     cards
         .filter_map(|card| {
+            if let Some(plan) = runner.network_plan_of(card) {
+                let children = &tree.cards[card].children;
+                let names = plan
+                    .way
+                    .iter()
+                    .map(|&n| tree.cards[children[usize::from(n)]].name.as_str());
+                let steps = in_order(names, plan.at);
+                return Some(format!("{}: {steps}", tree.cards[card].name));
+            }
             let (What::Plan(spec), Some(plan)) = (&tree.cards[card].what, runner.plan_of(card))
             else {
                 return None;
             };
-            let steps: Vec<String> = plan
+            let names = plan
                 .way
                 .iter()
-                .enumerate()
-                .map(|(at, &n)| {
-                    let name = &tree.cards[spec.actions[n as usize].card].name;
-                    if at == plan.at {
-                        format!("[{name}]")
-                    } else {
-                        name.clone()
-                    }
-                })
-                .collect();
+                .map(|&n| tree.cards[spec.actions[n as usize].card].name.as_str());
             let goal = &spec.goals[plan.goal].name;
-            Some(format!("{goal}: {}", steps.join(" > ")))
+            Some(format!("{goal}: {}", in_order(names, plan.at)))
         })
         .collect()
 }
@@ -168,6 +194,8 @@ pub fn say(tree: &Tree, decision: &Decision, object: &dyn Fn(u64) -> String) -> 
                 Replan::NotReached => "the goal still does not hold",
             }
         ),
+        Did::Decomposed { steps } => format!("{}: a plan of {steps} steps", card(about)),
+        Did::NoWay { why } => format!("{}: no plan, {}", card(about), no_way(why)),
         Did::LeftOut => format!("{} is left out for a while", card(about)),
         Did::Paused => format!("Paused before {}", card(about)),
     }
