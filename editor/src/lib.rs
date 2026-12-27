@@ -11,6 +11,7 @@ pub mod ai_tools;
 pub mod behavior;
 pub mod create;
 pub mod mode;
+mod npc_memory;
 pub mod overlay;
 pub mod panel;
 pub mod types;

@@ -2,6 +2,7 @@
 //!
 //! - [`components`]: the navmesh, area and link components;
 //! - [`activity`]: spots to use, and [`claims`] on them and others;
+//! - [`adjust`]: dragging senses and routes on the level;
 //! - [`agent`]: walking an object along the navmesh;
 //! - [`attitudes`]: how the teams take each other;
 //! - [`controller`]: running a behavior on an NPC, with its [`tasks`], the
@@ -16,6 +17,7 @@
 //! - [`squad`]: NPCs that act together;
 //! - [`types`]: the project's bodies and kinds of ground (`.navtypes`);
 //! - [`budget`]: how long all of this may take of a frame;
+//! - [`costs`]: what each behavior and NPC takes of it;
 //! - [`navigation`]: a level's navmeshes, found in the `World` with
 //!   [`navigation::of`] and kept matching its areas and links;
 //! - [`build`]: keeps the tiles matching the level's colliders while it is
@@ -27,11 +29,13 @@
 //! - [`show`]: what an NPC thinks, as lines;
 //! - [`solids`]: those colliders as triangles;
 //! - [`ground`]: that ground as columns;
+//! - [`unread`]: colliders that are no ground, for the Problems panel;
 //! - [`watch`]: what one NPC thinks and why, in words.
 //!
 //! This crate registers nothing: the plugin's root (`npcs_plugin`) does.
 
 pub mod activity;
+pub mod adjust;
 pub mod agent;
 pub mod attitudes;
 pub mod behaviors;
@@ -40,6 +44,7 @@ pub mod build;
 pub mod claims;
 pub mod components;
 pub mod controller;
+pub mod costs;
 pub mod ground;
 pub mod group;
 pub mod navigation;
@@ -59,6 +64,7 @@ pub mod spots;
 pub mod squad;
 pub mod tasks;
 pub mod types;
+pub mod unread;
 pub mod watch;
 
 pub use activity::ActivitySpotComponent;

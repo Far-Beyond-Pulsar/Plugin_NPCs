@@ -28,6 +28,7 @@ use ui::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 use ui_common::asset_picker::{AssetPickedEvent, AssetPicker, AssetQuery};
 
 use super::editor::{BehaviorEditor, Selected};
+use super::library;
 use super::memory::{TYPES, sense_title, type_title};
 use super::view::watch;
 
@@ -129,6 +130,14 @@ fn shown(value: &Value) -> String {
         Value::Bool(yes) => if *yes { "yes" } else { "no" }.into(),
         Value::Null | Value::Object(_) => String::new(),
     }
+}
+
+/// A graph of another behavior, as a menu names it.
+fn of_library(task: &TaskGraph, named: &str) -> String {
+    let file = npcs_behavior::library::split(named).map_or(named, |(file, _)| file);
+    let file = file.rsplit('/').next().unwrap_or(file);
+    let file = file.trim_end_matches(".behavior");
+    format!("{file}: {}", task.name)
 }
 
 impl PropertiesPanel {
@@ -516,10 +525,11 @@ impl PropertiesPanel {
             };
             settings = settings.child(line(field.title, control, cx));
         }
+        let library = library::current();
         if let Some(task) = node
             .task
             .as_deref()
-            .and_then(|task| behavior.task(task))
+            .and_then(|task| library.task(behavior, task))
             .filter(|_| node.kind == GRAPH)
         {
             any |= !task.params.is_empty();
@@ -622,6 +632,12 @@ impl PropertiesPanel {
         })
     }
 
+    /// The file of the behavior being edited, as cards name files.
+    fn own(&self, cx: &App) -> String {
+        let editor = self.editor.upgrade();
+        editor.map_or_else(String::new, |editor| editor.read(cx).own())
+    }
+
     /// The parameters a card gives a task graph.
     #[expect(clippy::too_many_arguments)]
     fn params(
@@ -672,6 +688,8 @@ impl PropertiesPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let library = library::current();
+        let own = self.own(cx);
         let theme = cx.theme().clone();
         let mut panel = section(t!("Npcs.Behavior.RunsOnlyIf").to_string(), cx);
         for (index, condition) in node.conditions.iter().enumerate() {
@@ -701,6 +719,16 @@ impl PropertiesPanel {
                     (condition.value, condition.graph) = (None, Some(graph.clone()))
                 });
                 subjects.push((task.name.clone(), change(self, pick)));
+            }
+            for (named, task) in library.others(&own) {
+                if task.kind != GraphKind::Condition {
+                    continue;
+                }
+                let label = of_library(task, &named);
+                let pick = Rc::new(move |condition: &mut Condition| {
+                    (condition.value, condition.graph) = (None, Some(named.clone()))
+                });
+                subjects.push((label, change(self, pick)));
             }
             let value = condition
                 .value
@@ -775,7 +803,7 @@ impl PropertiesPanel {
             } else if let Some(task) = condition
                 .graph
                 .as_deref()
-                .and_then(|graph| behavior.task(graph))
+                .and_then(|graph| library.task(behavior, graph))
             {
                 let params = params_of(move |node| {
                     node.conditions
@@ -948,10 +976,18 @@ impl PropertiesPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let tasks: Vec<&TaskGraph> = behavior
-            .tasks
-            .iter()
-            .filter(|task| task.kind == GraphKind::Task)
+        let library = library::current();
+        let own = self.own(cx);
+        let mine = behavior.tasks.iter();
+        let mine = mine.map(|task| (task.id.clone(), task.name.clone(), task.kind));
+        let theirs = library.others(&own);
+        let theirs = theirs.map(|(id, task)| {
+            let name = of_library(task, &id);
+            (id, name, task.kind)
+        });
+        let tasks: Vec<(String, String, GraphKind)> = mine
+            .chain(theirs)
+            .filter(|(.., kind)| *kind == GraphKind::Task)
             .collect();
         if tasks.is_empty() && node.meanwhile.is_empty() {
             return None;
@@ -959,17 +995,17 @@ impl PropertiesPanel {
         let mut panel = section(t!("Npcs.Behavior.Meanwhile").to_string(), cx);
         for (index, beside) in node.meanwhile.iter().enumerate() {
             let field = format!("meanwhile/{index}");
-            let options = tasks.iter().map(|task| {
-                let to = task.id.clone();
+            let options = tasks.iter().map(|(task, name, _)| {
+                let to = task.clone();
                 let choose = self.on_card(id, &field, move |node| {
                     if let Some(beside) = node.meanwhile.get_mut(index) {
                         beside.task = to.clone();
                     }
                 });
-                (task.name.clone(), choose)
+                (name.clone(), choose)
             });
             let options = options.collect();
-            let task = behavior.task(&beside.task);
+            let task = library.task(behavior, &beside.task);
             let label = task.map_or_else(
                 || t!("Npcs.Behavior.Choose").to_string(),
                 |task| task.name.clone(),
@@ -1031,7 +1067,7 @@ impl PropertiesPanel {
                 }
             }
         }
-        if let Some(first) = tasks.first().map(|task| task.id.clone()) {
+        if let Some(first) = tasks.first().map(|(id, ..)| id.clone()) {
             let new = move |node: &mut Node| {
                 node.meanwhile.push(Meanwhile {
                     task: first.clone(),

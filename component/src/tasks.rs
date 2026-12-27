@@ -427,18 +427,40 @@ fn call(
     game: &mut Game,
     class: &str,
     method: &str,
+    args: Vec<Box<dyn std::any::Any>>,
+) -> Result<Answer, Refused> {
+    call_on(game.world, game.owner, class, method, args)
+}
+
+/// Call `method` of the component of `class` that `owner` has.
+fn call_on(
+    world: &mut World,
+    owner: Entity,
+    class: &str,
+    method: &str,
     mut args: Vec<Box<dyn std::any::Any>>,
 ) -> Result<Answer, Refused> {
-    let instance = attachments::instances(game.world, game.owner)
+    let instance = attachments::instances(world, owner)
         .into_iter()
         .find(|&instance| {
-            attachments::meta(game.world, instance).is_some_and(|meta| meta.class_name == class)
+            attachments::meta(world, instance).is_some_and(|meta| meta.class_name == class)
         })
         .ok_or_else(|| format!("the NPC has no {class}"))?;
     let id = component_id_for_class(class).ok_or_else(|| format!("there is no {class} here"))?;
-    game.world
+    world
         .call_component_method(instance, id, method, &mut args)
         .map_err(|error| error.to_string())
+}
+
+/// Play `montage` on the animation of `owner`.
+pub(crate) fn play_montage(
+    world: &mut World,
+    owner: Entity,
+    montage: String,
+) -> Result<Answer, Refused> {
+    let args: Vec<Box<dyn std::any::Any>> =
+        vec![Box::new(montage), Box::new(1.0f32), Box::new(String::new())];
+    call_on(world, owner, ANIMATION, "anim_play_montage", args)
 }
 
 /// The game as the tree sees it while it decides.
@@ -557,12 +579,7 @@ impl Playing<'_, '_> {
                 let Some(Value::Text(montage)) = field(given, "montage") else {
                     return Err("it has no montage".into());
                 };
-                let args: Vec<Box<dyn std::any::Any>> = vec![
-                    Box::new(montage.clone()),
-                    Box::new(1.0f32),
-                    Box::new(String::new()),
-                ];
-                let handle = call(game, ANIMATION, "anim_play_montage", args)?;
+                let handle = play_montage(game.world, game.owner, montage.clone())?;
                 Doing::Montage(
                     handle
                         .and_then(|handle| handle.downcast::<i64>().ok())

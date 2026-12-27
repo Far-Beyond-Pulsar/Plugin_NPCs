@@ -39,6 +39,7 @@ use crate::ground::{Ground, Reader};
 use crate::navigation::{self, Built, Covered, For, ForBody, Navigation, NavigationHere, touches};
 use crate::planets::Planets;
 use crate::solids::{self, COLLIDER, Hash};
+use crate::unread::Unread;
 
 /// A change waits this long for the next one, so a drag is not built at
 /// every step of it.
@@ -196,6 +197,8 @@ pub struct NavmeshBuilder {
     cursors: Vec<ChangeCursor>,
     revision: u64,
     known: HashMap<Entity, Known>,
+    /// Colliders that are no ground for naming a mesh file.
+    unread: Unread,
     /// Colliders to read again, and objects whose triangles may differ.
     changed: HashSet<Entity>,
     reshown: HashSet<Entity>,
@@ -628,7 +631,10 @@ impl NavmeshBuilder {
                     2 => {
                         let class = attachments::meta(world, change.entity)
                             .map(|meta| meta.class_name.as_str());
-                        if self.known.contains_key(&change.entity) || class == Some(COLLIDER) {
+                        if self.known.contains_key(&change.entity)
+                            || self.unread.contains(change.entity)
+                            || class == Some(COLLIDER)
+                        {
                             any = true;
                             self.changed.insert(change.entity);
                         }
@@ -672,7 +678,10 @@ impl NavmeshBuilder {
                 self.cursors.push(world.open_change_cursor_id(component));
             }
         }
-        self.changed = colliders(world).chain(self.known.keys().copied()).collect();
+        self.changed = colliders(world)
+            .chain(self.known.keys().copied())
+            .chain(self.unread.instances())
+            .collect();
         self.reshown.clear();
         self.due = Some(Instant::now());
     }
@@ -684,6 +693,9 @@ impl NavmeshBuilder {
         let mut touched = Vec::new();
         let mut remake: HashSet<Entity> = HashSet::new();
         for instance in std::mem::take(&mut self.changed) {
+            // A game's author has no panel to read it in.
+            #[cfg(feature = "editor")]
+            self.unread.set(instance, solids::unread(world, instance));
             let now = world
                 .is_alive(instance)
                 .then(|| solids::read(world, instance))
@@ -716,6 +728,7 @@ impl NavmeshBuilder {
                 ),
             }
         }
+        self.unread.publish();
         // What stands on an object that moved moves; what is made from one
         // under it changes shape.
         let moved = std::mem::take(&mut self.reshown);

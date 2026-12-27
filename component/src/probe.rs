@@ -20,6 +20,8 @@ pub enum Tool {
     BlockArea,
     PaintGround,
     AddLink,
+    /// Drag what the selected NPC is set to: see [`crate::adjust`].
+    Adjust,
 }
 
 #[derive(Default)]

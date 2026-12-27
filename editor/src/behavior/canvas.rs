@@ -21,6 +21,7 @@ use graphy_render::{PinShape, PinSide};
 use npcs_behavior::document::{Behavior, GraphKind, Node};
 use npcs_behavior::edit::{self, Seen};
 use npcs_behavior::kinds::{self, GRAPH, Group};
+use npcs_behavior::library::Library;
 use serde_json::{Value, json};
 
 /// Where the tree begins. It is no card and cannot be deleted.
@@ -206,7 +207,7 @@ pub fn picked(definition: &str) -> Node {
 }
 
 /// Everything that can be added to this behavior.
-pub fn catalog(behavior: &Behavior) -> Vec<CatalogEntry> {
+pub fn catalog(behavior: &Behavior, library: &Library, file: &str) -> Vec<CatalogEntry> {
     let entry = |definition: String, title: &str, category: &str, help: &str, color| CatalogEntry {
         definition,
         title: title.to_owned(),
@@ -243,7 +244,19 @@ pub fn catalog(behavior: &Behavior) -> Vec<CatalogEntry> {
             OWN,
         )
     });
-    built.chain(own).collect()
+    let others = library
+        .others(file)
+        .filter(|(_, task)| task.kind == GraphKind::Task);
+    let others = others.map(|(named, task)| {
+        entry(
+            definition(GRAPH, Some(&named)),
+            &task.name,
+            "Tasks of the library",
+            &named,
+            OWN,
+        )
+    });
+    built.chain(own).chain(others).collect()
 }
 
 struct Resolver;

@@ -63,6 +63,31 @@ pub struct Path {
     pub over: Vec<PolygonId>,
 }
 
+impl Path {
+    /// How long it takes at `speed` metres a second: what is walked, and each
+    /// crossing from where it starts to where it lands, as an agent takes it.
+    /// Getting up to speed and braking are not counted.
+    pub fn seconds(&self, speed: f64) -> f64 {
+        self.seconds_with(speed, |_| None)
+    }
+
+    /// The same where `takes` says how long a crossing lasts, by its id, for
+    /// those that have a time of their own.
+    pub fn seconds_with(&self, speed: f64, takes: impl Fn(u64) -> Option<f64>) -> f64 {
+        let speed = speed.max(0.01);
+        let crossed: f64 = self
+            .points
+            .windows(2)
+            .filter_map(|pair| {
+                let id = pair[0].crossing?;
+                let walked = pair[0].point.distance(pair[1].point) / speed;
+                Some(takes(id).unwrap_or(walked))
+            })
+            .sum();
+        self.length / speed + crossed
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PathProblem {
     #[error("the start is not on walkable ground")]
@@ -463,4 +488,32 @@ fn pull(grid: &Grid, points: &mut Vec<Waypoint>, openings: &[[DVec3; 2]], end: D
         i += 1;
     }
     add(end);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_crossing_takes_time_though_it_is_not_walked() {
+        let point = |x: f64, crossing| Waypoint {
+            point: DVec3::new(x, 0.0, 0.0),
+            crossing,
+            left: 0.0,
+        };
+        let path = Path {
+            points: vec![
+                point(0.0, None),
+                point(4.0, Some(1)),
+                point(7.0, None),
+                point(9.0, None),
+            ],
+            partial: false,
+            length: 6.0,
+            over: Vec::new(),
+        };
+        assert_eq!(path.seconds(1.5), 6.0);
+        assert_eq!(path.seconds(3.0), 3.0);
+        assert_eq!(path.seconds_with(1.5, |id| (id == 1).then_some(5.0)), 9.0);
+    }
 }
