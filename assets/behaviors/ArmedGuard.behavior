@@ -1,67 +1,47 @@
 {
+  "version": 1,
   "id": "pulsar.npcs.armed_guard",
   "memory": [
     {
-      "filled_by": {
-        "sense": "seen"
-      },
       "id": "m1",
       "name": "Target",
-      "type": "object"
+      "type": "object",
+      "filled_by": {
+        "sense": "seen"
+      }
     },
     {
-      "filled_by": {
-        "class": "ActivitySpotComponent",
-        "sense": "nearest",
-        "within": 30.0
-      },
       "id": "m2",
       "name": "Weapon",
-      "type": "object"
+      "type": "object",
+      "filled_by": {
+        "sense": "nearest",
+        "class": "ActivitySpotComponent",
+        "within": 30.0
+      }
     },
     {
-      "default": false,
       "id": "m3",
       "name": "Armed",
-      "type": "yes_no"
+      "type": "yes_no",
+      "default": false
     },
     {
-      "default": false,
       "id": "m4",
       "name": "At Weapon",
-      "type": "yes_no"
+      "type": "yes_no",
+      "default": false
     },
     {
       "id": "m5",
       "name": "Route",
-      "per_npc": true,
-      "type": "object"
+      "type": "object",
+      "per_npc": true
     }
   ],
+  "root": "top",
   "nodes": {
     "attack": {
-      "action": {
-        "cost": 1,
-        "effects": [
-          {
-            "as": "hoped",
-            "do": "clear",
-            "keep": "memory",
-            "value": "m1"
-          }
-        ]
-      },
-      "conditions": [
-        {
-          "is": "equal",
-          "than": true,
-          "value": "m3"
-        },
-        {
-          "is": "set",
-          "value": "m1"
-        }
-      ],
       "kind": "move_to",
       "name": "Attack",
       "settings": {
@@ -70,9 +50,33 @@
           "memory": "m1"
         },
         "within": 1.6
+      },
+      "conditions": [
+        {
+          "value": "m3",
+          "is": "equal",
+          "than": true
+        },
+        {
+          "value": "m1",
+          "is": "set"
+        }
+      ],
+      "action": {
+        "cost": 1,
+        "effects": [
+          {
+            "value": "m1",
+            "do": "clear",
+            "as": "hoped",
+            "keep": "memory"
+          }
+        ]
       }
     },
     "deal": {
+      "kind": "plan",
+      "name": "Deal with the intruder",
       "children": [
         "go",
         "take",
@@ -83,51 +87,22 @@
           "id": "gone",
           "name": "Intruder gone",
           "priority": 10,
-          "wants": [
-            {
-              "is": "not_set",
-              "value": "m1"
-            }
-          ],
           "when": [
             {
-              "is": "set",
-              "value": "m1"
+              "value": "m1",
+              "is": "set"
+            }
+          ],
+          "wants": [
+            {
+              "value": "m1",
+              "is": "not_set"
             }
           ]
         }
-      ],
-      "kind": "plan",
-      "name": "Deal with the intruder"
+      ]
     },
     "go": {
-      "action": {
-        "cost": 2,
-        "effects": [
-          {
-            "as": "written",
-            "do": "set",
-            "keep": "plan",
-            "to": true,
-            "value": "m4"
-          }
-        ],
-        "near": {
-          "per_metre": 0.1,
-          "value": "m2"
-        }
-      },
-      "conditions": [
-        {
-          "is": "equal",
-          "than": false,
-          "value": "m3"
-        },
-        {
-          "is": "set",
-          "value": "m2"
-        }
-      ],
       "kind": "move_to",
       "name": "Go to the weapon",
       "settings": {
@@ -136,6 +111,33 @@
           "memory": "m2"
         },
         "within": 1.2
+      },
+      "conditions": [
+        {
+          "value": "m3",
+          "is": "equal",
+          "than": false
+        },
+        {
+          "value": "m2",
+          "is": "set"
+        }
+      ],
+      "action": {
+        "cost": 2,
+        "near": {
+          "value": "m2",
+          "per_metre": 0.1
+        },
+        "effects": [
+          {
+            "value": "m4",
+            "do": "set",
+            "to": true,
+            "as": "written",
+            "keep": "plan"
+          }
+        ]
       }
     },
     "patrol": {
@@ -157,41 +159,39 @@
       }
     },
     "take": {
-      "action": {
-        "cost": 1,
-        "effects": [
-          {
-            "as": "written",
-            "do": "set",
-            "keep": "memory",
-            "to": true,
-            "value": "m3"
-          }
-        ]
-      },
-      "conditions": [
-        {
-          "is": "equal",
-          "than": true,
-          "value": "m4"
-        }
-      ],
       "kind": "wait",
       "name": "Pick it up",
       "settings": {
         "seconds": 1.0,
         "vary": 0.0
+      },
+      "conditions": [
+        {
+          "value": "m4",
+          "is": "equal",
+          "than": true
+        }
+      ],
+      "action": {
+        "cost": 1,
+        "effects": [
+          {
+            "value": "m3",
+            "do": "set",
+            "to": true,
+            "as": "written",
+            "keep": "memory"
+          }
+        ]
       }
     },
     "top": {
+      "kind": "selector",
       "children": [
         "deal",
         "patrol",
         "rest"
-      ],
-      "kind": "selector"
+      ]
     }
-  },
-  "root": "top",
-  "version": 1
+  }
 }
