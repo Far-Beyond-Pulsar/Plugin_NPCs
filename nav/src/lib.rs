@@ -5,6 +5,7 @@
 //! - [`build`]: solid triangles into a [`tile::Tile`], one tile at a time;
 //! - [`columns`]: ground that is told in columns, for `build` too;
 //! - [`mesh`]: the tiles that are loaded, joined at their borders;
+//! - `packed`: many short lists in one piece of memory;
 //! - `islands`: which of them hang together;
 //! - [`path`]: searches across them;
 //! - `ways`: what searches to the same goal share;
@@ -31,6 +32,7 @@ pub mod file;
 pub mod follow;
 mod islands;
 pub mod mesh;
+mod packed;
 pub mod path;
 pub mod sight;
 pub mod squares;

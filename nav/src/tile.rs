@@ -110,6 +110,19 @@ impl Tile {
         key.origin(grid) + DVec3::Y * f64::from(self.base) * f64::from(grid.rise)
     }
 
+    /// The memory it holds, behind the `Arc` it is shared by.
+    pub(crate) fn bytes(&self) -> usize {
+        // The `Arc` counts who holds it, twice.
+        2 * size_of::<usize>()
+            + size_of::<Self>()
+            + room(&self.vertices)
+            + room(&self.polygons)
+            + room(&self.corners)
+            + room(&self.neighbours)
+            + room(&self.surface)
+            + room(&self.triangles)
+    }
+
     /// Whether every index points at something: a file may say anything.
     pub fn is_sound(&self) -> bool {
         let range = |first: u32, count: usize, len: usize| {
@@ -139,4 +152,9 @@ impl Tile {
                 .all(|&v| (v as usize) < self.surface.len())
             && self.surface.iter().flatten().all(|v| v.is_finite())
     }
+}
+
+/// The bytes a list has room for.
+pub(crate) fn room<T>(list: &Vec<T>) -> usize {
+    list.capacity() * size_of::<T>()
 }

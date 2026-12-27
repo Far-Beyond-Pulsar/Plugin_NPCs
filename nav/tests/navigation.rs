@@ -866,6 +866,53 @@ fn islands_are_known_as_the_ground_comes_and_goes() {
     assert!(!look(&mesh).1.partial);
 }
 
+/// The way is the same in whatever order the tiles came, and after some went
+/// and came back.
+#[test]
+fn a_way_does_not_depend_on_how_the_tiles_came() {
+    let walls = [
+        (at(18.0, 0.0, 0.0), at(19.0, 3.0, 25.0)),
+        (at(28.0, 0.0, 9.0), at(29.0, 3.0, 40.0)),
+    ];
+    let level = Level::new(45.0, 40.0, &walls);
+    let first = level.mesh();
+    let tiles: Vec<_> = first
+        .tiles()
+        .map(|(key, tile)| (key, tile.clone()))
+        .collect();
+    let ends = [
+        (at(5.3, 0.0, 6.1), at(41.2, 0.0, 33.7)),
+        (at(3.7, 0.0, 31.9), at(23.4, 0.0, 4.6)),
+        (at(38.1, 0.0, 7.3), at(6.9, 0.0, 12.2)),
+    ];
+    let same = |mesh: &Navmesh| {
+        for (from, to) in ends {
+            let there = search(&first, from, to).unwrap();
+            let path = search(mesh, from, to).unwrap();
+            assert!(!path.partial);
+            assert_eq!(path.points.len(), there.points.len(), "{path:?}");
+            for (a, b) in path.points.iter().zip(&there.points) {
+                assert!(a.point.distance(b.point) < 1e-6, "{path:?} {there:?}");
+            }
+        }
+    };
+    let mut mesh = Navmesh::new(level.grid(), Costs::default());
+    // From the far end, and every other one first.
+    let late = tiles.iter().rev().skip(1).step_by(2);
+    for (key, tile) in tiles.iter().rev().step_by(2).chain(late) {
+        mesh.set_tile(*key, Some(tile.clone()));
+    }
+    same(&mesh);
+    for (key, tile) in &tiles {
+        mesh.set_tile(*key, Some(tile.clone()));
+    }
+    same(&mesh);
+    let some = || tiles.iter().step_by(3);
+    some().for_each(|(key, _)| mesh.set_tile(*key, None));
+    some().for_each(|(key, tile)| mesh.set_tile(*key, Some(tile.clone())));
+    same(&mesh);
+}
+
 /// A search goes on while the ground changes, unless its own way does.
 #[test]
 fn a_search_goes_on_while_the_ground_changes() {
