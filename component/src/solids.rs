@@ -20,6 +20,9 @@ use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::instances::instance_engine_class;
 use serde::Deserialize;
 
+#[cfg(feature = "editor")]
+use crate::unread::{self, Named};
+
 pub const COLLIDER: &str = "ColliderComponent";
 const CHARACTER: &str = CharacterController::CLASS;
 
@@ -62,6 +65,26 @@ pub fn read(world: &World, instance: Entity) -> Option<Placed> {
     let collider = Description::deserialize(&class)
         .inspect_err(|error| tracing::warn!("a collider is left out of the navmesh: {error}"));
     collider.ok()?.placed().filter(|collider| !collider.trigger)
+}
+
+/// What the Problems panel is told of the collider component `instance`, when
+/// it is no ground for naming a mesh file.
+#[cfg(feature = "editor")]
+pub fn unread(world: &World, instance: Entity) -> Option<Named> {
+    if !world.is_alive(instance) {
+        return None;
+    }
+    let owner = attachments::owner_of(world, instance)?;
+    if !attachments::is_enabled(world, instance) || moves(world, owner) {
+        return None;
+    }
+    let class = instance_engine_class(world, instance)?.to_json().ok()?;
+    let (id, object) = unread::name_of(world, owner);
+    Some(Named {
+        id,
+        object,
+        mesh: unread::mesh_file(&class)?,
+    })
 }
 
 /// Whether it is made from what its object shows.

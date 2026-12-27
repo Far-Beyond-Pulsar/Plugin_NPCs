@@ -20,6 +20,7 @@
 //! - [`show`]: what an NPC thinks, as lines;
 //! - [`solids`]: those colliders as triangles;
 //! - [`ground`]: that ground as columns;
+//! - [`unread`]: colliders that are no ground, for the Problems panel;
 //! - [`watch`]: what one NPC thinks and why, in words.
 //!
 //! This crate registers nothing: the plugin's root (`npcs_plugin`) does.
@@ -44,6 +45,7 @@ pub mod solids;
 pub mod spots;
 pub mod tasks;
 pub mod types;
+pub mod unread;
 pub mod watch;
 
 pub use agent::NavAgentComponent;
