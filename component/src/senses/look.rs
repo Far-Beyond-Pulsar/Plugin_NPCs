@@ -27,6 +27,7 @@ use super::{
     HEARD, Known, LOST, Mind, NoticeableComponent, Noticed, SENSED, SensesComponent, place,
 };
 use crate::agent;
+use crate::attitudes::{Attitude, Attitudes};
 use crate::budget::Part;
 use crate::navigation;
 use crate::planets::Ups;
@@ -104,7 +105,7 @@ struct Shared {
 /// A team's name as a number; 0 without one.
 type Team = u64;
 
-fn team(name: &str) -> Team {
+pub(crate) fn team(name: &str) -> Team {
     let name = name.trim();
     if name.is_empty() {
         return 0;
@@ -277,6 +278,7 @@ struct Scene<'w> {
     physics: Option<&'w dyn Physics>,
     ground: Option<&'w Screens>,
     ups: Ups,
+    attitudes: Attitudes,
 }
 
 /// A place that a noise comes from.
@@ -402,6 +404,7 @@ fn everyone(
         physics: physics_api::world::of(world),
         ground: navigation.as_ref().and_then(|now| now.screens()),
         ups,
+        attitudes: Attitudes::of(world),
     };
     let (started, time) = (Instant::now(), Part::Looking.time());
     let mut events = Vec::new();
@@ -536,8 +539,15 @@ impl Looker<'_> {
         // What is gone from the level is not remembered either.
         let since = scene.clock - f64::from(self.senses.forgets_after);
         let is_known = |known: &Known| known.when >= since && scene.world.is_alive(known.who);
+        // Who is no longer an enemy is not minded either.
+        let is_enemy = |known: &Known| {
+            noticeable(scene.world, known.who).is_none_or(|their| {
+                let their = self::team(&their.team);
+                their == 0 || scene.attitudes.between(team, their) == Attitude::Hostile
+            })
+        };
         let mind = &mut *self.mind;
-        mind.seen.retain(is_known);
+        mind.seen.retain(|known| is_known(known) && is_enemy(known));
         mind.attacker = mind.attacker.filter(is_known);
         mind.heard = mind.heard.filter(|&(.., when)| when >= since);
         let now = || mind.seen.iter().map(|known| known.who);
@@ -561,12 +571,18 @@ impl Looker<'_> {
             .to_radians()
             .cos();
         let mut found: Vec<(f64, &Other)> = Vec::new();
-        let sides = scene.sides.iter().filter(|side| side.team != Some(team));
+        let hostile = |other| scene.attitudes.between(team, other) == Attitude::Hostile;
+        // The sides past the sixteenth hold several teams, told apart one by one.
+        let sides = scene
+            .sides
+            .iter()
+            .filter(|side| side.team.is_none_or(hostile));
         for side in sides.take_while(|_| team != 0) {
             side.there.near(from, sight, |held, aside| {
                 let (other, height) = held.what;
                 let away = aside + (height - eyes.y).powi(2);
-                if other == team || away > sight * sight {
+                let object = scene.others[side.first + held.who as usize].object;
+                if object == owner || !hostile(other) || away > sight * sight {
                     return f64::INFINITY;
                 }
                 let is_before = || {
@@ -625,7 +641,11 @@ impl Looker<'_> {
             let made = &scene.noises[which];
             let away = source.before + source.at.distance(here);
             let part = away / f64::from(made.noise.reach);
-            let is_friend = made.noise.by == Some(self.owner) || (team != 0 && made.team == team);
+            // What a friend or a neutral does is no matter to it.
+            let is_friend = made.noise.by == Some(self.owner)
+                || (team != 0
+                    && made.team != 0
+                    && scene.attitudes.between(team, made.team) != Attitude::Hostile);
             if away > hearing || part > 1.0 || is_friend || made.when < self.mind.listened {
                 return f64::INFINITY;
             }

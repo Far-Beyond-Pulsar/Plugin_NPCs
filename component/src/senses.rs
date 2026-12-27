@@ -23,6 +23,7 @@ use pulsar_world_registry::pulsar_script_vm::{EventDecl, EventField, Type};
 
 pub(crate) use look::is_clear;
 pub(crate) use look::players;
+pub(crate) use look::team;
 pub use look::{Noise, look, noise};
 pub use player::PLAYER_TEAM;
 
@@ -33,7 +34,8 @@ pub const NOTICEABLE_CLASS_NAME: &str = "NoticeableComponent";
 #[engine_class(category = "NPCs", clone, debug, serialize, deserialize)]
 #[serde(default)]
 pub struct NoticeableComponent {
-    /// NPCs take anyone of another team for an enemy. Without one, nobody's
+    /// NPCs take anyone of another team for an enemy, unless the project or
+    /// the level says otherwise ([`crate::attitudes`]). Without one, nobody's
     /// enemy. A player without this component is noticed as one of `Player`.
     #[property]
     pub team: String,
@@ -79,6 +81,32 @@ impl NoticeableComponent {
             },
         );
         Ok(())
+    }
+
+    /// Set how two teams take each other: `friendly`, `neutral` or
+    /// `hostile`. It goes both ways and is kept in saved games.
+    #[world_method(category = "NPCs|Attitudes")]
+    fn set_attitude(
+        world: &mut World,
+        _entity: Entity,
+        team: String,
+        other: String,
+        attitude: String,
+    ) -> Result<(), String> {
+        crate::attitudes::set(world, &team, &other, &attitude)
+    }
+
+    /// How this one's team takes that of `object`: `friendly`, `neutral` or
+    /// `hostile`.
+    #[world_method(category = "NPCs|Attitudes")]
+    fn attitude_to(world: &World, entity: Entity, object: Entity) -> Result<String, String> {
+        let team_of = |object| {
+            let found = attachments::enabled_components_of::<NoticeableComponent>(world, object);
+            found.first().map_or("", |&(_, one)| one.team.as_str())
+        };
+        let own = team_of(attachments::object_of(world, entity));
+        let their = team_of(attachments::object_of(world, object));
+        Ok(crate::attitudes::between(world, own, their).name().into())
     }
 
     /// Say that `by` hurt it, so that its senses know.

@@ -15,12 +15,15 @@ use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::pulsar_script_vm::Value as ScriptValue;
 use pulsar_world_registry::{component_id_for_class, queue_component_event};
 
+use crate::activity;
 use crate::agent::{self, Goal, NavAgentComponent, Status, Trip};
-use crate::controller::{AiControllerComponent, BEHAVIOR_EVENT};
+use crate::controller::{self, AiControllerComponent, BEHAVIOR_EVENT};
 use crate::planets::{Ups, turn_to};
+use crate::query;
 use crate::route::PatrolRouteComponent;
 use crate::scripts;
 use crate::spots::{self, Want};
+use crate::squad;
 
 const ANIMATION: &str = "AnimationComponent";
 /// Degrees off that still count as facing.
@@ -46,7 +49,17 @@ enum Doing {
         running: bool,
     },
     Look(Goal),
+    Spot {
+        spot: Entity,
+        /// Seconds to stay, 0 for good.
+        stay: f64,
+        /// When it leaves, once it is there.
+        until: Option<f64>,
+        there: bool,
+    },
     Montage(i64),
+    /// It asked its controller to remember something, and has it next time.
+    Noted,
     Graph(String),
 }
 
@@ -87,7 +100,12 @@ impl Tasks {
     /// Whether something of it goes on in every frame.
     pub fn is_busy(&self) -> bool {
         let mut running = self.running.values();
-        running.any(|doing| !matches!(doing, Doing::Move | Doing::Route { .. }))
+        running.any(|doing| {
+            !matches!(
+                doing,
+                Doing::Move | Doing::Route { .. } | Doing::Spot { .. }
+            )
+        })
     }
 
     /// Whether something of it has to go on, or has ended. `agent` is the
@@ -97,7 +115,14 @@ impl Tasks {
         self.running.values().any(|doing| match doing {
             Doing::Move => !walks(),
             Doing::Route { until, .. } => until.map_or_else(|| !walks(), |end| clock >= end),
-            Doing::Look(_) | Doing::Montage(_) | Doing::Graph(_) => true,
+            Doing::Spot { until, there, .. } => {
+                if *there {
+                    until.is_some_and(|end| clock >= end)
+                } else {
+                    !walks()
+                }
+            }
+            Doing::Look(_) | Doing::Montage(_) | Doing::Noted | Doing::Graph(_) => true,
         })
     }
 
@@ -167,6 +192,31 @@ fn go_on(
                 .err()
                 .map(|_| false)
         }
+        Doing::Spot {
+            spot,
+            stay,
+            until,
+            there,
+        } => {
+            if !*there {
+                if !walked(game)? {
+                    activity::leave(game.world, game.owner);
+                    return Some(false);
+                }
+                *there = true;
+                *until = (*stay > 0.0).then_some(clock + *stay);
+                if let Some((_, forward)) = activity::place(game.world, *spot) {
+                    face(game, forward);
+                }
+                return None;
+            }
+            let over = until.is_some_and(|end| clock >= end);
+            if over || activity::place(game.world, *spot).is_none() {
+                activity::leave(game.world, game.owner);
+                return Some(over);
+            }
+            None
+        }
         Doing::Look(at) => {
             let Some(to) = place_of(game.world, *at) else {
                 return Some(false);
@@ -198,7 +248,20 @@ fn go_on(
                 _ => Some(false),
             }
         }
+        Doing::Noted => Some(true),
         Doing::Graph(id) => scripts::outcome(game.scripts, id),
+    }
+}
+
+/// Turn the NPC at once to face `way`.
+fn face(game: &mut Game, way: DVec3) {
+    let Some(mut pose) = world_transform_of(game.world, game.owner) else {
+        return;
+    };
+    let up = Ups::of(game.world).at(DVec3::from_array(pose.position));
+    if way.reject_from_normalized(up).length() > 0.01 {
+        turn_to(&mut pose, up, way, 360.0);
+        set_world_transform(game.world, game.owner, pose);
     }
 }
 
@@ -435,6 +498,60 @@ impl Playing<'_, '_> {
                 go_to_spot(game, given, want, home, &mut tasks.seed)?;
                 Doing::Move
             }
+            "use_spot" => {
+                let kind = match field(given, "kind") {
+                    Some(Value::Text(kind)) if kind != "any" => kind.clone(),
+                    _ => String::new(),
+                };
+                let number = |id, or| field(given, id).and_then(Value::number).unwrap_or(or);
+                let spot = activity::take(game.world, game.owner, &kind, number("range", 20.0))?;
+                let walk = activity::place(game.world, spot)
+                    .ok_or_else(|| Refused::from("the spot is gone"))
+                    .and_then(|(at, _)| set_out(game, Goal::Point(at), given));
+                if let Err(why) = walk {
+                    activity::leave(game.world, game.owner);
+                    return Err(why);
+                }
+                Doing::Spot {
+                    spot,
+                    stay: number("stay", 10.0),
+                    until: None,
+                    there: false,
+                }
+            }
+            "take_role" => {
+                let Some(Value::Text(role)) = field(given, "role") else {
+                    return Err("it names no role".into());
+                };
+                squad::take_role(game.world, game.owner, role)?;
+                return Ok(None);
+            }
+            "take_target" => {
+                let Some(Value::Text(into)) = field(given, "into") else {
+                    return Err("it names no memory value".into());
+                };
+                let target = squad::take_target(game.world, game.owner)?;
+                let value = Value::Object(target.bits());
+                controller::remember(game.world, game.instance, into.clone(), value)?;
+                Doing::Noted
+            }
+            "find_spot" => {
+                let from = match field(given, "search") {
+                    Some(Value::Object(object)) => {
+                        attachments::object_of(game.world, Entity::from_bits(*object))
+                    }
+                    _ => game.owner,
+                };
+                let search = query::of(game.world, from).ok_or("there is no Spot Search")?;
+                let target = match field(given, "of") {
+                    Some(Value::Object(_) | Value::Position(_)) => Some(goal(given, "of")?),
+                    _ => None,
+                };
+                let (_, agent) = own_agent(game).ok_or("the NPC has no Nav Agent to walk with")?;
+                let spot = query::best(game.world, game.owner, agent, &search, target)?;
+                set_out(game, Goal::Point(spot), given)?;
+                Doing::Move
+            }
             "look_at" => Doing::Look(goal(given, "at")?),
             "play_montage" => {
                 let Some(Value::Text(montage)) = field(given, "montage") else {
@@ -502,7 +619,13 @@ impl Host for Playing<'_, '_> {
                 );
             }
             Some(Doing::Graph(id)) => scripts::stop(game.scripts, game.world, &id),
-            Some(Doing::Look(_)) | None => {}
+            Some(Doing::Spot { .. }) => {
+                if let Some((instance, _)) = own_agent(game) {
+                    agent::stop(game.world, instance);
+                }
+                activity::leave(game.world, game.owner);
+            }
+            Some(Doing::Look(_) | Doing::Noted) | None => {}
         }
     }
 

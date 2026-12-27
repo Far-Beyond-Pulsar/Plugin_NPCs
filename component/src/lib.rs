@@ -1,13 +1,19 @@
 //! NPCs (`pulsar.npcs`): what a level is made of for something that walks.
 //!
 //! - [`components`]: the navmesh, area and link components;
+//! - [`activity`]: spots to use, and [`claims`] on them and others;
 //! - [`agent`]: walking an object along the navmesh;
+//! - [`attitudes`]: how the teams take each other;
 //! - [`controller`]: running a behavior on an NPC, with its [`tasks`], the
 //!   files it is read from ([`behaviors`]) and their graphs ([`scripts`]);
 //! - [`group`]: many NPCs from one;
 //! - [`senses`]: what an NPC sees, hears and feels;
+//! - [`query`]: spot searches an author makes;
 //! - [`route`]: a patrol;
+//! - [`schedule`]: what is done at what hour;
+//! - [`spawner`]: NPCs made as the game goes;
 //! - [`spots`]: good places to go;
+//! - [`squad`]: NPCs that act together;
 //! - [`types`]: the project's bodies and kinds of ground (`.navtypes`);
 //! - [`budget`]: how long all of this may take of a frame;
 //! - [`navigation`]: a level's navmeshes, found in the `World` with
@@ -25,10 +31,13 @@
 //!
 //! This crate registers nothing: the plugin's root (`npcs_plugin`) does.
 
+pub mod activity;
 pub mod agent;
+pub mod attitudes;
 pub mod behaviors;
 pub mod budget;
 pub mod build;
+pub mod claims;
 pub mod components;
 pub mod controller;
 pub mod ground;
@@ -38,20 +47,30 @@ pub mod planets;
 pub mod presets;
 pub mod probe;
 pub mod record;
+pub mod query;
 pub mod route;
+pub mod schedule;
 pub mod scripts;
 pub mod senses;
 pub mod show;
 pub mod solids;
+pub mod spawner;
 pub mod spots;
+pub mod squad;
 pub mod tasks;
 pub mod types;
 pub mod watch;
 
+pub use activity::ActivitySpotComponent;
 pub use agent::NavAgentComponent;
+pub use attitudes::AttitudesComponent;
 pub use components::{NavAreaComponent, NavLinkComponent, NavmeshComponent};
 pub use controller::AiControllerComponent;
 pub use group::NpcGroupComponent;
 pub use npcs_behavior;
+pub use query::SpotSearchComponent;
 pub use route::PatrolRouteComponent;
+pub use schedule::{DayClockComponent, ScheduleComponent};
 pub use senses::{NoticeableComponent, SensesComponent};
+pub use spawner::SpawnerComponent;
+pub use squad::SquadComponent;

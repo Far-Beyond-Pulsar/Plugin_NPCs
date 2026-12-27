@@ -7,9 +7,11 @@ use engine_backend::scene::game_hooks::{
 use engine_backend::scene::{ClassSpec, ComponentsBuilder};
 use engine_backend::services::game_line::GameQuestionRegistration;
 use npcs_component::{
-    AiControllerComponent, NavAgentComponent, NavAreaComponent, NavLinkComponent, NavmeshComponent,
-    NoticeableComponent, NpcGroupComponent, PatrolRouteComponent, SensesComponent, agent,
-    build as navmesh, controller, group, navigation, senses, watch,
+    ActivitySpotComponent, AiControllerComponent, AttitudesComponent, DayClockComponent,
+    NavAgentComponent, NavAreaComponent, NavLinkComponent, NavmeshComponent, NoticeableComponent,
+    NpcGroupComponent, PatrolRouteComponent, ScheduleComponent, SensesComponent, SpawnerComponent,
+    SpotSearchComponent, SquadComponent, agent, build as navmesh, controller, group, navigation,
+    schedule, senses, spawner, watch,
 };
 use pulsar_settings::project::ProjectSettingsRegistration;
 use pulsar_world_registry::systems::COMPONENTS;
@@ -40,7 +42,20 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
             ..ClassSpec::default()
         })
         .class::<PatrolRouteComponent>(ClassSpec::default())
+        .class::<SpawnerComponent>(ClassSpec {
+            one_server: true,
+            ..ClassSpec::default()
+        })
+        .class::<ActivitySpotComponent>(ClassSpec::default())
+        .class::<ScheduleComponent>(ClassSpec::default())
+        .class::<DayClockComponent>(ClassSpec {
+            one_server: true,
+            ..ClassSpec::default()
+        })
+        .class::<SpotSearchComponent>(ClassSpec::default())
+        .class::<SquadComponent>(ClassSpec::default())
         .class::<SensesComponent>(ClassSpec::default())
+        .class::<AttitudesComponent>(ClassSpec::default())
         .class::<NoticeableComponent>(ClassSpec::default())
         .class::<AiControllerComponent>(ClassSpec {
             requires: &[
@@ -73,6 +88,13 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         after_scripts: None,
     });
 
+    // The hour's activity is in memory before NPCs decide: phases run in name
+    // order.
+    p.add(ScriptPhaseRegistration {
+        origin: p.origin(),
+        name: "npcs.activities",
+        run: |world, _, seconds| schedule::run(world, seconds),
+    });
     // NPCs decide where scripts run: a task graph starts in the frame it is
     // chosen, and a condition graph answers at once.
     p.add(ScriptPhaseRegistration {
@@ -85,6 +107,12 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         origin: p.origin(),
         name: "npcs.groups",
         run: |world, _, _| group::gather(world),
+    });
+    p.add(ScriptPhaseRegistration {
+        origin: p.origin(),
+        // Before "npcs.behaviors", so that a template sleeps before it acts.
+        name: "npcs.arrivals",
+        run: |world, _, seconds| spawner::run(world, seconds),
     });
     p.add(AssetChangedRegistration {
         origin: p.origin(),
