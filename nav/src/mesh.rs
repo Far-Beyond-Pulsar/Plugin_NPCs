@@ -858,10 +858,14 @@ mod tests {
         ways
     }
 
-    /// No tile's links take more than their own size and the offsets.
+    /// No tile's links take more than their own size and the offsets, and none
+    /// over a border leads to a tile that is gone.
     fn are_packed(mesh: &Navmesh) {
         for loaded in mesh.slots.iter().filter_map(|(_, loaded)| loaded.as_ref()) {
             let polygons = loaded.tile.polygons.len();
+            // `outside` would hide a way left behind to a tile that is gone.
+            let mut all = (0..polygons as u16).flat_map(|polygon| loaded.links.of(polygon));
+            assert!(all.all(|link| link.crossing.is_some() || mesh.is_valid(link.to)));
             let of = |polygon| loaded.links.of(polygon).len();
             let links: usize = (0..polygons as u16).map(of).sum();
             let most = links * size_of::<Link>() + (polygons + 1) * size_of::<u32>();
