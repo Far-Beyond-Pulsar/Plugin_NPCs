@@ -604,47 +604,7 @@ impl PropertiesPanel {
             let (name, value_type) = (known.id.clone(), known.value_type);
             let now = memory[slot].clone();
             let key = format!("{id}/try/{name}");
-            let control = match value_type {
-                ValueType::YesNo => {
-                    let options = [Held::YesNo(true), Held::YesNo(false), Held::None]
-                        .map(|held| {
-                            let title = why::value(&held, &|_| String::new());
-                            let name = name.clone();
-                            let choose: Choose = Rc::new(move |editor, cx| {
-                                editor.trial.values.insert(name.clone(), held.clone());
-                                cx.notify();
-                            });
-                            (title, choose)
-                        })
-                        .into();
-                    let title = why::value(&now, &|_| String::new());
-                    self.menu(key, title, options)
-                }
-                ValueType::Number | ValueType::Integer | ValueType::Text => {
-                    let write: Write = Rc::new(move |editor, text, cx| {
-                        let held = typed(value_type, &text)
-                            .map_or(Held::None, |json| Held::read(value_type, &json));
-                        editor.trial.values.insert(name.clone(), held);
-                        cx.notify();
-                    });
-                    let text = match &now {
-                        Held::Text(text) => text.clone(),
-                        other => other.number().map(edit::number).unwrap_or_default(),
-                    };
-                    self.text(&key, &text, "", write, window, cx)
-                }
-                ValueType::Object | ValueType::Position => self
-                    .switch(key, now.is_set(), move |editor, on, cx| {
-                        let held = match (on, value_type) {
-                            (false, _) => Held::None,
-                            (true, ValueType::Position) => Held::Position([0.0; 3]),
-                            (true, _) => Held::Object(1),
-                        };
-                        editor.trial.values.insert(name.clone(), held);
-                        cx.notify();
-                    })
-                    .into_any_element(),
-            };
+            let control = self.trial_control(&key, name, value_type, now, window, cx);
             panel = panel.child(line(known.name.clone(), control, cx));
         }
         let mut far: Vec<usize> = plan
@@ -698,5 +658,61 @@ impl PropertiesPanel {
             );
         }
         Some(panel.into_any_element())
+    }
+}
+
+impl PropertiesPanel {
+    /// A control for a value set by hand, to try or to test with.
+    pub(super) fn trial_control(
+        &mut self,
+        key: &str,
+        name: String,
+        value_type: ValueType,
+        now: Held,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let key = key.to_owned();
+        match value_type {
+            ValueType::YesNo => {
+                let options = [Held::YesNo(true), Held::YesNo(false), Held::None]
+                    .map(|held| {
+                        let title = why::value(&held, &|_| String::new());
+                        let name = name.clone();
+                        let choose: Choose = Rc::new(move |editor, cx| {
+                            editor.trial.values.insert(name.clone(), held.clone());
+                            cx.notify();
+                        });
+                        (title, choose)
+                    })
+                    .into();
+                let title = why::value(&now, &|_| String::new());
+                self.menu(key, title, options)
+            }
+            ValueType::Number | ValueType::Integer | ValueType::Text => {
+                let write: Write = Rc::new(move |editor, text, cx| {
+                    let held = typed(value_type, &text)
+                        .map_or(Held::None, |json| Held::read(value_type, &json));
+                    editor.trial.values.insert(name.clone(), held);
+                    cx.notify();
+                });
+                let text = match &now {
+                    Held::Text(text) => text.clone(),
+                    other => other.number().map(edit::number).unwrap_or_default(),
+                };
+                self.text(&key, &text, "", write, window, cx)
+            }
+            ValueType::Object | ValueType::Position => self
+                .switch(key, now.is_set(), move |editor, on, cx| {
+                    let held = match (on, value_type) {
+                        (false, _) => Held::None,
+                        (true, ValueType::Position) => Held::Position([0.0; 3]),
+                        (true, _) => Held::Object(1),
+                    };
+                    editor.trial.values.insert(name.clone(), held);
+                    cx.notify();
+                })
+                .into_any_element(),
+        }
     }
 }

@@ -1,5 +1,6 @@
 //! Properties of the selected card or memory value.
 
+mod cases;
 mod plan;
 mod task;
 
@@ -1277,10 +1278,15 @@ impl Render for PropertiesPanel {
             self.pins.clear();
         }
         let content = match &selected {
-            Selected::Nothing => div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(t!("Npcs.Behavior.SelectSomething").to_string())
+            Selected::Nothing => v_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t!("Npcs.Behavior.SelectSomething").to_string()),
+                )
+                .child(self.tests(&behavior, &editor, window, cx))
                 .into_any_element(),
             Selected::Card(id) => self.card(id, &behavior, &problems, window, cx),
             Selected::Memory(id) => self.memory(id, &behavior, window, cx),

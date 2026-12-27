@@ -1,6 +1,7 @@
 //! Behaviors: the tree an NPC runs, what it remembers and the task graphs
 //! that belong to it.
 //!
+//! - [`cases`]: the tests saved in a behavior;
 //! - [`document`]: the `.behavior` file;
 //! - [`kinds`]: what a card can be;
 //! - [`edit`]: changing a behavior and showing it, for the editor;
@@ -12,6 +13,7 @@
 //! - `task_graph` (feature `compile`): a task's graph as the Blueprint
 //!   compiler takes it, and `task_edit`, changing it.
 
+pub mod cases;
 pub mod document;
 pub mod edit;
 pub mod kinds;

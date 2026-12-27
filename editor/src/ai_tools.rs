@@ -137,6 +137,8 @@ fn check(own: &str, behavior: &Behavior) -> (Vec<Value>, bool) {
     let open = |other: &str| editor::load(&file(other).ok()?.1).ok();
     let (_, problems) = tree::build(own, behavior, &open);
     let graphs = graphs::check(own, behavior);
+    let failed = npcs_behavior::cases::run(own, behavior, &open).err();
+    let failed = failed.filter(|_| problems.iter().all(|problem| problem.harmless));
     let runs = graphs.is_empty() && problems.iter().all(|problem| problem.harmless);
     let said = problems.iter().map(|problem| {
         json!({ "card": problem.node, "problem": problem.message, "runs_anyway": problem.harmless })
@@ -144,7 +146,11 @@ fn check(own: &str, behavior: &Behavior) -> (Vec<Value>, bool) {
     let graphs = graphs
         .iter()
         .map(|problem| json!({ "problem": problem.message, "runs_anyway": false }));
-    (said.chain(graphs).collect(), runs)
+    let failed = failed
+        .into_iter()
+        .flatten()
+        .map(|problem| json!({ "problem": problem, "runs_anyway": true }));
+    (said.chain(graphs).chain(failed).collect(), runs)
 }
 
 /// The cards a behavior can be made of, with the settings of each, and how
@@ -181,6 +187,8 @@ pub fn behavior_format() -> Result<Value> {
                 near?: { value: <object or position memory id>, per_metre?: 0.1 }, effects: [{ value: \
                 <memory id>, do: set | clear | fill, to?, as: written | expected | hoped, within?: s, \
                 keep?: memory | plan }] }. Its conditions are what the action needs",
+            "cases": "tests: [{ id, name?, values?: { <memory id>: value }, cards?: [ids of the cards \
+                expected to run], plan?: [ids of the planned actions] }]",
             "score": "a child of a card of kind best_score has score: { value: <a setting>, curve?: \
                 [[value, score], ...] }. The highest runs",
             "settings": "by field id: the value itself, or {\"memory\": \"<memory id>\"}",

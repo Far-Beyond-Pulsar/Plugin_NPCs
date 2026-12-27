@@ -36,6 +36,28 @@ pub struct Behavior {
     pub root: Option<String>,
     #[serde(default)]
     pub nodes: BTreeMap<String, Node>,
+    /// Tests of what it chooses ([`crate::cases`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cases: Vec<Case>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// Given these memory values, expect this choice.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Case {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// By memory id, in place of the defaults.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub values: BTreeMap<String, Value>,
+    /// The cards expected to run with nothing under them running.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cards: Vec<String>,
+    /// The actions of the plans expected, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plan: Vec<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

@@ -8,6 +8,7 @@ use gpui::*;
 use graphy_gpui::canvas::{CanvasEvent, GraphCanvas, system_fonts};
 use graphy_gpui::{Action, CatalogEntry};
 use graphy_render::{Theme, ThemeColors, Vec2};
+use npcs_behavior::cases;
 use npcs_behavior::document::{Behavior, MemoryValue, Node};
 use npcs_behavior::edit;
 use npcs_behavior::tree::{self, Problem, Value};
@@ -399,6 +400,16 @@ impl BehaviorEditor {
         let (tree, problems) = tree::build(&own, &self.behavior, &open);
         self.tree = tree.map(Arc::new);
         self.problems = problems;
+        // Failed tests are listed with the problems; it runs all the same.
+        if let Some(tree) = &self.tree {
+            let cases = self.behavior.cases.iter();
+            let failed = cases.filter_map(|case| cases::failure(tree, case));
+            self.problems.extend(failed.map(|message| Problem {
+                node: None,
+                message,
+                harmless: true,
+            }));
+        }
         self.others = others.into_inner().unwrap_or_default();
     }
 
