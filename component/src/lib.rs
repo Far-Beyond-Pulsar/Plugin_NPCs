@@ -10,6 +10,7 @@
 //! - [`senses`]: what an NPC sees, hears and feels;
 //! - [`route`]: a patrol;
 //! - [`spots`]: good places to go;
+//! - [`squad`]: NPCs that act together;
 //! - [`types`]: the project's bodies and kinds of ground (`.navtypes`);
 //! - [`budget`]: how long all of this may take of a frame;
 //! - [`navigation`]: a level's navmeshes, found in the `World` with
@@ -47,6 +48,7 @@ pub mod senses;
 pub mod show;
 pub mod solids;
 pub mod spots;
+pub mod squad;
 pub mod tasks;
 pub mod types;
 pub mod watch;
@@ -60,3 +62,4 @@ pub use group::NpcGroupComponent;
 pub use npcs_behavior;
 pub use route::PatrolRouteComponent;
 pub use senses::{NoticeableComponent, SensesComponent};
+pub use squad::SquadComponent;

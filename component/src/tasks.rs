@@ -17,11 +17,12 @@ use pulsar_world_registry::{component_id_for_class, queue_component_event};
 
 use crate::activity;
 use crate::agent::{self, Goal, NavAgentComponent, Status, Trip};
-use crate::controller::{AiControllerComponent, BEHAVIOR_EVENT};
+use crate::controller::{self, AiControllerComponent, BEHAVIOR_EVENT};
 use crate::planets::{Ups, turn_to};
 use crate::route::PatrolRouteComponent;
 use crate::scripts;
 use crate::spots::{self, Want};
+use crate::squad;
 
 const ANIMATION: &str = "AnimationComponent";
 /// Degrees off that still count as facing.
@@ -56,6 +57,8 @@ enum Doing {
         there: bool,
     },
     Montage(i64),
+    /// It asked its controller to remember something, and has it next time.
+    Noted,
     Graph(String),
 }
 
@@ -118,7 +121,7 @@ impl Tasks {
                     !walks()
                 }
             }
-            Doing::Look(_) | Doing::Montage(_) | Doing::Graph(_) => true,
+            Doing::Look(_) | Doing::Montage(_) | Doing::Noted | Doing::Graph(_) => true,
         })
     }
 
@@ -244,6 +247,7 @@ fn go_on(
                 _ => Some(false),
             }
         }
+        Doing::Noted => Some(true),
         Doing::Graph(id) => scripts::outcome(game.scripts, id),
     }
 }
@@ -514,6 +518,22 @@ impl Playing<'_, '_> {
                     there: false,
                 }
             }
+            "take_role" => {
+                let Some(Value::Text(role)) = field(given, "role") else {
+                    return Err("it names no role".into());
+                };
+                squad::take_role(game.world, game.owner, role)?;
+                return Ok(None);
+            }
+            "take_target" => {
+                let Some(Value::Text(into)) = field(given, "into") else {
+                    return Err("it names no memory value".into());
+                };
+                let target = squad::take_target(game.world, game.owner)?;
+                let value = Value::Object(target.bits());
+                controller::remember(game.world, game.instance, into.clone(), value)?;
+                Doing::Noted
+            }
             "look_at" => Doing::Look(goal(given, "at")?),
             "play_montage" => {
                 let Some(Value::Text(montage)) = field(given, "montage") else {
@@ -587,7 +607,7 @@ impl Host for Playing<'_, '_> {
                 }
                 activity::leave(game.world, game.owner);
             }
-            Some(Doing::Look(_)) | None => {}
+            Some(Doing::Look(_) | Doing::Noted) | None => {}
         }
     }
 

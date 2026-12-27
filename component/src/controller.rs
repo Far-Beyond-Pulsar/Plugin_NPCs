@@ -36,6 +36,7 @@ use crate::budget::Part;
 use crate::claims;
 use crate::navigation;
 use crate::senses::{self, nearest};
+use crate::squad;
 use crate::tasks::{self, Game, Tasks};
 
 pub const AI_CONTROLLER_CLASS_NAME: &str = "AiControllerComponent";
@@ -322,6 +323,11 @@ pub struct Brain {
     near_at: f64,
     /// Something other than before was found, and `runner` has not heard.
     near_changed: bool,
+    /// Its squad, how far its board was when `runner` last heard, and the
+    /// values it has from there, by slot.
+    squad: Option<String>,
+    squad_seen: u64,
+    lent: BTreeMap<usize, Value>,
 }
 
 /// What the `nearest` sense found for one memory value.
@@ -665,6 +671,8 @@ impl Brain {
             || stale
             || !self.early.is_empty()
             || self.near_changed
+            || (self.squad.as_deref())
+                .is_some_and(|squad| squad::revision(world, squad) != self.squad_seen)
             || runner.is_due(elapsed)
             || self.tasks.is_due(world, self.agent, now.clock)
         {
@@ -758,6 +766,7 @@ fn step(game: &mut Game, brain: &mut Brain, shared: &mut Behaviors, enabled: boo
         brain.near_at = now.clock + nearest::EVERY * (game.instance.bits() % 16) as f64 / 16.0;
     }
     brain.near_changed = false;
+    let member = squad::of(game.world, game.owner);
     for near in &brain.near {
         runner.set(near.slot, near.value.clone());
     }
@@ -768,10 +777,20 @@ fn step(game: &mut Game, brain: &mut Brain, shared: &mut Behaviors, enabled: boo
             .as_deref()
             .filter(|&sense| sense != NEAREST_SENSE)
         {
-            let value = senses::fill(game.world, game.owner, sense, known.value_type);
+            let mut value = senses::fill(game.world, game.owner, sense, known.value_type);
+            if let Some(member) = &member {
+                let name = known.name.clone();
+                value = squad::sensed(game.world, member, game.owner, &name, value);
+            }
             runner.set(slot, value);
         }
     }
+    if let Some(member) = &member {
+        squad::share(game.world, member, game.owner, runner, &mut brain.lent);
+    }
+    brain.squad = member.map(|member| member.squad.trim().to_owned());
+    brain.squad_seen =
+        (brain.squad.as_deref()).map_or(0, |squad| squad::revision(game.world, squad));
     let elapsed = now.clock - brain.at;
     brain.at = now.clock;
     let tasks = &mut brain.tasks;
@@ -801,6 +820,8 @@ fn keep(world: &mut World, instance: Entity, brain: &mut Brain) {
     let values = slots
         .filter(|(n, slot)| slot.sense.is_none() && memory[*n] != brain.first[*n])
         .filter(|&(n, _)| !runner.tree().is_for_a_plan(n))
+        // What it has from its squad is not its own to keep.
+        .filter(|(n, _)| brain.lent.get(n) != Some(&memory[*n]))
         .filter_map(|(n, slot)| Some((slot.name.clone(), write(world, &memory[n])?)))
         .collect();
     let remembers = Remembered {
@@ -843,6 +864,8 @@ fn end(game: &mut Game, brain: &mut Brain) {
         runner.stop(&mut brain.tasks.host(game));
     }
     claims::release_all(game.world, game.owner);
+    squad::leave(game.world, game.owner);
+    brain.lent.clear();
 }
 
 fn begin(game: &mut Game, brain: &mut Brain, file: &str, outcome: Outcome, revision: u64) {
