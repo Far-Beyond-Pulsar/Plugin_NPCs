@@ -30,6 +30,7 @@ use pulsar_scene_model::components::{Parent, Transform};
 use pulsar_scene_model::hierarchy_transform::{MAX_DEPTH, world_matrix_of};
 use pulsar_scenedb::{ChangeCursor, ChangeRead, Entity, Subsystem, World};
 use pulsar_solids::Region;
+use pulsar_solids::absent::Area;
 use pulsar_world_registry::component_id_for_class;
 use rayon::prelude::*;
 
@@ -225,6 +226,10 @@ pub struct NavmeshBuilder {
     /// When it is looked at again who is where on the planets.
     cover_due: Option<Instant>,
     scanned: bool,
+    /// Where the world lacks part of the level, and the tiles there that are
+    /// left as they are until it has it.
+    absent: Arc<[Area]>,
+    left: BTreeSet<(usize, TileKey)>,
     /// Until when a game waits for meshes that are still loading.
     hold: Option<Instant>,
     /// Tiles whose ground is still loading.
@@ -354,7 +359,13 @@ impl NavmeshBuilder {
             boxes.extend(around.map(|at| (at - AROUND_NPC, at + AROUND_NPC)));
         }
         for (instance, at, navmesh) in fitted {
-            let near = boxes.iter().filter_map(|&(low, high)| {
+            // The rest of the level may be why it is as large as it is.
+            let now = (!self.absent.is_empty()).then(|| {
+                let middle = at + Vec3::from(navmesh.middle).as_dvec3();
+                let half = Vec3::from(navmesh.size).as_dvec3() * 0.5;
+                (middle - half, middle + half)
+            });
+            let near = boxes.iter().chain(&now).filter_map(|&(low, high)| {
                 let (low, high) = (low.max(at - FARTHEST), high.min(at + FARTHEST));
                 low.cmple(high).all().then_some((low, high))
             });
@@ -381,6 +392,11 @@ impl NavmeshBuilder {
             self.planets = now.planets.clone();
             (now.playing, now.lacks_tiles())
         };
+        let absent = pulsar_solids::absent::areas(world);
+        if !Arc::ptr_eq(&absent, &self.absent) {
+            self.absent = absent;
+            self.dirty.append(&mut self.left);
+        }
         let mut changed = Vec::new();
         self.ground.follow(world, &self.planets, &mut changed);
         // The saved tiles are all there is to a packaged level without ground
@@ -829,6 +845,7 @@ impl NavmeshBuilder {
         if !same_bodies {
             // What is being built is for the bodies as they were.
             self.dirty.clear();
+            self.left.clear();
             self.dug.clear();
             self.newest.clear();
             self.unknown.clear();
@@ -869,12 +886,12 @@ impl NavmeshBuilder {
             if self.dug.is_empty() {
                 self.dug_due = None;
             }
-            self.digging = self.build(navigation, batch, playing);
+            self.digging = self.build(navigation, batch, playing, true);
         }
         let held = self.look_again.is_some() && self.hold.is_some_and(|until| now < until);
         if self.running.is_none() && !self.dirty.is_empty() && !held {
             let batch = self.take_dirty();
-            self.running = self.build(navigation, batch, playing);
+            self.running = self.build(navigation, batch, playing, false);
         }
     }
 
@@ -900,8 +917,9 @@ impl NavmeshBuilder {
         navigation: &RwLock<Navigation>,
         batch: Vec<(usize, TileKey)>,
         playing: bool,
+        dug: bool,
     ) -> Option<Running> {
-        let work = self.choose(navigation, batch);
+        let work = self.choose(navigation, batch, playing, dug);
         if work.is_empty() {
             return None;
         }
@@ -922,6 +940,8 @@ impl NavmeshBuilder {
         &mut self,
         navigation: &RwLock<Navigation>,
         batch: Vec<(usize, TileKey)>,
+        playing: bool,
+        dug: bool,
     ) -> Vec<Work> {
         profiling::profile_scope!("NPCs::ChooseTiles");
         let mut chosen = Vec::new();
@@ -949,6 +969,15 @@ impl NavmeshBuilder {
                     continue;
                 }
                 let (low, high) = build::reach(&grid, key);
+                let built = now.bodies.get(index).and_then(|body| body.built.get(&key));
+                let lacks = |area: &Area| area.touches(low.to_array(), high.to_array());
+                // A game makes the best of a tile that nobody saved, and of
+                // ground that play changed.
+                let is_asked = playing && (dug || built.is_none());
+                if planet.is_none() && !is_asked && self.absent.iter().any(lacks) {
+                    self.left.insert((index, key));
+                    continue;
+                }
                 let mut solids: Vec<(u64, Arc<Solid>)> = self
                     .known
                     .values()
@@ -966,7 +995,6 @@ impl NavmeshBuilder {
                     .collect();
                 solids.sort_by_key(|(stamp, _)| *stamp);
                 let stamp = stamp(kind, &within, &solids);
-                let built = now.bodies.get(index).and_then(|body| body.built.get(&key));
                 let before = built.map(|built| built.stamp);
                 // Only the job can tell whether the ground is the same.
                 if before != Some(stamp) || self.ground.has(planet) {
