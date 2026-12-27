@@ -215,20 +215,21 @@ pub fn placed(world: &World, owner: Entity) -> Option<DMat4> {
 }
 
 /// The triangles each of the `wanted` among `owners` shows, with everything
-/// under it, in the frame its collider is placed in. A triangle belongs to the
-/// nearest of `owners` above it. One that shows nothing (yet) is absent.
+/// under it, in the frame its collider is placed in, which `wanted` says. A
+/// triangle belongs to the nearest of `owners` above it. One that shows nothing
+/// (yet) is absent.
 pub fn shown(
     world: &World,
-    owners: &HashMap<Entity, DMat4>,
-    wanted: &HashSet<Entity>,
+    owners: &HashSet<Entity>,
+    wanted: &HashMap<Entity, DMat4>,
 ) -> HashMap<Entity, Vec<[Vec3; 3]>> {
-    let into: HashMap<Entity, DMat4> = owners
+    let into: HashMap<Entity, DMat4> = wanted
         .iter()
         .map(|(&owner, at)| (owner, at.inverse()))
         .collect();
     let claimed = |mut at: Entity| {
         for _ in 0..MAX_DEPTH {
-            if into.contains_key(&at) {
+            if owners.contains(&at) {
                 return Some(at);
             }
             at = world.get::<Parent>(at)?.0;
@@ -237,13 +238,13 @@ pub fn shown(
     };
     let mut found: HashMap<Entity, Vec<[Vec3; 3]>> = HashMap::new();
     let mut current: Option<(Entity, Option<(Entity, DMat4)>)> = None;
-    let wanted = |object| claimed(object).is_some_and(|owner| wanted.contains(&owner));
+    let wanted = |object| claimed(object).is_some_and(|owner| into.contains_key(&owner));
     content_triangles(world, &wanted, &mut |object, corners| {
         if current.is_none_or(|(last, _)| last != object) {
             let place = claimed(object).and_then(|owner| {
                 let matrix =
                     pulsar_scene_model::hierarchy_transform::world_matrix_of(world, object)?;
-                Some((owner, into[&owner] * matrix))
+                Some((owner, *into.get(&owner)? * matrix))
             });
             current = Some((object, place));
         }

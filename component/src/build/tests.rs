@@ -1,3 +1,4 @@
+use engine_backend::scene::pick::PickRegistration;
 use engine_class_derive::{engine_class, register_world_component};
 use pulsar_scene_model::attachments::NewInstance;
 use pulsar_scene_model::components::TransformValue;
@@ -6,8 +7,8 @@ use pulsar_solids::absent;
 
 use super::*;
 
-/// Stands for the physics plugin's, which is not linked here: a box, under the
-/// names that one is saved with.
+/// Stands for the physics plugin's, which is not linked here: under the names
+/// that one is saved with, and the names of its shapes.
 #[engine_class(
     category = "Test",
     default,
@@ -19,11 +20,40 @@ use super::*;
 )]
 pub struct ColliderComponent {
     #[property]
+    pub shape: String,
+    #[property]
     pub half_extents: [f32; 3],
 }
 
 #[register_world_component]
 impl ColliderComponent {}
+
+/// Something an object shows: a sheet 3 m high along Z, from here to there.
+#[derive(Clone, Copy)]
+struct Sheet(f32, f32);
+
+pulsar_plugins::inventory::submit! {
+    PickRegistration {
+        origin: pulsar_plugins::engine_origin!(),
+        name: "npcs.test_sheet",
+        shape: |_, _| None,
+        hit: None,
+        triangles: Some(|world, wanted, visit| {
+            for (instance, &Sheet(from, to)) in world.query::<&Sheet>() {
+                let Some(object) = attachments::owner_of(world, instance) else {
+                    continue;
+                };
+                let at = |y: f32, z: f32| Vec3::new(0.1, y, z);
+                let low = [at(0.0, from), at(3.0, from), at(3.0, to)];
+                let high = [at(0.0, from), at(3.0, to), at(0.0, to)];
+                if wanted(object) && !(visit(object, low) && visit(object, high)) {
+                    return;
+                }
+            }
+        }),
+        sub_objects: None,
+    }
+}
 
 fn world() -> World {
     let mut world = World::new();
@@ -55,7 +85,34 @@ fn move_to(world: &mut World, object: Entity, at: DVec3) {
 }
 
 fn collider(world: &mut World, at: DVec3, half_extents: [f32; 3]) -> Entity {
-    object(world, at, COLLIDER, ColliderComponent { half_extents }).0
+    let shape = "Box".to_owned();
+    let collider = ColliderComponent {
+        shape,
+        half_extents,
+    };
+    object(world, at, COLLIDER, collider).0
+}
+
+/// An object whose collider is made of what it and those under it show.
+fn house(world: &mut World, at: DVec3) -> Entity {
+    let collider = ColliderComponent {
+        shape: "TriangleMesh".to_owned(),
+        ..ColliderComponent::default()
+    };
+    object(world, at, COLLIDER, collider).0
+}
+
+/// An object under `house` that shows nothing yet.
+fn part_of_house(world: &mut World, house: Entity) -> Entity {
+    let part = world.spawn();
+    move_to(world, part, DVec3::ZERO);
+    world.insert(part, Parent(house));
+    part
+}
+
+fn give(world: &mut World, object: Entity, sheet: Sheet) {
+    let instance = attachments::spawn_instance(world, object, NewInstance::new("Sheet"));
+    world.insert(instance.expect("the object is alive"), sheet);
 }
 
 /// What waits a while for the next change is due now.
@@ -250,4 +307,86 @@ fn a_saved_tile_that_is_dug_in_has_what_streamed_in_since_the_start() {
     }
     play_on(&mut world);
     assert!(way(&world) > 25.0, "around the wall");
+}
+
+/// A cell gives its objects their components over several ticks, a house before
+/// its parts.
+#[test]
+fn a_house_has_the_parts_that_came_after_it_was_read() {
+    let mut world = streaming_game();
+    let house = house(&mut world, DVec3::ZERO);
+    let [near, far] = [(); 2].map(|()| part_of_house(&mut world, house));
+    give(&mut world, near, Sheet(-9.0, -5.0));
+    play_on(&mut world);
+    assert!(way(&world) < 21.0, "past the part that is there");
+    give(&mut world, far, Sheet(-5.0, 9.0));
+    play_on(&mut world);
+    assert!(way(&world) > 25.0, "around both");
+}
+
+#[test]
+fn a_game_reads_a_cell_that_arrives_some_at_a_time() {
+    let mut world = streaming_game();
+    let builder = builder_of(&world);
+    for n in 0..2 * READ_AT_ONCE {
+        let at = DVec3::new(n as f64, 0.0, 15.0);
+        let house = house(&mut world, at);
+        give(&mut world, house, Sheet(0.0, 1.0));
+    }
+    let count = |of: fn(&Known) -> bool| {
+        let builder = builder.lock();
+        builder.known.values().filter(|known| of(known)).count()
+    };
+    // One tick notices them, the next reads some.
+    play(&mut world);
+    hurry(&mut builder.lock());
+    play(&mut world);
+    assert_eq!(count(|_| true), 1 + READ_AT_ONCE, "with the floor");
+    assert_eq!(count(|known| known.shown.is_some()), SHOW_AT_ONCE);
+    play_on(&mut world);
+    assert_eq!(count(|known| known.shown.is_some()), 2 * READ_AT_ONCE);
+}
+
+#[test]
+fn what_shows_nothing_is_looked_at_again_soon_when_something_arrives() {
+    let mut world = streaming_game();
+    let _house = house(&mut world, DVec3::ZERO);
+    play_on(&mut world);
+    let builder = builder_of(&world);
+    let mut builder = builder.lock();
+    // A scan for something else before it is time changes nothing.
+    let later = (Instant::now() + LONGEST_WAIT, LONGEST_WAIT);
+    builder.look_again = Some(later);
+    builder.wait_for_meshes(false);
+    assert_eq!(builder.look_again, Some(later));
+    builder.wait_for_meshes(true);
+    let (soon, wait) = builder.look_again.expect("it still shows nothing");
+    assert!(wait == LOOK_AGAIN && soon < later.0);
+    // Cells that arrive one after the other do not put it off.
+    builder.wait_for_meshes(true);
+    let again = builder.look_again.expect("it still shows nothing");
+    assert!(again.0 <= soon.max(Instant::now() + LOOK_AGAIN / 2));
+    // It is time, and still nothing.
+    builder.look_again = Some((Instant::now(), LOOK_AGAIN));
+    builder.wait_for_meshes(false);
+    let (_, wait) = builder.look_again.expect("it still shows nothing");
+    assert_eq!(wait, LOOK_AGAIN * 2);
+}
+
+/// Only what is asked for is read, and a collider under another keeps its own.
+#[test]
+fn an_object_shows_what_is_under_it_but_for_the_colliders_there() {
+    let mut world = world();
+    let [outer, other] = [(); 2].map(|()| house(&mut world, DVec3::ZERO));
+    let inner = house(&mut world, DVec3::ZERO);
+    world.insert(inner, Parent(outer));
+    give(&mut world, outer, Sheet(0.0, 1.0));
+    give(&mut world, inner, Sheet(1.0, 2.0));
+    give(&mut world, other, Sheet(2.0, 3.0));
+    let owners = HashSet::from([outer, inner, other]);
+    let wanted = HashMap::from([(outer, DMat4::IDENTITY)]);
+    let shown = solids::shown(&world, &owners, &wanted);
+    assert_eq!(shown.len(), 1);
+    let reaches = shown[&outer].iter().flatten().map(|corner| corner.z);
+    assert_eq!(reaches.fold(0.0, f32::max), 1.0);
 }

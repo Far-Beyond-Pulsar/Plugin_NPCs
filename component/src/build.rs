@@ -35,7 +35,7 @@ use pulsar_class::replication::has_authority;
 use pulsar_scene_model::attachments::{self, ComponentOwner};
 use pulsar_scene_model::components::{Parent, Transform};
 use pulsar_scene_model::hierarchy_transform::{MAX_DEPTH, world_matrix_of};
-use pulsar_scenedb::{ChangeCursor, ChangeRead, Entity, Subsystem, World};
+use pulsar_scenedb::{ChangeCursor, ChangeRead, ComponentChangeKind, Entity, Subsystem, World};
 use pulsar_solids::Region;
 use pulsar_solids::absent::Area;
 use pulsar_world_registry::component_id_for_class;
@@ -59,6 +59,11 @@ const LONGEST_WAIT: Duration = Duration::from_secs(30);
 /// How long a game waits for them before it checks its saved tiles: one that
 /// lacks a collider would be built again without it.
 const WAIT_FOR_MESHES: Duration = Duration::from_secs(10);
+/// Colliders that a playing game reads in one tick, and those of them whose
+/// triangles it takes from what their objects show, so that a cell that arrives
+/// is no hitch. Guesses; the second is what physics takes.
+const READ_AT_ONCE: usize = 16;
+const SHOW_AT_ONCE: usize = 4;
 /// Tiles one task builds; the next task takes in what changed meanwhile, and
 /// on planets which are nearest now.
 const BATCH: usize = 512;
@@ -101,6 +106,9 @@ struct Known {
     planet: Option<Entity>,
     at: DMat4,
     shown: Option<Arc<Vec<[Vec3; 3]>>>,
+    /// It is made of what its object shows, and that is still to be taken, or
+    /// was nothing the last time.
+    waits: bool,
     /// `None` while its object shows nothing.
     solid: Option<(Arc<Solid>, u64, DVec3, DVec3)>,
 }
@@ -225,6 +233,8 @@ pub struct NavmeshBuilder {
     /// Colliders to read again, and objects whose triangles may differ.
     changed: HashSet<Entity>,
     reshown: HashSet<Entity>,
+    /// Colliders that take what their objects show in the next scan.
+    to_show: HashSet<Entity>,
     due: Option<Instant>,
     look_again: Option<(Instant, Duration)>,
     /// When navmeshes that fit the level are fitted again.
@@ -455,12 +465,8 @@ impl NavmeshBuilder {
         }
         let now = Instant::now();
         if self.look_again.is_some_and(|(at, _)| at <= now) {
-            self.reshown.extend(
-                self.known
-                    .values()
-                    .filter(|known| known.solid.is_none())
-                    .map(|known| known.owner),
-            );
+            let waiting = self.known.iter().filter(|(_, known)| known.waits);
+            self.to_show.extend(waiting.map(|(&instance, _)| instance));
             self.due = Some(now);
         }
         if self.due.is_some_and(|due| due <= now) {
@@ -475,11 +481,13 @@ impl NavmeshBuilder {
                 self.hold.get_or_insert(now + WAIT_FOR_MESHES);
             }
             self.scanned = true;
-            let solids = self.known.values().filter_map(|known| {
-                let (solid, _, low, high) = known.solid.as_ref()?;
-                Some((known.planet, solid.clone(), *low, *high))
-            });
-            navigation.write().probe.solids = solids.collect();
+            if self.due.is_none() {
+                let solids = self.known.values().filter_map(|known| {
+                    let (solid, _, low, high) = known.solid.as_ref()?;
+                    Some((known.planet, solid.clone(), *low, *high))
+                });
+                navigation.write().probe.solids = solids.collect();
+            }
         }
         self.follow_places(navigation);
         self.cover(world, navigation);
@@ -667,6 +675,8 @@ impl NavmeshBuilder {
         let mut changes = Vec::new();
         let mut lost = false;
         let mut any = false;
+        // Objects that were given a component.
+        let mut given = HashSet::new();
         for (follows, cursor) in &mut self.cursors {
             changes.clear();
             lost |= world.read_changes(cursor, &mut changes) == ChangeRead::Overflowed;
@@ -681,6 +691,9 @@ impl NavmeshBuilder {
                     }
                     // A component came, went or was switched.
                     Follows::Attached => {
+                        if change.kind == ComponentChangeKind::Inserted {
+                            given.extend(attachments::owner_of(world, change.entity));
+                        }
                         let class = attachments::meta(world, change.entity)
                             .map(|meta| meta.class_name.as_str());
                         if self.known.contains_key(&change.entity)
@@ -709,6 +722,7 @@ impl NavmeshBuilder {
                 }
             }
         }
+        any |= self.show_again(world, given);
         if lost {
             self.restart(world, playing);
             any = true;
@@ -720,6 +734,39 @@ impl NavmeshBuilder {
         } else if any {
             self.due = Some(Instant::now() + if self.scanned { SETTLE } else { Duration::ZERO });
         }
+    }
+
+    /// Take again what the objects of colliders show that `given` are among, or
+    /// under: a cell gives its objects their components one after the other, so
+    /// a house may be read before all of its parts are there. Whether there are
+    /// any.
+    fn show_again(&mut self, world: &World, given: HashSet<Entity>) -> bool {
+        if given.is_empty() {
+            return false;
+        }
+        let mut above = HashSet::new();
+        for object in given {
+            let mut at = Some(object);
+            for _ in 0..MAX_DEPTH {
+                // The rest of the way up is known with it.
+                let Some(object) = at.filter(|&object| above.insert(object)) else {
+                    break;
+                };
+                at = world.get::<Parent>(object).map(|parent| parent.0);
+            }
+        }
+        let mut any = false;
+        for (&instance, known) in &mut self.known {
+            if solids::shows(&known.collider) && above.contains(&known.owner) {
+                any = true;
+                known.waits = true;
+                self.to_show.insert(instance);
+            }
+        }
+        if any {
+            self.wait_for_meshes(true);
+        }
+        any
     }
 
     /// Read the level from the start.
@@ -747,16 +794,22 @@ impl NavmeshBuilder {
             .chain(self.unread.instances())
             .collect();
         self.reshown.clear();
+        self.to_show.clear();
         self.due = Some(Instant::now());
     }
 
     /// Bring what is known of the colliders up to date and mark the tiles
-    /// that changed.
+    /// that changed. A game does it some at a time; `due` is set when there are
+    /// more.
     fn scan(&mut self, world: &World, playing: bool) {
         profiling::profile_scope!("NPCs::ReadColliders");
         let mut touched = Vec::new();
         let mut remake: HashSet<Entity> = HashSet::new();
-        for instance in std::mem::take(&mut self.changed) {
+        let is_new = !self.changed.is_empty();
+        let is_running = playing && self.scanned;
+        let mut changed = std::mem::take(&mut self.changed).into_iter();
+        let at_once = if is_running { READ_AT_ONCE } else { usize::MAX };
+        for instance in changed.by_ref().take(at_once) {
             // A game's author has no panel to read it in.
             #[cfg(feature = "editor")]
             self.unread.set(instance, solids::unread(world, instance));
@@ -777,12 +830,16 @@ impl NavmeshBuilder {
                             planet,
                             at,
                             shown: None,
+                            waits: false,
                             solid: None,
                         }
                     });
                     (known.collider, known.owner) = (collider, owner);
                     known.is_moved(&self.planets, placed);
-                    known.shown = None;
+                    known.waits = solids::shows(&known.collider);
+                    if known.waits {
+                        self.to_show.insert(instance);
+                    }
                     remake.insert(instance);
                 }
                 _ => {
@@ -794,6 +851,7 @@ impl NavmeshBuilder {
                 }
             }
         }
+        self.changed = changed.collect();
         self.unread.publish();
         // What stands on an object that moved moves; what is made from one
         // under it changes shape.
@@ -805,42 +863,18 @@ impl NavmeshBuilder {
                     remake.insert(instance);
                 }
                 if solids::shows(&known.collider)
-                    && (known.solid.is_none()
+                    && (known.waits
                         || moved.iter().any(|&object| {
                             object != known.owner && is_under(world, object, known.owner)
                         }))
                 {
-                    known.shown = None;
-                    remake.insert(instance);
+                    known.waits = true;
+                    self.to_show.insert(instance);
                 }
             }
         }
-        let wanting: HashSet<Entity> = self
-            .known
-            .values()
-            .filter(|known| solids::shows(&known.collider) && known.shown.is_none())
-            .map(|known| known.owner)
-            .collect();
-        if !wanting.is_empty() {
-            // Every owner takes its own part of the level, so all are named.
-            let owners: HashMap<Entity, DMat4> = self
-                .known
-                .values()
-                .filter(|known| solids::shows(&known.collider))
-                .map(|known| (known.owner, known.placed))
-                .collect();
-            let mut shown = solids::shown(world, &owners, &wanting);
-            let shown: HashMap<Entity, Arc<Vec<[Vec3; 3]>>> = shown
-                .drain()
-                .map(|(owner, triangles)| (owner, Arc::new(triangles)))
-                .collect();
-            for (&instance, known) in &mut self.known {
-                if solids::shows(&known.collider) && known.shown.is_none() {
-                    known.shown = shown.get(&known.owner).cloned();
-                    remake.insert(instance);
-                }
-            }
-        }
+        let at_once = if is_running { SHOW_AT_ONCE } else { usize::MAX };
+        self.take_shown(world, at_once, &mut remake);
         for instance in remake {
             let Some(known) = self.known.get_mut(&instance) else {
                 continue;
@@ -853,19 +887,72 @@ impl NavmeshBuilder {
                 touched.extend(known.bounds());
             }
         }
-        let missing = self.known.values().any(|known| known.solid.is_none());
-        self.look_again = missing.then(|| {
-            let wait = self
-                .look_again
-                .map_or(LOOK_AGAIN, |(_, wait)| (wait * 2).min(LONGEST_WAIT));
-            (Instant::now() + wait, wait)
-        });
+        self.wait_for_meshes(is_new);
+        if !self.changed.is_empty() || !self.to_show.is_empty() {
+            self.due = Some(Instant::now());
+        }
         for body in 0..self.bodies.len() {
             for &touched in &touched {
                 let tiles = self.tiles(body, touched);
                 self.dirty.extend(tiles);
             }
         }
+    }
+
+    /// Take what the objects of the next colliders in `to_show` show, and add
+    /// these to `remake`.
+    fn take_shown(&mut self, world: &World, at_once: usize, remake: &mut HashSet<Entity>) {
+        let mut all = std::mem::take(&mut self.to_show).into_iter();
+        let mut asked = Vec::new();
+        let mut wanted = HashMap::new();
+        for instance in all.by_ref().take(at_once) {
+            let known = self.known.get(&instance);
+            if let Some(known) = known.filter(|known| solids::shows(&known.collider)) {
+                asked.push(instance);
+                wanted.insert(known.owner, known.placed);
+            }
+        }
+        self.to_show = all.collect();
+        if wanted.is_empty() {
+            return;
+        }
+        // Every owner takes its own part of the level, so all are named.
+        let owners: HashSet<Entity> = (self.known.values())
+            .filter(|known| solids::shows(&known.collider))
+            .map(|known| known.owner)
+            .collect();
+        let shown = solids::shown(world, &owners, &wanted);
+        let shown: HashMap<Entity, Arc<Vec<[Vec3; 3]>>> = shown
+            .into_iter()
+            .map(|(owner, triangles)| (owner, Arc::new(triangles)))
+            .collect();
+        for instance in asked {
+            if let Some(known) = self.known.get_mut(&instance) {
+                known.shown = shown.get(&known.owner).cloned();
+                known.waits = known.shown.is_none();
+                remake.insert(instance);
+            }
+        }
+    }
+
+    /// Say when those that show nothing yet are looked at again: twice as long
+    /// after each time, and soon when something `is_new`, whose meshes may be
+    /// there in a moment.
+    fn wait_for_meshes(&mut self, is_new: bool) {
+        if !self.known.values().any(|known| known.waits) {
+            self.look_again = None;
+            return;
+        }
+        let now = Instant::now();
+        let set = self.look_again.filter(|(at, _)| *at > now);
+        let wait = match self.look_again {
+            Some((_, wait)) if !is_new && set.is_some() => wait,
+            Some((_, wait)) if !is_new => (wait * 2).min(LONGEST_WAIT),
+            _ => LOOK_AGAIN,
+        };
+        // What arrives all the time must not put it off.
+        let at = set.map_or(now + wait, |(at, _)| at.min(now + wait));
+        self.look_again = Some((at, wait));
     }
 
     /// Follow the navmesh components: new boxes need tiles, old ones do not.
