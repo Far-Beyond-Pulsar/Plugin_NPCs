@@ -1,5 +1,6 @@
 //! The open behavior: its document, its history, and every edit of it.
 
+use super::library;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -221,8 +222,26 @@ impl BehaviorEditor {
             .unwrap_or_else(|held| held.into_inner())
             .push(open);
         editor.refresh(cx);
+        editor.read_library(cx);
         editor.make_workspace(window, cx);
         editor
+    }
+
+    /// Read the project's graphs off the frame, and show them when they are.
+    fn read_library(&mut self, cx: &mut Context<Self>) {
+        let root = engine_state::get_project_path().map(PathBuf::from);
+        let Some(root) = root else { return };
+        let reading = cx
+            .background_executor()
+            .spawn(async move { library::read(&root) });
+        cx.spawn(async move |editor, cx| {
+            reading.await;
+            let _ = editor.update(cx, |editor, cx| {
+                editor.others.clear();
+                editor.refresh(cx);
+            });
+        })
+        .detach();
     }
 
     pub fn set_undo_service(&mut self, service: &UndoService) {
@@ -328,7 +347,8 @@ impl BehaviorEditor {
         *self
             .catalog
             .write()
-            .unwrap_or_else(|held| held.into_inner()) = canvas::catalog(&self.behavior);
+            .unwrap_or_else(|held| held.into_inner()) =
+            canvas::catalog(&self.behavior, &library::current(), &self.own());
         self.draw(cx);
         let gone = match &self.selected {
             Selected::Nothing => false,
@@ -420,6 +440,7 @@ impl BehaviorEditor {
             Ok(()) => {
                 plugin_editor_api::undo::lock(&self.history).mark_saved();
                 self.failed = None;
+                self.read_library(cx);
             }
             Err(error) => {
                 tracing::error!("{} was not saved: {error}", self.file.display());

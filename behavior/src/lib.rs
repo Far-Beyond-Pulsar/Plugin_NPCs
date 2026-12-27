@@ -14,6 +14,7 @@
 pub mod document;
 pub mod edit;
 pub mod kinds;
+pub mod library;
 pub mod names;
 pub mod plan;
 pub mod runner;
