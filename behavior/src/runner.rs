@@ -13,6 +13,7 @@ use crate::plan::{NoPlan, Planner};
 use crate::tree::{Card, GraphRef, Inputs, Source, Test, Tree, Value, What, fit};
 
 mod planning;
+mod scoring;
 use planning::Memo;
 pub use planning::{LEFT_OUT, Plan, Replan, SEARCHES};
 
@@ -515,6 +516,8 @@ impl Runner {
                 self.skipped(card);
             } else if plan.is_some() {
                 self.plan_looks(card, host);
+            } else if matches!(this.what, What::BestScore { .. }) {
+                self.rescore(card, host);
             }
             return;
         }
@@ -656,6 +659,7 @@ impl Runner {
                 None => self.work.push(Work::End(card, false)),
             },
             What::Plan(_) => self.plan_anew(card, host),
+            What::BestScore { .. } => self.run_best(card, host),
             What::Together { .. } => {
                 if this.children.is_empty() {
                     self.work.push(Work::End(card, false));

@@ -162,6 +162,11 @@ pub enum What {
         memory: Range<usize>,
         given: Vec<(usize, Source)>,
     },
+    /// The child worth most runs; another takes over when it is worth more
+    /// than this much more.
+    BestScore {
+        margin: Source,
+    },
     /// A Plan card: its children are its actions.
     Plan(std::sync::Arc<PlanSpec>),
     /// Something the game does.
@@ -185,6 +190,8 @@ pub struct Card {
     pub tests: Vec<(Test, OnChange)>,
     pub limits: Limits,
     pub meanwhile: Vec<(GraphRef, Inputs, f64)>,
+    /// What it is worth under a Best Score: a value and its curve.
+    pub score: Option<(Source, Vec<[f64; 2]>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -292,6 +299,31 @@ pub fn build(
             };
             for slot in std::iter::once(*slot).chain(than) {
                 if tree.watched[slot].last() != Some(&index) {
+                    tree.watched[slot].push(index);
+                }
+            }
+        }
+    }
+    for (index, card) in tree.cards.iter().enumerate() {
+        if !matches!(card.what, What::BestScore { .. }) {
+            continue;
+        }
+        // Its scores, and whether its branches can run at all.
+        for &child in &card.children {
+            let child = &tree.cards[child];
+            let score = child.score.iter().map(|(from, _)| from);
+            let tests = child.tests.iter().filter_map(|(test, _)| match test {
+                Test::Compare { slot, than, .. } => Some((*slot, than)),
+                Test::Graph { .. } => None,
+            });
+            let slots = score
+                .chain(tests.clone().map(|(_, than)| than))
+                .filter_map(|from| match from {
+                    Source::Slot(slot) => Some(*slot),
+                    Source::Fixed(_) => None,
+                });
+            for slot in slots.chain(tests.clone().map(|(slot, _)| slot)) {
+                if !tree.watched[slot].contains(&index) {
                     tree.watched[slot].push(index);
                 }
             }
@@ -461,6 +493,7 @@ impl Building<'_> {
             tests: Vec::new(),
             limits: node.limits.clone(),
             meanwhile: Vec::new(),
+            score: None,
         });
         self.tree.cards[index].inputs = self.settings(file, node, &full);
         self.tree.cards[index].tests = node
@@ -468,6 +501,12 @@ impl Building<'_> {
             .iter()
             .filter_map(|condition| self.condition(file, condition, &full, parent))
             .collect();
+        self.tree.cards[index].score = node.score.as_ref().and_then(|score| {
+            let from = self.input(file, &full, "Its score", &score.value, None)?;
+            let mut curve = score.curve.clone();
+            curve.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            Some((from, curve))
+        });
         for side in &node.meanwhile {
             if let Some((graph, inputs)) =
                 self.graph(file, &full, &side.task, &side.params, GraphKind::Task)
@@ -519,6 +558,24 @@ impl Building<'_> {
                         .filter(|id| file.behavior.nodes.contains_key(*id))
                         .map(weight)
                         .collect(),
+                }
+            }
+            kinds::BEST_SCORE => {
+                let unscored: Vec<String> = self.tree.cards[index]
+                    .children
+                    .iter()
+                    .filter(|&&child| self.tree.cards[child].score.is_none())
+                    .map(|&child| self.tree.cards[child].id.clone())
+                    .collect();
+                for child in unscored {
+                    self.warn(&child, "it has no score, so it counts as 0");
+                }
+                let margin = self.tree.cards[index]
+                    .inputs
+                    .iter()
+                    .find_map(|(id, from)| (id == "margin").then(|| from.clone()));
+                What::BestScore {
+                    margin: margin.unwrap_or(Source::Fixed(Value::None)),
                 }
             }
             "wait" => What::Wait,

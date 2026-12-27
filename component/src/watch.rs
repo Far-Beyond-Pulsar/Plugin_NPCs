@@ -31,6 +31,9 @@ pub struct Thoughts {
     /// The goal and actions of each plan it carries out.
     #[serde(default)]
     pub plans: Vec<String>,
+    /// What each branch of a running Best Score is worth, by its id.
+    #[serde(default)]
+    pub scores: Vec<(String, String)>,
     /// Its memory: ids, names and what they hold.
     pub memory: Vec<(String, String, String)>,
     /// Why it does nothing that comes first.
@@ -121,6 +124,7 @@ pub fn thoughts(world: &World, instance: Entity) -> Option<Thoughts> {
         cards: active.map(|(_, card)| card.id.clone()).collect(),
         doing: brain.branch(),
         plans: brain.plans(),
+        scores: why::scores(runner),
         memory: memory
             .map(|(slot, value)| {
                 let value = why::value(value, &object);

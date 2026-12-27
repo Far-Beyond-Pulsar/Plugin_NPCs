@@ -181,6 +181,8 @@ pub fn behavior_format() -> Result<Value> {
                 near?: { value: <object or position memory id>, per_metre?: 0.1 }, effects: [{ value: \
                 <memory id>, do: set | clear | fill, to?, as: written | expected | hoped, within?: s, \
                 keep?: memory | plan }] }. Its conditions are what the action needs",
+            "score": "a child of a card of kind best_score has score: { value: <a setting>, curve?: \
+                [[value, score], ...] }. The highest runs",
             "settings": "by field id: the value itself, or {\"memory\": \"<memory id>\"}",
             "conditions": "all have to hold for the card to run: { value: <memory id>, \
                 is: set | not_set | equal | not_equal | more | less, than?: <a setting>, \

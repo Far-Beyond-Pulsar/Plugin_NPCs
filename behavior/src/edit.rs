@@ -327,6 +327,14 @@ pub fn lines(behavior: &Behavior, node: &Node) -> Vec<String> {
             action.cost
         ));
     }
+    if let Some(score) = &node.score {
+        let value = input_text(behavior, &score.value);
+        lines.push(if score.curve.is_empty() {
+            format!("scores {value}")
+        } else {
+            format!("scores {value} on a curve")
+        });
+    }
     let limits = &node.limits;
     let mut held = Vec::new();
     if let Some(seconds) = limits.cooldown {

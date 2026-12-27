@@ -170,12 +170,27 @@ pub struct Node {
     /// Its chance under a Pick One, next to its neighbours'.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weight: Option<f64>,
+    /// What it is worth under a Best Score.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<Score>,
     /// The task graph a `graph` node runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
     /// What this card gives the task's parameters, by parameter id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, Input>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// What a child of a Best Score is worth: a value read through a curve.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Score {
+    pub value: Input,
+    /// Points from value to score, in the order of the value
+    /// ([`crate::score`]); none leaves the value as it is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub curve: Vec<[f64; 2]>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

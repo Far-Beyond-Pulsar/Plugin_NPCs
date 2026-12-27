@@ -357,6 +357,7 @@ impl BehaviorEditor {
             &Marks {
                 bad,
                 active: self.active_cards(),
+                scores: self.active_scores(),
             },
         );
         let behavior = self.behavior.clone();

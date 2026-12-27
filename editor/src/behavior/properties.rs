@@ -14,6 +14,7 @@ use npcs_behavior::document::{
 };
 use npcs_behavior::edit;
 use npcs_behavior::kinds::{self, GRAPH, Holds};
+use npcs_behavior::score;
 use rust_i18n::t;
 use serde_json::{Value, json};
 use ui::button::{Button, ButtonVariants as _};
@@ -541,6 +542,9 @@ impl PropertiesPanel {
                 panel = panel.children(self.try_it(id, &editor, window, cx));
             }
         }
+        if is_scored(behavior, id) {
+            panel = panel.child(self.score(id, node, behavior, window, cx));
+        }
         if plan::is_action(behavior, id) {
             panel = panel.child(self.action(id, node, behavior, window, cx));
         }
@@ -549,6 +553,49 @@ impl PropertiesPanel {
             .child(self.limits(id, node, behavior, window, cx))
             .children(self.meanwhile(id, node, behavior, window, cx))
             .into_any_element()
+    }
+
+    /// What a card under a Best Score is worth.
+    fn score(
+        &mut self,
+        id: &str,
+        node: &Node,
+        behavior: &Behavior,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let set: Set = Rc::new(|node, input| match input {
+            Some(value) => node.score.get_or_insert_default().value = value,
+            None => node.score = None,
+        });
+        let now = node.score.as_ref().map(|score| &score.value);
+        let fits = [ValueType::Number, ValueType::Integer, ValueType::YesNo];
+        let value = self.input(id, "score", behavior, &fits, now, set, window, cx);
+        let mut panel = section(t!("Npcs.Behavior.Score").to_string(), cx).child(value);
+        if let Some(score) = &node.score {
+            let card = id.to_owned();
+            let write: Write = Rc::new(move |editor, text, cx| {
+                // Half typed is no curve yet, and leaves the one there is.
+                if let Some(curve) = score::parse(&text) {
+                    editor.edit_card("Edit curve", &card, "curve", cx, |node| {
+                        if let Some(score) = &mut node.score {
+                            score.curve = curve;
+                        }
+                    });
+                }
+            });
+            let hint = t!("Npcs.Behavior.CurveHint").to_string();
+            let curve = self.text(
+                &format!("{id}/curve"),
+                &score::text(&score.curve),
+                &hint,
+                write,
+                window,
+                cx,
+            );
+            panel = panel.child(line(t!("Npcs.Behavior.Curve").to_string(), curve, cx));
+        }
+        panel.into_any_element()
     }
 
     /// An edit of a card, for a menu or a button.
@@ -1151,6 +1198,14 @@ fn params_of<F: Fn(&mut Node) -> Option<&mut BTreeMap<String, Input>> + Clone + 
     find: F,
 ) -> F {
     find
+}
+
+/// Whether a Best Score card leads to the card `id`.
+fn is_scored(behavior: &Behavior, id: &str) -> bool {
+    behavior
+        .nodes
+        .values()
+        .any(|node| node.kind == kinds::BEST_SCORE && node.children.iter().any(|child| child == id))
 }
 
 fn set_text(node: &mut Node, field: &str, text: &str) {

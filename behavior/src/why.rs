@@ -79,6 +79,20 @@ pub fn no_plan(tree: &Tree, card: usize, why: NoPlan, object: &dyn Fn(u64) -> St
     }
 }
 
+/// What each branch of a running Best Score card is worth, by its id.
+pub fn scores(runner: &Runner) -> Vec<(String, String)> {
+    let tree = runner.tree();
+    let cards = tree.cards.iter().enumerate();
+    cards
+        .filter(|(card, it)| runner.is_active(*card) && matches!(it.what, What::BestScore { .. }))
+        .flat_map(|(_, it)| &it.children)
+        .map(|&child| {
+            let score = number(runner.score_of(child));
+            (tree.cards[child].id.clone(), score)
+        })
+        .collect()
+}
+
 /// The plans being carried out, a line each: the goal and the actions, the
 /// one being taken in brackets.
 pub fn plans(runner: &Runner) -> Vec<String> {

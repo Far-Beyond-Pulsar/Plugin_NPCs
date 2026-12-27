@@ -194,7 +194,10 @@ impl BehaviorEditor {
         if watching.thoughts == thoughts {
             return;
         }
-        let cards = |thoughts: &Option<Thoughts>| thoughts.as_ref().map(|it| it.cards.clone());
+        let cards = |thoughts: &Option<Thoughts>| {
+            let shown = thoughts.as_ref();
+            shown.map(|it| (it.cards.clone(), it.scores.clone()))
+        };
         let moved = cards(&watching.thoughts) != cards(&thoughts);
         watching.thoughts = thoughts;
         if moved {
@@ -210,6 +213,11 @@ impl BehaviorEditor {
     pub(super) fn active_cards(&self) -> Vec<String> {
         self.thoughts()
             .map_or_else(Vec::new, |thoughts| thoughts.cards.clone())
+    }
+
+    pub(super) fn active_scores(&self) -> Vec<(String, String)> {
+        self.thoughts()
+            .map_or_else(Vec::new, |thoughts| thoughts.scores.clone())
     }
 
     /// What the watched NPC has in the memory value `id`.

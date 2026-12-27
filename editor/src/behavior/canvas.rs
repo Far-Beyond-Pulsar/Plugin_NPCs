@@ -47,6 +47,8 @@ pub struct Marks {
     pub bad: Vec<String>,
     /// Cards that run in the watched game.
     pub active: Vec<String>,
+    /// What cards under a Best Score are worth in the watched game.
+    pub scores: Vec<(String, String)>,
 }
 
 pub fn color(kind: &str) -> Color {
@@ -61,7 +63,10 @@ pub fn color(kind: &str) -> Color {
 fn card(behavior: &Behavior, id: &str, node: &Node, marks: &Marks) -> NodeInstance {
     let mut shown = NodeInstance::new(id, &node.kind, Position::new(0.0, 0.0));
     shown.add_input_pin(IN, DataType::typed(BRANCH));
-    let lines = edit::lines(behavior, node);
+    let mut lines = edit::lines(behavior, node);
+    if let Some((_, score)) = marks.scores.iter().find(|(card, _)| card == id) {
+        lines.push(format!("score now {score}"));
+    }
     for line in 1..lines.len() {
         shown.add_input_pin(format!("line_{line}"), DataType::typed(LINE));
     }
