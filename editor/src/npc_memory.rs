@@ -275,7 +275,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
+    #[core::prelude::v1::test]
     fn a_field_is_read_as_its_type_and_shown_as_it_was_typed() {
         let position = parse(ValueType::Position, " 1, 2.5,-3 ").unwrap();
         assert_eq!(position, Some(json!([1.0, 2.5, -3.0])));
