@@ -1,7 +1,7 @@
 use engine_backend::scene::pick::PickRegistration;
 use engine_class_derive::{engine_class, register_world_component};
 use pulsar_scene_model::attachments::NewInstance;
-use pulsar_scene_model::components::TransformValue;
+use pulsar_scene_model::components::{StableId, TransformValue};
 use pulsar_scenedb::handle_ledger::{HandleId, HandleLedgerRegistration};
 use pulsar_scenedb::{AssetId, Component, SharedChangeTracker};
 use pulsar_solids::absent;
@@ -137,6 +137,8 @@ fn part_of_house(world: &mut World, house: Entity) -> Entity {
     let part = world.spawn();
     move_to(world, part, DVec3::ZERO);
     world.insert(part, Parent(house));
+    // As every object of a level: who asks what is under the house finds it.
+    world.insert(part, StableId(format!("part_{part:?}")));
     part
 }
 
