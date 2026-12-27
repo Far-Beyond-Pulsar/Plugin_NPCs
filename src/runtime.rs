@@ -9,8 +9,8 @@ use engine_backend::services::game_line::GameQuestionRegistration;
 use npcs_component::{
     ActivitySpotComponent, AiControllerComponent, AttitudesComponent, NavAgentComponent,
     NavAreaComponent, NavLinkComponent, NavmeshComponent, NoticeableComponent, NpcGroupComponent,
-    PatrolRouteComponent, SensesComponent, SquadComponent, agent, build as navmesh, controller,
-    group, navigation, senses, watch,
+    PatrolRouteComponent, SensesComponent, SpawnerComponent, SquadComponent, agent,
+    build as navmesh, controller, group, navigation, senses, spawner, watch,
 };
 use pulsar_settings::project::ProjectSettingsRegistration;
 use pulsar_world_registry::systems::COMPONENTS;
@@ -41,6 +41,10 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
             ..ClassSpec::default()
         })
         .class::<PatrolRouteComponent>(ClassSpec::default())
+        .class::<SpawnerComponent>(ClassSpec {
+            one_server: true,
+            ..ClassSpec::default()
+        })
         .class::<ActivitySpotComponent>(ClassSpec::default())
         .class::<SquadComponent>(ClassSpec::default())
         .class::<SensesComponent>(ClassSpec::default())
@@ -89,6 +93,11 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         origin: p.origin(),
         name: "npcs.groups",
         run: |world, _, _| group::gather(world),
+    });
+    p.add(ScriptPhaseRegistration {
+        origin: p.origin(),
+        name: "npcs.spawners",
+        run: |world, _, seconds| spawner::run(world, seconds),
     });
     p.add(AssetChangedRegistration {
         origin: p.origin(),

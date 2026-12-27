@@ -14,6 +14,7 @@ use crate::controller::Brain;
 use crate::planets::{Ups, way_around};
 use crate::route::PatrolRouteComponent;
 use crate::senses::{self, SensesComponent};
+use crate::spawner::SpawnerComponent;
 use crate::{AiControllerComponent, NavAgentComponent};
 
 mod letters;
@@ -117,6 +118,9 @@ pub fn settings(world: &World, npc: Entity, lines: &mut Vec<Line>) {
             ring(lines, here, up, 0.35 + 0.1 * f64::from(n), ROUTE);
         }
         line(lines, here, here + ahead * 0.8, ROUTE);
+    }
+    for (_, spawner) in attachments::enabled_components_of::<SpawnerComponent>(world, npc) {
+        ring(lines, here, up, f64::from(spawner.radius), ROUTE);
     }
     for (_, senses) in attachments::enabled_components_of::<SensesComponent>(world, npc) {
         let sight = f64::from(senses.sight);
