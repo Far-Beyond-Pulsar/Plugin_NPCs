@@ -43,6 +43,7 @@ fn does_title(does: Does) -> String {
         Does::Set => t!("Npcs.Behavior.Plan.Set"),
         Does::Clear => t!("Npcs.Behavior.Plan.Clear"),
         Does::Fill => t!("Npcs.Behavior.Plan.Fill"),
+        Does::Add => t!("Npcs.Behavior.Plan.Add"),
     }
     .to_string()
 }

@@ -438,6 +438,10 @@ impl Building<'_> {
         let change = match effect.does {
             Does::Clear => Change::To(Value::None),
             Does::Fill => Change::Fill,
+            Does::Add => {
+                self.problem(Some(full), format!("only a Task Network adds to `{name}`"));
+                return None;
+            }
             Does::Set => {
                 let to = effect
                     .to
