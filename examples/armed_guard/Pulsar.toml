@@ -1,0 +1,2 @@
+# Pulsar project: Armed Guard: an NPC that plans. It has no weapon, so it fetches one and then attacks.
+# Open it with: cargo run --release -p pulsar_engine -- --project-path plugins/vendor/npcs/examples/armed_guard

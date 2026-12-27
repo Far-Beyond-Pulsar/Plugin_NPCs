@@ -1,0 +1,197 @@
+{
+  "id": "pulsar.npcs.armed_guard",
+  "memory": [
+    {
+      "filled_by": {
+        "sense": "seen"
+      },
+      "id": "m1",
+      "name": "Target",
+      "type": "object"
+    },
+    {
+      "filled_by": {
+        "class": "ActivitySpotComponent",
+        "sense": "nearest",
+        "within": 30.0
+      },
+      "id": "m2",
+      "name": "Weapon",
+      "type": "object"
+    },
+    {
+      "default": false,
+      "id": "m3",
+      "name": "Armed",
+      "type": "yes_no"
+    },
+    {
+      "default": false,
+      "id": "m4",
+      "name": "At Weapon",
+      "type": "yes_no"
+    },
+    {
+      "id": "m5",
+      "name": "Route",
+      "per_npc": true,
+      "type": "object"
+    }
+  ],
+  "nodes": {
+    "attack": {
+      "action": {
+        "cost": 1,
+        "effects": [
+          {
+            "as": "hoped",
+            "do": "clear",
+            "keep": "memory",
+            "value": "m1"
+          }
+        ]
+      },
+      "conditions": [
+        {
+          "is": "equal",
+          "than": true,
+          "value": "m3"
+        },
+        {
+          "is": "set",
+          "value": "m1"
+        }
+      ],
+      "kind": "move_to",
+      "name": "Attack",
+      "settings": {
+        "speed": "run",
+        "to": {
+          "memory": "m1"
+        },
+        "within": 1.6
+      }
+    },
+    "deal": {
+      "children": [
+        "go",
+        "take",
+        "attack"
+      ],
+      "goals": [
+        {
+          "id": "gone",
+          "name": "Intruder gone",
+          "priority": 10,
+          "wants": [
+            {
+              "is": "not_set",
+              "value": "m1"
+            }
+          ],
+          "when": [
+            {
+              "is": "set",
+              "value": "m1"
+            }
+          ]
+        }
+      ],
+      "kind": "plan",
+      "name": "Deal with the intruder"
+    },
+    "go": {
+      "action": {
+        "cost": 2,
+        "effects": [
+          {
+            "as": "written",
+            "do": "set",
+            "keep": "plan",
+            "to": true,
+            "value": "m4"
+          }
+        ],
+        "near": {
+          "per_metre": 0.1,
+          "value": "m2"
+        }
+      },
+      "conditions": [
+        {
+          "is": "equal",
+          "than": false,
+          "value": "m3"
+        },
+        {
+          "is": "set",
+          "value": "m2"
+        }
+      ],
+      "kind": "move_to",
+      "name": "Go to the weapon",
+      "settings": {
+        "speed": "run",
+        "to": {
+          "memory": "m2"
+        },
+        "within": 1.2
+      }
+    },
+    "patrol": {
+      "kind": "follow_route",
+      "name": "Patrol",
+      "settings": {
+        "route": {
+          "memory": "m5"
+        },
+        "speed": "walk"
+      }
+    },
+    "rest": {
+      "kind": "wait",
+      "name": "Rest",
+      "settings": {
+        "seconds": 2.0,
+        "vary": 0.0
+      }
+    },
+    "take": {
+      "action": {
+        "cost": 1,
+        "effects": [
+          {
+            "as": "written",
+            "do": "set",
+            "keep": "memory",
+            "to": true,
+            "value": "m3"
+          }
+        ]
+      },
+      "conditions": [
+        {
+          "is": "equal",
+          "than": true,
+          "value": "m4"
+        }
+      ],
+      "kind": "wait",
+      "name": "Pick it up",
+      "settings": {
+        "seconds": 1.0,
+        "vary": 0.0
+      }
+    },
+    "top": {
+      "children": [
+        "deal",
+        "patrol",
+        "rest"
+      ],
+      "kind": "selector"
+    }
+  },
+  "root": "top",
+  "version": 1
+}
