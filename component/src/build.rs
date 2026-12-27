@@ -10,6 +10,12 @@
 //! In a playing level the colliders are read once, for what the saved file
 //! lacks. After that only the ground is followed: tiles over a hole that was
 //! just dug are built before any others, by a job of their own.
+//!
+//! A level that streams brings colliders as it is played, so there those that
+//! come are followed too. Saved tiles have them already and stay; the tiles the
+//! game built itself are built again with them. A collider that leaves changes
+//! no tile, and one that play destroys does not either. A tile that is built
+//! while a collider over it is out lacks it until it is back.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -195,10 +201,22 @@ pub fn needs_steps(world: &World) -> bool {
     navigation::of(world).is_some_and(|navigation| navigation.read().needs_steps())
 }
 
+/// What a cursor of the builder reads.
+#[derive(Clone, Copy)]
+enum Follows {
+    /// Where objects are, or what they are under.
+    Places,
+    /// Which components there are, and which are switched on.
+    Attached,
+    Colliders,
+    /// Which bodies physics moves.
+    Bodies,
+}
+
 /// The scene subsystem. One per scene.
 #[derive(Default)]
 pub struct NavmeshBuilder {
-    cursors: Vec<ChangeCursor>,
+    cursors: Vec<(Follows, ChangeCursor)>,
     revision: u64,
     known: HashMap<Entity, Known>,
     /// Colliders that are no ground for naming a mesh file.
@@ -235,6 +253,8 @@ pub struct NavmeshBuilder {
     /// left as they are until it has it.
     absent: Arc<[Area]>,
     left: BTreeSet<(usize, TileKey)>,
+    /// Tiles of the level that this game built, which no file has as they are.
+    own: HashSet<(usize, TileKey)>,
     /// Until when a game waits for meshes that are still loading.
     hold: Option<Instant>,
     /// Tiles whose ground is still loading.
@@ -428,8 +448,9 @@ impl NavmeshBuilder {
         if navigation.read().is_settling() && self.dirty.is_empty() && !self.scanned {
             return;
         }
-        if !(playing && self.scanned) {
-            self.notice(world);
+        let more_may_come = !self.absent.is_empty();
+        if !(playing && self.scanned) || more_may_come {
+            self.notice(world, playing);
         }
         let now = Instant::now();
         if self.look_again.is_some_and(|(at, _)| at <= now) {
@@ -443,11 +464,13 @@ impl NavmeshBuilder {
         }
         if self.due.is_some_and(|due| due <= now) {
             self.due = None;
-            self.scan(world);
+            self.scan(world, playing);
             self.fit_due = Some(now);
             if playing {
-                // They would only fill up: colliders are not followed now.
-                self.cursors.clear();
+                if !more_may_come {
+                    // They would only fill up: colliders are not followed now.
+                    self.cursors.clear();
+                }
                 self.hold.get_or_insert(now + WAIT_FOR_MESHES);
             }
             self.scanned = true;
@@ -635,28 +658,28 @@ impl NavmeshBuilder {
     }
 
     /// Read what changed since the last frame.
-    fn notice(&mut self, world: &World) {
+    fn notice(&mut self, world: &World, playing: bool) {
         if self.cursors.is_empty() || world.revision() < self.revision {
-            self.restart(world);
+            self.restart(world, playing);
         }
         self.revision = world.revision();
         let mut changes = Vec::new();
         let mut lost = false;
         let mut any = false;
-        for (index, cursor) in self.cursors.iter_mut().enumerate() {
+        for (follows, cursor) in &mut self.cursors {
             changes.clear();
             lost |= world.read_changes(cursor, &mut changes) == ChangeRead::Overflowed;
             for change in &changes {
-                match index {
+                match follows {
                     // An object moved, or was put under another: the
                     // colliders on it and under it move along, and one above
                     // it shows something else.
-                    0 | 1 => {
+                    Follows::Places => {
                         any = true;
                         self.reshown.insert(change.entity);
                     }
                     // A component came, went or was switched.
-                    2 => {
+                    Follows::Attached => {
                         let class = attachments::meta(world, change.entity)
                             .map(|meta| meta.class_name.as_str());
                         if self.known.contains_key(&change.entity)
@@ -667,12 +690,12 @@ impl NavmeshBuilder {
                             self.changed.insert(change.entity);
                         }
                     }
-                    3 => {
+                    Follows::Colliders => {
                         any = true;
                         self.changed.insert(change.entity);
                     }
                     // A body started or stopped moving what is on it.
-                    _ => {
+                    Follows::Bodies => {
                         any = true;
                         if let Some(owner) = attachments::owner_of(world, change.entity) {
                             let under = |instance: &Entity| {
@@ -686,24 +709,36 @@ impl NavmeshBuilder {
             }
         }
         if lost {
-            self.restart(world);
+            self.restart(world, playing);
             any = true;
         }
-        if any {
+        if any && playing {
+            // Cells may come one after the other for minutes: a scan that
+            // waits for the last of them comes too late.
+            self.due.get_or_insert(Instant::now() + SETTLE);
+        } else if any {
             self.due = Some(Instant::now() + if self.scanned { SETTLE } else { Duration::ZERO });
         }
     }
 
     /// Read the level from the start.
-    fn restart(&mut self, world: &World) {
-        self.cursors = vec![
-            world.open_change_cursor_coalesced::<Transform>(),
-            world.open_change_cursor::<Parent>(),
-            world.open_change_cursor::<ComponentOwner>(),
-        ];
-        for class in [COLLIDER, "RigidBodyComponent"] {
+    fn restart(&mut self, world: &World, playing: bool) {
+        let attached = world.open_change_cursor::<ComponentOwner>();
+        self.cursors = vec![(Follows::Attached, attached)];
+        let mut classes = vec![(Follows::Colliders, COLLIDER)];
+        if !playing {
+            // In a game something moves in every frame, and the navmesh does
+            // not follow it.
+            let moved = world.open_change_cursor_coalesced::<Transform>();
+            let hung = world.open_change_cursor::<Parent>();
+            self.cursors.push((Follows::Places, moved));
+            self.cursors.push((Follows::Places, hung));
+            classes.push((Follows::Bodies, "RigidBodyComponent"));
+        }
+        for (follows, class) in classes {
             if let Some(component) = component_id_for_class(class) {
-                self.cursors.push(world.open_change_cursor_id(component));
+                let cursor = world.open_change_cursor_id(component);
+                self.cursors.push((follows, cursor));
             }
         }
         self.changed = colliders(world)
@@ -716,7 +751,7 @@ impl NavmeshBuilder {
 
     /// Bring what is known of the colliders up to date and mark the tiles
     /// that changed.
-    fn scan(&mut self, world: &World) {
+    fn scan(&mut self, world: &World, playing: bool) {
         profiling::profile_scope!("NPCs::ReadColliders");
         let mut touched = Vec::new();
         let mut remake: HashSet<Entity> = HashSet::new();
@@ -749,11 +784,13 @@ impl NavmeshBuilder {
                     known.shown = None;
                     remake.insert(instance);
                 }
-                _ => touched.extend(
-                    self.known
-                        .remove(&instance)
-                        .and_then(|known| known.bounds()),
-                ),
+                _ => {
+                    let known = self.known.remove(&instance);
+                    // What leaves with its cell comes back with it.
+                    if !playing || world.is_alive(instance) {
+                        touched.extend(known.and_then(|known| known.bounds()));
+                    }
+                }
             }
         }
         self.unread.publish();
@@ -777,22 +814,21 @@ impl NavmeshBuilder {
                 }
             }
         }
-        let wanting: HashMap<Entity, DMat4> = self
+        let wanting: HashSet<Entity> = self
             .known
             .values()
             .filter(|known| solids::shows(&known.collider) && known.shown.is_none())
-            .map(|known| (known.owner, known.placed))
+            .map(|known| known.owner)
             .collect();
         if !wanting.is_empty() {
             // Every owner takes its own part of the level, so all are named.
-            let mut owners = wanting;
-            owners.extend(
-                self.known
-                    .values()
-                    .filter(|known| solids::shows(&known.collider))
-                    .map(|known| (known.owner, known.placed)),
-            );
-            let mut shown = solids::shown(world, &owners);
+            let owners: HashMap<Entity, DMat4> = self
+                .known
+                .values()
+                .filter(|known| solids::shows(&known.collider))
+                .map(|known| (known.owner, known.placed))
+                .collect();
+            let mut shown = solids::shown(world, &owners, &wanting);
             let shown: HashMap<Entity, Arc<Vec<[Vec3; 3]>>> = shown
                 .drain()
                 .map(|(owner, triangles)| (owner, Arc::new(triangles)))
@@ -858,6 +894,7 @@ impl NavmeshBuilder {
             // What is being built is for the bodies as they were.
             self.dirty.clear();
             self.left.clear();
+            self.own.clear();
             self.dug.clear();
             self.newest.clear();
             self.unknown.clear();
@@ -984,8 +1021,12 @@ impl NavmeshBuilder {
                 let built = now.bodies.get(index).and_then(|body| body.built.get(&key));
                 let lacks = |area: &Area| area.touches(low.to_array(), high.to_array());
                 // A game makes the best of a tile that nobody saved, and of
-                // ground that play changed.
-                let is_asked = playing && (dug || built.is_none());
+                // ground that play changed, and betters it as more comes.
+                let is_own = built.is_none() || self.own.contains(&(index, key));
+                let is_asked = playing && (dug || is_own);
+                if is_asked && planet.is_none() {
+                    self.own.insert((index, key));
+                }
                 if planet.is_none() && !is_asked && self.absent.iter().any(lacks) {
                     self.left.insert((index, key));
                     continue;
@@ -1026,6 +1067,7 @@ impl NavmeshBuilder {
             for (index, key) in gone {
                 now.drop_built(index, key);
                 self.unknown.remove(&(index, key));
+                self.own.remove(&(index, key));
             }
         }
         chosen

@@ -4,7 +4,7 @@
 //! (`physics_api::collider`). Only what stands still counts: a body that
 //! physics or a script moves is not part of the ground.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use engine_backend::scene::pick::content_triangles;
 use glam::{DMat4, DVec3, Vec3};
@@ -214,10 +214,14 @@ pub fn placed(world: &World, owner: Entity) -> Option<DMat4> {
     ))
 }
 
-/// The triangles each of `owners`' objects shows, with everything under it,
-/// in the frame its collider is placed in. A triangle belongs to the nearest
-/// owner above it. One that shows nothing (yet) is absent.
-pub fn shown(world: &World, owners: &HashMap<Entity, DMat4>) -> HashMap<Entity, Vec<[Vec3; 3]>> {
+/// The triangles each of the `wanted` among `owners` shows, with everything
+/// under it, in the frame its collider is placed in. A triangle belongs to the
+/// nearest of `owners` above it. One that shows nothing (yet) is absent.
+pub fn shown(
+    world: &World,
+    owners: &HashMap<Entity, DMat4>,
+    wanted: &HashSet<Entity>,
+) -> HashMap<Entity, Vec<[Vec3; 3]>> {
     let into: HashMap<Entity, DMat4> = owners
         .iter()
         .map(|(&owner, at)| (owner, at.inverse()))
@@ -233,7 +237,7 @@ pub fn shown(world: &World, owners: &HashMap<Entity, DMat4>) -> HashMap<Entity, 
     };
     let mut found: HashMap<Entity, Vec<[Vec3; 3]>> = HashMap::new();
     let mut current: Option<(Entity, Option<(Entity, DMat4)>)> = None;
-    let wanted = |object| claimed(object).is_some();
+    let wanted = |object| claimed(object).is_some_and(|owner| wanted.contains(&owner));
     content_triangles(world, &wanted, &mut |object, corners| {
         if current.is_none_or(|(last, _)| last != object) {
             let place = claimed(object).and_then(|owner| {

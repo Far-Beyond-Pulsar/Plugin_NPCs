@@ -164,3 +164,90 @@ fn a_box_that_is_too_large_fits_again_when_all_regions_are_open() {
     settle(&mut builder, &mut world);
     assert_eq!(size(&world, instance), [64.0, 16.0, 64.0]);
 }
+
+/// The game's frames until every tile was looked at that can be now.
+fn play_on(world: &mut World) {
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        play(world);
+        let builder = builder_of(world);
+        let mut builder = builder.lock();
+        if is_done(&builder, world) {
+            return;
+        }
+        assert!(Instant::now() < until, "the navmesh never settled");
+        hurry(&mut builder);
+        drop(builder);
+        std::thread::yield_now();
+    }
+}
+
+fn builder_of(world: &World) -> Arc<Mutex<NavmeshBuilder>> {
+    let playing = world.query::<&Playing>().next();
+    let (_, playing) = playing.expect("the level is played");
+    playing.0.clone()
+}
+
+/// How long the way from one side of the wall to the other is.
+fn way(world: &World) -> f64 {
+    let navigation = navigation::of(world).expect("the level has a navmesh");
+    let (from, to) = (DVec3::X * -10.0, DVec3::X * 10.0);
+    let route = navigation.read().route("", from, to);
+    let route = route.expect("there is a way");
+    assert!(!route.partial, "it leads all the way");
+    route.length
+}
+
+/// A game on a floor of a level that streams, with a navmesh over it.
+fn streaming_game() -> World {
+    let mut world = world();
+    absent::set(&world, &[Area::EVERYWHERE]);
+    collider(&mut world, DVec3::Y * -0.5, [20.0, 0.5, 20.0]);
+    let navmesh = NavmeshComponent {
+        size: [40.0, 10.0, 40.0],
+        ..NavmeshComponent::default()
+    };
+    object(&mut world, DVec3::ZERO, "NavmeshComponent", navmesh);
+    play_on(&mut world);
+    assert!((way(&world) - 20.0).abs() < 0.1, "nothing is in the way");
+    world
+}
+
+/// A wall across the way, as a cell that streams in brings it.
+fn wall(world: &mut World) -> Entity {
+    collider(world, DVec3::Y * 1.5, [0.25, 1.5, 9.0])
+}
+
+#[test]
+fn a_tile_the_game_built_takes_in_what_streams_in_later() {
+    let mut world = streaming_game();
+    let wall = wall(&mut world);
+    play_on(&mut world);
+    assert!(way(&world) > 25.0, "around the wall");
+    // Its cell goes: nobody asked for the ground to be built without it.
+    attachments::detach_all(&mut world, wall);
+    world.despawn(wall);
+    play_on(&mut world);
+    assert!(way(&world) > 25.0, "the tile stays as it was");
+}
+
+#[test]
+fn a_saved_tile_that_is_dug_in_has_what_streamed_in_since_the_start() {
+    let mut world = streaming_game();
+    let builder = builder_of(&world);
+    // As if the tiles came from the level's file.
+    builder.lock().own.clear();
+    builder.lock().left.clear();
+    wall(&mut world);
+    play_on(&mut world);
+    assert!((way(&world) - 20.0).abs() < 0.1, "a saved tile stays");
+    {
+        let mut builder = builder.lock();
+        let under_the_wall = std::mem::take(&mut builder.left);
+        assert!(!under_the_wall.is_empty());
+        builder.dug = under_the_wall;
+        builder.dug_due = Some(Instant::now());
+    }
+    play_on(&mut world);
+    assert!(way(&world) > 25.0, "around the wall");
+}
