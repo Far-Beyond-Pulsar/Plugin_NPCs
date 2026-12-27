@@ -2,7 +2,7 @@
 //! names a mesh file, so the navmesh has nothing to read of it. The Problems
 //! panel names each one.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use physics_api::collider::{Description, Kind};
@@ -35,7 +35,7 @@ pub struct Named {
 /// back when this goes.
 #[derive(Default)]
 pub struct Unread {
-    found: BTreeMap<Entity, Named>,
+    found: HashMap<Entity, Named>,
     /// The name it publishes under, once it has.
     source: Option<String>,
     changed: bool,
