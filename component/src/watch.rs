@@ -2,6 +2,8 @@
 //! decided. The behavior editor and an assistant's tools both ask here, and
 //! the editor asks a game it started the same ([`Question`]).
 
+use std::collections::BTreeMap;
+
 use npcs_behavior::document::ValueType;
 use npcs_behavior::tree::Value as Held;
 use npcs_behavior::why;
@@ -48,6 +50,9 @@ pub struct Thoughts {
     pub decided: Vec<(f64, String)>,
     /// Why it does not run.
     pub problem: Option<String>,
+    /// How many decisions it has kept in all ([`recorded`]).
+    #[serde(default)]
+    pub noted: u64,
 }
 
 fn name(world: &World, object: Entity) -> String {
@@ -111,6 +116,11 @@ pub fn find(world: &World, id: &str) -> Option<Entity> {
 
 /// What `instance` thinks now; `None` if it has not begun to.
 pub fn thoughts(world: &World, instance: Entity) -> Option<Thoughts> {
+    thoughts_after(world, instance, 0)
+}
+
+/// [`thoughts`], with only the decisions after the first `noted`.
+fn thoughts_after(world: &World, instance: Entity, noted: u64) -> Option<Thoughts> {
     let brain = world.get::<Brain>(instance)?;
     let problem = brain.problem.clone();
     let Some(runner) = &brain.runner else {
@@ -124,8 +134,9 @@ pub fn thoughts(world: &World, instance: Entity) -> Option<Thoughts> {
     let cards = tree.cards.iter().enumerate();
     let active = cards.filter(|(card, _)| runner.is_active(*card));
     let memory = tree.memory[..tree.own].iter().zip(runner.memory());
-    let decided = runner.decisions();
+    let decided = runner.decisions_after(noted);
     Some(Thoughts {
+        noted: runner.noted(),
         cards: active.map(|(_, card)| card.id.clone()).collect(),
         doing: brain.branch(),
         plans: brain.plans(),
@@ -156,6 +167,27 @@ pub fn look(world: &mut World, id: &str) -> Option<Thoughts> {
         world.get_mut::<Brain>(instance)?.is_looked_at = true;
     }
     thoughts(world, instance)
+}
+
+/// The id and name of up to `most` NPCs that run `file`, each as [`look`]
+/// finds it, with the decisions after those `heard` of it by its id.
+pub fn recorded(
+    world: &mut World,
+    file: &str,
+    most: usize,
+    heard: &BTreeMap<String, u64>,
+) -> Vec<(String, String, Thoughts)> {
+    who_runs(world, file, most)
+        .into_iter()
+        .filter_map(|npc| {
+            if !world.get::<Brain>(npc.instance)?.is_looked_at {
+                world.get_mut::<Brain>(npc.instance)?.is_looked_at = true;
+            }
+            let noted = heard.get(&npc.id).copied().unwrap_or_default();
+            let thoughts = thoughts_after(world, npc.instance, noted)?;
+            Some((npc.id, npc.name, thoughts))
+        })
+        .collect()
 }
 
 /// What someone debugging the NPC asks of it.
@@ -258,6 +290,12 @@ pub enum Question {
     WhoRuns { file: String, most: usize },
     /// What this one thinks, by its id ([`look`]).
     Look(String),
+    /// [`recorded`].
+    Record {
+        file: String,
+        most: usize,
+        heard: BTreeMap<String, u64>,
+    },
     /// [`debug`], by its id.
     Debug { id: String, asked: Debugging },
 }
@@ -272,6 +310,9 @@ pub fn answer(world: &mut World, question: Value) -> Result<Value, String> {
             serde_json::to_value(npcs)
         }
         Question::Look(id) => serde_json::to_value(look(world, &id)),
+        Question::Record { file, most, heard } => {
+            serde_json::to_value(recorded(world, &file, most, &heard))
+        }
         Question::Debug { id, asked } => serde_json::to_value(debug(world, &id, &asked)),
     };
     answer.map_err(|error| error.to_string())

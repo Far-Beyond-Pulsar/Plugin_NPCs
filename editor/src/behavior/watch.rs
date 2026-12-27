@@ -28,7 +28,7 @@ const LISTED: usize = 100;
 
 /// Where an NPC is.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Place {
+pub(super) enum Place {
     /// An open level, by its id in [`scene_directory`].
     Level(u64),
     /// A game in a process of its own, by its id in [`game_line`].
@@ -77,7 +77,10 @@ fn is_paused() -> bool {
 }
 
 /// Ask a running game.
-async fn ask<T: serde::de::DeserializeOwned>(game: u64, question: &Question) -> Result<T, String> {
+pub(super) async fn ask<T: serde::de::DeserializeOwned>(
+    game: u64,
+    question: &Question,
+) -> Result<T, String> {
     let question = serde_json::to_value(question).map_err(|error| error.to_string())?;
     let (tell, told) = flume::bounded(1);
     game_line::ask(game, watch::QUESTION, question, move |answer| {
@@ -278,8 +281,10 @@ impl BehaviorEditor {
         cx.notify();
     }
 
+    /// What is shown: a moment of the recording, else the watched NPC.
     fn thoughts(&self) -> Option<&Thoughts> {
-        self.watching.as_ref()?.thoughts.as_ref()
+        let replayed = self.tape.shown.as_ref();
+        replayed.or_else(|| self.watching.as_ref()?.thoughts.as_ref())
     }
 
     pub(super) fn active_cards(&self) -> Vec<String> {
@@ -347,7 +352,12 @@ impl BehaviorEditor {
 
     /// What the watched NPC does and decided, for under the tree.
     pub(super) fn watched(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let watching = self.watching.as_ref()?;
+        let shown = self.thoughts();
+        let name = match (&self.watching, shown) {
+            (Some(watching), _) => watching.who.name.clone(),
+            (None, Some(_)) => String::new(),
+            (None, None) => return None,
+        };
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let list = v_flex()
@@ -361,8 +371,8 @@ impl BehaviorEditor {
             .border_color(theme.border)
             .bg(theme.sidebar)
             .overflow_y_scroll();
-        let Some(thoughts) = &watching.thoughts else {
-            let not = t!("Npcs.Behavior.WatchNot", name = watching.who.name).to_string();
+        let Some(thoughts) = shown else {
+            let not = t!("Npcs.Behavior.WatchNot", name = name).to_string();
             return Some(list.child(div().text_sm().text_color(muted).child(not)));
         };
         let now = thoughts.decided.last().map_or(0.0, |(at, _)| *at);

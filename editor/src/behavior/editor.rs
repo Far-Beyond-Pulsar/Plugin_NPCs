@@ -20,6 +20,7 @@ use ui::workspace::Workspace;
 
 use super::canvas::{self, BehaviorProfile, Marks};
 use super::graphs::{self, GraphProblem};
+use super::record::Tape;
 use super::tasks::OpenTask;
 use super::view::Framed;
 use super::watch::{InGame, Watching};
@@ -94,6 +95,8 @@ pub struct BehaviorEditor {
     pub(super) breakpoints: BTreeSet<String>,
     /// What the watched NPC has not been told yet.
     pub(super) acts: Vec<Act>,
+    /// What was recorded, and where in it we are.
+    pub(super) tape: Tape,
     /// The behavior as it would run, when nothing stops it.
     tree: Option<Arc<tree::Tree>>,
     /// Behaviors this one runs, read for the checks.
@@ -218,6 +221,7 @@ impl BehaviorEditor {
             trial: Trial::default(),
             breakpoints: BTreeSet::new(),
             acts: Vec::new(),
+            tape: Tape::default(),
             tree: None,
             framed: Framed::default(),
             watching: None,

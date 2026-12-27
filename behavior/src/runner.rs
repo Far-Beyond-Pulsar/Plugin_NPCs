@@ -190,6 +190,8 @@ pub struct Runner {
     runs: u64,
     random: u64,
     log: Option<VecDeque<Decision>>,
+    /// Decisions ever kept.
+    noted: u64,
     /// Said once: it never waits.
     busy: bool,
     /// What each Plan card is about.
@@ -224,6 +226,7 @@ impl Runner {
             runs: 0,
             random: seed ^ 0x9e37_79b9_7f4a_7c15,
             log: None,
+            noted: 0,
             busy: false,
             memos: BTreeMap::new(),
             planner: Planner::default(),
@@ -290,7 +293,22 @@ impl Runner {
                 log.pop_front();
             }
             log.push_back(Decision { at, about, what });
+            self.noted += 1;
         }
+    }
+
+    /// How many decisions it has kept, those since forgotten included.
+    pub fn noted(&self) -> u64 {
+        self.noted
+    }
+
+    /// Those kept after the first `noted`.
+    pub fn decisions_after(&self, noted: u64) -> impl Iterator<Item = &Decision> {
+        // A runner begun anew counts from nothing again.
+        let new = self.noted.checked_sub(noted).unwrap_or(self.noted);
+        let kept = self.decisions().count();
+        let skip = kept.saturating_sub(usize::try_from(new).unwrap_or(usize::MAX));
+        self.decisions().skip(skip)
     }
 
     /// Whether it did more than a frame allows, since this was last asked.
