@@ -60,6 +60,9 @@ const FEW: usize = 128;
 /// and in steps this large, metres: it is seldom that it has to grow.
 const ROOM: DVec3 = DVec3::new(1.0, 3.0, 1.0);
 const FIT_STEP: DVec3 = DVec3::new(32.0, 8.0, 32.0);
+/// The box is kept as f32, from its object: more than that rounds off, metres,
+/// and far less than a step.
+const ROUNDING: DVec3 = DVec3::splat(0.01);
 /// How far around an NPC it covers terrain, and the most it reaches from its
 /// object: what lies further is for one of its own.
 const AROUND_NPC: DVec3 = DVec3::new(96.0, 96.0, 96.0);
@@ -207,6 +210,8 @@ pub struct NavmeshBuilder {
     look_again: Option<(Instant, Duration)>,
     /// When navmeshes that fit the level are fitted again.
     fit_due: Option<Instant>,
+    /// The boxes they were given last, in the world.
+    fitted: HashMap<Entity, (DVec3, DVec3)>,
     places: HashMap<Entity, Covered>,
     bodies: Vec<For>,
     dirty: BTreeSet<(usize, TileKey)>,
@@ -334,7 +339,7 @@ impl NavmeshBuilder {
     }
 
     /// Make the navmeshes that fit the level as large as it is.
-    fn fit(&self, world: &mut World) {
+    fn fit(&mut self, world: &mut World) {
         let fitted: Vec<(Entity, DVec3, NavmeshComponent)> =
             attachments::enabled_components::<NavmeshComponent>(world)
                 .filter(|(_, _, navmesh)| navmesh.fits_level)
@@ -343,6 +348,7 @@ impl NavmeshBuilder {
                     Some((instance, at, navmesh.clone()))
                 })
                 .collect();
+        let before = std::mem::take(&mut self.fitted);
         if fitted.is_empty() {
             return;
         }
@@ -359,11 +365,11 @@ impl NavmeshBuilder {
             boxes.extend(around.map(|at| (at - AROUND_NPC, at + AROUND_NPC)));
         }
         for (instance, at, navmesh) in fitted {
-            // The rest of the level may be why it is as large as it is.
+            // The rest of the level may be why it is as large as it is. That
+            // part stays where it is while the object is dragged.
             let now = (!self.absent.is_empty()).then(|| {
-                let middle = at + Vec3::from(navmesh.middle).as_dvec3();
-                let half = Vec3::from(navmesh.size).as_dvec3() * 0.5;
-                (middle - half, middle + half)
+                let known = before.get(&instance).copied();
+                known.unwrap_or_else(|| saved_box(at, &navmesh))
             });
             let near = boxes.iter().chain(&now).filter_map(|&(low, high)| {
                 let (low, high) = (low.max(at - FARTHEST), high.min(at + FARTHEST));
@@ -374,6 +380,7 @@ impl NavmeshBuilder {
             };
             let low = (low / FIT_STEP).floor() * FIT_STEP;
             let high = (high / FIT_STEP).ceil() * FIT_STEP;
+            self.fitted.insert(instance, (low, high));
             let fits = NavmeshComponent {
                 size: (high - low).as_vec3().to_array(),
                 middle: ((low + high) * 0.5 - at).as_vec3().to_array(),
@@ -396,6 +403,11 @@ impl NavmeshBuilder {
         if !Arc::ptr_eq(&absent, &self.absent) {
             self.absent = absent;
             self.dirty.append(&mut self.left);
+            if self.scanned {
+                // Once all of the level is here a box that was too large fits
+                // again, whether or not a collider came.
+                self.due.get_or_insert(Instant::now() + SETTLE);
+            }
         }
         let mut changed = Vec::new();
         self.ground.follow(world, &self.planets, &mut changed);
@@ -1077,6 +1089,14 @@ impl NavmeshBuilder {
     }
 }
 
+/// The box in the world that a navmesh on an object at `at` was saved with. It
+/// is a little smaller: what rounding adds must not cost another step.
+fn saved_box(at: DVec3, navmesh: &NavmeshComponent) -> (DVec3, DVec3) {
+    let middle = at + Vec3::from(navmesh.middle).as_dvec3();
+    let half = Vec3::from(navmesh.size).as_dvec3() * 0.5;
+    (middle - half + ROUNDING, middle + half - ROUNDING)
+}
+
 /// The part of a navmesh's box a tile is built from. One that fits the level
 /// grows with it, which is nothing to the tiles inside.
 fn part_of(place: &Covered, grid: &Grid, key: TileKey) -> (DVec3, DVec3) {
@@ -1411,3 +1431,6 @@ impl Navigation {
             .then(|| file::write(&bodies))
     }
 }
+
+#[cfg(test)]
+mod tests;
