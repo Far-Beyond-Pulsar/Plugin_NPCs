@@ -40,8 +40,9 @@ mod tests {
     #[test]
     fn every_behavior_runs_as_it_is() {
         for file in FILES {
-            let text = std::str::from_utf8(file.bytes).unwrap();
-            let behavior = Behavior::load(text).unwrap();
+            // A Windows checkout may have CRLF line ends; the editor writes LF.
+            let text = std::str::from_utf8(file.bytes).unwrap().replace("\r\n", "\n");
+            let behavior = Behavior::load(&text).unwrap();
             let (tree, problems) = tree::build(file.path, &behavior, &|_| None);
             assert!(
                 tree.is_some() && problems.is_empty(),
