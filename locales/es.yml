@@ -6,3 +6,6 @@
 "The most milliseconds of a frame that NPCs may take. They take less where few are there. With more to do than fits, NPCs far from every player look where they go less often, and who waited longest looks and decides first. A frame at 60 a second has 16.7 milliseconds": "El máximo de milisegundos de un fotograma que pueden usar los NPC. Usan menos cuando hay pocos. Si hay más que hacer de lo que cabe, los NPC lejos de todos los jugadores miran por dónde van con menos frecuencia, y quien más ha esperado mira y decide primero. Un fotograma a 60 por segundo tiene 16,7 milisegundos"
 "Time for NPCs (ms per frame)": "Tiempo para NPC (ms por fotograma)"
 "Performance": "Rendimiento"
+"How teams take each other, as `Team, Other: friendly`, `neutral` or `hostile`, separated by `;`. A team that is not named here is friendly with itself and hostile to every other": "Cómo se tratan los equipos entre sí, como `Equipo, Otro: friendly`, `neutral` u `hostile`, separados por `;`. Un equipo que no aparece aquí es amistoso consigo mismo y hostil con todos los demás"
+"Team attitudes": "Actitudes entre equipos"
+"What NPCs may cost, and how teams take each other": "Cuánto pueden costar los NPC y cómo se tratan los equipos"
