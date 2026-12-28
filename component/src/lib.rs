@@ -68,8 +68,8 @@ pub mod squad;
 pub mod tasks;
 pub mod types;
 pub mod unread;
-mod waters;
 pub mod watch;
+mod waters;
 
 pub use activity::ActivitySpotComponent;
 pub use agent::NavAgentComponent;

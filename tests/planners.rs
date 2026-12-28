@@ -109,6 +109,7 @@ fn a_thousand_that_plan() {
         agent::drive(&mut game.world, FRAME);
         let walking = started.elapsed();
         let started = Instant::now();
+        controller::look(&game.world, FRAME);
         controller::think(&mut game.world, &mut NoScripts, FRAME);
         let thinking = started.elapsed();
         let whole = walking + thinking;

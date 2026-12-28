@@ -91,6 +91,7 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     p.add(ScriptPhaseRegistration {
         origin: p.origin(),
         name: "npcs.activities",
+        look: None,
         run: |world, _, seconds| schedule::run(world, seconds),
     });
     p.add(SharedStateRegistration {
@@ -105,18 +106,21 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     p.add(ScriptPhaseRegistration {
         origin: p.origin(),
         name: "npcs.behaviors",
+        look: Some(controller::look),
         run: controller::think,
     });
     // As the server does, where there is one: its clients are told of them.
     p.add(ScriptPhaseRegistration {
         origin: p.origin(),
         name: "npcs.groups",
+        look: None,
         run: |world, _, _| group::gather(world),
     });
     p.add(ScriptPhaseRegistration {
         origin: p.origin(),
         // Before "npcs.behaviors", so that a template sleeps before it acts.
         name: "npcs.arrivals",
+        look: None,
         run: |world, _, seconds| spawner::run(world, seconds),
     });
     p.add(AssetChangedRegistration {

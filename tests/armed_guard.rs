@@ -26,6 +26,7 @@ struct Play {
 impl Play {
     fn frame(&mut self) {
         self.game.frame();
+        controller::look(&self.game.world, FRAME);
         controller::think(&mut self.game.world, &mut NoScripts, FRAME);
     }
 

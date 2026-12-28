@@ -9,11 +9,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use atomic_refcell::AtomicRefMut;
 use audio_api::{Cause, Noises};
 use glam::{DVec2, DVec3};
 use npcs_nav::sight::Screens;
 use npcs_nav::squares::Squares;
+use parking_lot::Mutex;
 use physics_api::world::{Filter, Physics, Ray};
 use pulsar_events::gamma::DynValue;
 use pulsar_scene_model::attachments::{self, ComponentOwner};
@@ -75,6 +75,8 @@ struct Made {
     /// The team of who made it.
     team: Team,
     spread: Spread,
+    /// Someone was near enough to hear it while it was [`Spread::New`].
+    wanted: AtomicBool,
 }
 
 /// What is known of the ways a noise takes. The audio plugin finds them, for
@@ -100,6 +102,8 @@ struct Shared {
     players: Players,
     /// Where the players and their friends are.
     watching: Vec<DVec3>,
+    /// Between a [`look`] and the [`notice`] after it.
+    found: Mutex<Option<Found>>,
 }
 
 /// A team's name as a number; 0 without one.
@@ -149,6 +153,11 @@ pub fn noise(world: &mut World, noise: Noise) {
     let by = noise.by.and_then(|by| noticeable(world, by));
     let team = by.map_or(0, |by| team(&by.team));
     let home = shared(world);
+    let noises = home.and_then(|home| world.get::<Noises>(home));
+    let spread = match noises.is_some_and(Noises::is_answered) {
+        true => Spread::New,
+        false => Spread::Straight,
+    };
     if let Some(mut shared) = home.and_then(|home| world.get_mut::<Shared>(home)) {
         let when = shared.clock;
         if shared.noises.len() == NOISES {
@@ -158,7 +167,8 @@ pub fn noise(world: &mut World, noise: Noise) {
             noise,
             when,
             team,
-            spread: Spread::New,
+            spread,
+            wanted: AtomicBool::new(false),
         });
     }
 }
@@ -199,9 +209,9 @@ fn take_made(world: &mut World, home: Entity) {
     }
 }
 
-/// Keep the noises that ring, at `clock`, and let those be heard that it is
-/// known of by now how they spread. The last look was at `before`.
-fn ring(noises: &mut VecDeque<Made>, is_answered: bool, before: f64, clock: f64) {
+/// Keep the noises that ring, and let those be heard that it is known of by now
+/// how they spread. The last look was at `clock`.
+fn ring(noises: &mut VecDeque<Made>, clock: f64) {
     noises.retain_mut(|made| {
         let known = match &made.spread {
             Spread::Asked { noise, .. } if noise.ways().is_some() => {
@@ -209,26 +219,24 @@ fn ring(noises: &mut VecDeque<Made>, is_answered: bool, before: f64, clock: f64)
             }
             Spread::Asked { since, .. } if clock - since > PATIENCE => Spread::Straight,
             Spread::Asked { .. } => return true,
-            Spread::New if !is_answered => {
-                made.spread = Spread::Straight;
-                return clock - made.when <= RINGS;
-            }
             _ => return clock - made.when <= RINGS,
         };
         made.spread = known;
         // Nobody has listened to it since.
-        made.when = before;
+        made.when = clock;
         true
     });
 }
 
-/// Have it found how the noises spread that are `wanted`, as of a look at
+/// Have it found how the noises spread that someone may hear, as of a look at
 /// `clock`.
-fn ask(noises: &mut VecDeque<Made>, wanted: &[AtomicBool], asked: &mut Noises, clock: f64) {
+fn ask(noises: &mut VecDeque<Made>, asked: &mut Noises, clock: f64) {
     let is_asked = |made: &&Made| matches!(made.spread, Spread::Asked { .. });
     let mut left = ASKED.saturating_sub(noises.iter().filter(is_asked).count());
-    let wanted = noises.iter_mut().zip(wanted);
-    for (made, _) in wanted.filter(|(_, is_wanted)| is_wanted.load(Ordering::Relaxed)) {
+    for made in noises {
+        if !std::mem::take(made.wanted.get_mut()) {
+            continue;
+        }
         if left == 0 {
             made.spread = Spread::Straight;
             made.when = clock;
@@ -271,8 +279,6 @@ struct Scene<'w> {
     others: Vec<Other>,
     sides: Vec<Side>,
     noises: &'w VecDeque<Made>,
-    /// Those that someone is near enough to hear.
-    wanted: &'w [AtomicBool],
     /// Where they are, and where they come out of a portal.
     heard: Squares<Source, 8>,
     physics: Option<&'w dyn Physics>,
@@ -295,91 +301,155 @@ struct Looker<'w> {
     instance: Entity,
     owner: Entity,
     senses: &'w SensesComponent,
-    mind: AtomicRefMut<'w, Mind>,
+    next_look: f64,
+    noticed: &'w Noticed,
+}
+
+/// Someone who looks, and what it knows by it.
+struct Looking<'w> {
+    instance: Entity,
+    owner: Entity,
+    senses: &'w SensesComponent,
+    mind: Mind,
 }
 
 /// On whom, what, and who it is about.
 type Event = (Entity, &'static str, Entity);
 
-/// Notice what there is to notice. Call it before NPCs decide.
-pub fn look(world: &mut World, seconds: f32) {
-    let Some(home) = shared(world) else {
+/// What one of them saw and heard, on its senses.
+struct Look {
+    instance: Entity,
+    /// Its mind's revision when it looked.
+    before: u32,
+    mind: Mind,
+    events: Vec<Event>,
+}
+
+/// What a frame's looks found, until it is noticed.
+struct Found {
+    clock: f64,
+    looks: Vec<Look>,
+    /// Where the players and their friends are, when anyone looked.
+    watching: Option<Vec<DVec3>>,
+}
+
+/// Look and listen, by reading alone, so that others may read the level
+/// meanwhile. [`notice`] makes it known. Call it once a frame.
+pub fn look(world: &World, seconds: f32) {
+    let Some((_, shared)) = world.query::<&Shared>().next() else {
         return;
     };
     profiling::profile_scope!("NPCs::Senses");
-    let players = world.get_mut::<Shared>(home);
-    let players = players.map(|mut shared| std::mem::take(&mut shared.players));
-    let mut players = players.unwrap_or_default();
+    let clock = shared.clock + f64::from(seconds);
+    let (looks, watching) = everyone(world, clock, &shared.noises, &shared.players.objects);
+    *shared.found.lock() = Some(Found {
+        clock,
+        looks,
+        watching,
+    });
+}
+
+/// Know what the last [`look`] found, and make ready for the next. Call it
+/// before NPCs decide.
+pub fn notice(world: &mut World) {
+    let Some(home) = shared(world) else {
+        return;
+    };
+    profiling::profile_scope!("NPCs::Notice");
+    let shared = world.get_mut::<Shared>(home);
+    let Some((found, mut players, mut noises, mut clock)) = shared.map(|mut shared| {
+        let shared = &mut *shared;
+        let players = std::mem::take(&mut shared.players);
+        let noises = std::mem::take(&mut shared.noises);
+        (shared.found.get_mut().take(), players, noises, shared.clock)
+    }) else {
+        return;
+    };
+    let mut watching = None;
+    if let Some(found) = found {
+        (clock, watching) = (found.clock, found.watching);
+        if let Some(mut asked) = world.get_mut::<Noises>(home) {
+            ask(&mut noises, &mut asked, clock);
+        }
+        for look in found.looks {
+            know(world, look);
+        }
+    }
     for object in players.new_ones(world) {
         player::make_noticeable(world, object);
     }
-    let objects = players.objects.clone();
-    take_made(world, home);
-    let (mut before, mut clock, mut noises) = (0.0, 0.0, VecDeque::new());
+    ring(&mut noises, clock);
     if let Some(mut shared) = world.get_mut::<Shared>(home) {
-        before = shared.clock;
-        clock = before + f64::from(seconds);
-        shared.clock = clock;
-        shared.players = players;
-        noises = std::mem::take(&mut shared.noises);
-    }
-    let is_answered = world.get::<Noises>(home).is_some_and(Noises::is_answered);
-    ring(&mut noises, is_answered, before, clock);
-    let all = world.query::<&SensesComponent>();
-    let mut fresh = Vec::new();
-    if all.count() != world.query::<(&SensesComponent, &Noticed)>().count() {
-        let all = world
-            .query::<&SensesComponent>()
-            .map(|(instance, _)| instance);
-        fresh.extend(all.filter(|&instance| world.get::<Noticed>(instance).is_none()));
-    }
-    for (index, &instance) in fresh.iter().enumerate() {
-        // Spread over the frames, so that a crowd does not look all at once.
-        let wait = (index % 16) as f64 / 16.0 * LOOK_EVERY;
-        world.insert(instance, Noticed::new(clock + wait, before));
-    }
-    let wanted: Vec<AtomicBool> = noises.iter().map(|_| AtomicBool::new(false)).collect();
-    let (events, watching) = everyone(world, clock, &noises, &wanted, &objects);
-    if let Some(mut asked) = world.get_mut::<Noises>(home) {
-        ask(&mut noises, &wanted, &mut asked, clock);
-    }
-    if let Some(mut shared) = world.get_mut::<Shared>(home) {
-        shared.noises = noises;
+        (shared.clock, shared.players, shared.noises) = (clock, players, noises);
         if let Some(watching) = watching {
             shared.watching = watching;
         }
     }
-    for (on, name, who) in events {
+    take_made(world, home);
+    if world.query::<&SensesComponent>().count()
+        == world.query::<(&SensesComponent, &Noticed)>().count()
+    {
+        return;
+    }
+    let all = world.query::<&SensesComponent>();
+    let all = all.map(|(instance, _)| instance);
+    let fresh = all.filter(|&instance| world.get::<Noticed>(instance).is_none());
+    let fresh: Vec<Entity> = fresh.collect();
+    for (index, instance) in fresh.into_iter().enumerate() {
+        // Spread over the frames, so that a crowd does not look all at once.
+        let wait = (index % 16) as f64 / 16.0 * LOOK_EVERY;
+        world.insert(instance, Noticed::new(clock + wait, clock));
+    }
+}
+
+/// Have the one who took this `look` know what it found.
+fn know(world: &mut World, look: Look) {
+    let Some(noticed) = world.get::<Noticed>(look.instance) else {
+        return;
+    };
+    let mut mind = noticed.0.borrow_mut();
+    // It was made to forget meanwhile, and what it was looking at too.
+    if mind.forgot != look.mind.forgot {
+        return;
+    }
+    // Or it was hurt meanwhile.
+    let hurt = (mind.revision != look.before).then_some(mind.attacker);
+    let revision = mind.revision.wrapping_add(1);
+    *mind = look.mind;
+    mind.revision = revision;
+    mind.attacker = hurt.unwrap_or(mind.attacker);
+    drop(mind);
+    for (on, name, who) in look.events {
         queue_component_event(world, on, name, vec![DynValue::U64(who.bits())]);
     }
 }
 
-/// The looks of a frame, and what they lead to; and where the players and
-/// their friends are, when anyone looked.
+/// The looks of a frame; and where the players and their friends are, when
+/// anyone looked.
 fn everyone(
     world: &World,
     clock: f64,
     noises: &VecDeque<Made>,
-    wanted: &[AtomicBool],
     players: &[Entity],
-) -> (Vec<Event>, Option<Vec<DVec3>>) {
+) -> (Vec<Look>, Option<Vec<DVec3>>) {
     let mut due: Vec<Looker> = world
         .query::<(&SensesComponent, &ComponentOwner, &Noticed)>()
         .filter_map(|(instance, (senses, link, noticed))| {
-            let mind = noticed.0.borrow_mut();
-            let looks = mind.next_look <= clock && link.is_enabled();
+            let next_look = noticed.0.borrow().next_look;
+            let looks = next_look <= clock && link.is_enabled();
             (looks && agent::is_own(world, link.entity())).then(|| Looker {
                 instance,
                 owner: link.entity(),
                 senses,
-                mind,
+                next_look,
+                noticed,
             })
         })
         .collect();
     if due.is_empty() {
         return (Vec::new(), None);
     }
-    due.sort_unstable_by(|a, b| a.mind.next_look.total_cmp(&b.mind.next_look));
+    due.sort_unstable_by(|a, b| a.next_look.total_cmp(&b.next_look));
     let navigation = navigation::of(world);
     let navigation = navigation.as_ref().map(|navigation| navigation.read());
     let ups = Ups::of(world);
@@ -399,7 +469,6 @@ fn everyone(
         others,
         sides,
         noises,
-        wanted,
         heard: Squares::new(&places),
         physics: physics_api::world::of(world),
         ground: navigation.as_ref().and_then(|now| now.screens()),
@@ -407,24 +476,15 @@ fn everyone(
         attitudes: Attitudes::of(world),
     };
     let (started, time) = (Instant::now(), Part::Looking.time());
-    let mut events = Vec::new();
-    for batch in due.chunks_mut(BATCH) {
-        let chunks = batch.par_chunks_mut(TOGETHER);
-        let done: Vec<Vec<Event>> = chunks
-            .map(|lookers| {
-                let mut events = Vec::new();
-                for looker in lookers {
-                    looker.look(&scene, &mut events);
-                }
-                events
-            })
-            .collect();
-        events.extend(done.into_iter().flatten());
+    let mut looks = Vec::with_capacity(due.len());
+    for batch in due.chunks(BATCH) {
+        let batch = batch.par_iter().with_min_len(TOGETHER);
+        looks.par_extend(batch.map(|looker| looker.look(&scene)));
         if started.elapsed() > time {
             break;
         }
     }
-    (events, Some(watching))
+    (looks, Some(watching))
 }
 
 /// Where the noises come from, those that come out of a portal too.
@@ -515,9 +575,28 @@ fn others(world: &World, ups: &Ups) -> (Vec<Other>, Vec<Side>) {
 }
 
 impl Looker<'_> {
+    fn look(&self, scene: &Scene) -> Look {
+        let mind = self.noticed.0.borrow().clone();
+        let (before, mut events) = (mind.revision, Vec::new());
+        let mut looking = Looking {
+            instance: self.instance,
+            owner: self.owner,
+            senses: self.senses,
+            mind,
+        };
+        looking.look(scene, &mut events);
+        Look {
+            instance: self.instance,
+            before,
+            mind: looking.mind,
+            events,
+        }
+    }
+}
+
+impl Looking<'_> {
     fn look(&mut self, scene: &Scene, events: &mut Vec<Event>) {
         self.mind.next_look = scene.clock + LOOK_EVERY;
-        self.mind.revision = self.mind.revision.wrapping_add(1);
         let Some(matrix) = world_matrix_of(scene.world, self.owner) else {
             return;
         };
@@ -546,7 +625,7 @@ impl Looker<'_> {
                 their == 0 || scene.attitudes.between(team, their) == Attitude::Hostile
             })
         };
-        let mind = &mut *self.mind;
+        let mind = &mut self.mind;
         mind.seen.retain(|known| is_known(known) && is_enemy(known));
         mind.attacker = mind.attacker.filter(is_known);
         mind.heard = mind.heard.filter(|&(.., when)| when >= since);
@@ -605,7 +684,7 @@ impl Looker<'_> {
             }
             found.truncate(MINDED);
         }
-        let mind = &mut *self.mind;
+        let mind = &mut self.mind;
         for known in &mut mind.seen {
             // Whoever is not looked at now is as they were.
             known.plain &= found.iter().any(|(_, other)| other.object == known.who);
@@ -650,7 +729,7 @@ impl Looker<'_> {
                 return f64::INFINITY;
             }
             match made.spread {
-                Spread::New => scene.wanted[which].store(true, Ordering::Relaxed),
+                Spread::New => made.wanted.store(true, Ordering::Relaxed),
                 Spread::Asked { .. } => {}
                 Spread::Found(_) | Spread::Straight => {
                     // It may come both ways.

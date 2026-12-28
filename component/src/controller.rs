@@ -1,8 +1,10 @@
 //! Running a behavior on an NPC.
 //!
-//! [`think`] is called in the game's script phase, once a frame. It finds on all
-//! cores the NPCs to whom something happened; for those it tells the tree what
-//! ended, lets it decide and starts the tasks it chose. What the tasks do is in [`crate::tasks`].
+//! [`look`] and then [`think`] are called in the game's script phase, once a
+//! frame. What can be found out by reading alone is in [`look`], so that a frame
+//! may be drawn from the level meanwhile. [`think`] finds on all cores the NPCs
+//! to whom something happened; for those it tells the tree what ended, lets it
+//! decide and starts the tasks it chose. What the tasks do is in [`crate::tasks`].
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -332,7 +334,7 @@ pub struct Brain {
 }
 
 /// What the `nearest` sense found for one memory value.
-struct Near {
+pub(crate) struct Near {
     slot: usize,
     object: Option<Entity>,
     value: Value,
@@ -442,6 +444,9 @@ fn recall(world: &World, instance: Entity, name: &str) -> Result<Value, String> 
 /// The files of the level's behaviors, on an entity of its own components.
 struct BehaviorsHere(Arc<Mutex<Behaviors>>);
 
+/// What a [`look`] found nearest to each of these, until [`think`] has it.
+pub(crate) type Sought = Vec<(Entity, Vec<Near>)>;
+
 fn behaviors(world: &mut World, home: Entity) -> Arc<Mutex<Behaviors>> {
     if let Some((_, here)) = world.query::<&BehaviorsHere>().next() {
         return here.0.clone();
@@ -460,13 +465,26 @@ pub fn file_changed(world: &mut World, path: &Path) -> usize {
         .map_or(0, |(_, here)| here.0.clone().lock().changed(path))
 }
 
+/// Find out what NPCs see and hear and what is nearest to them, by reading
+/// alone. Call it once a frame, before [`think`], which makes it known.
+pub fn look(world: &World, seconds: f32) {
+    if !has_authority(world) {
+        return;
+    }
+    senses::look(world, seconds);
+    if let Some((_, here)) = world.query::<&BehaviorsHere>().next() {
+        let shared = &mut *here.0.lock();
+        shared.sought = seek(world, &mut shared.near, shared.clock);
+    }
+}
+
 /// Let the NPCs decide to whom something happened. Call it once a frame, where
 /// scripts run.
 pub fn think(world: &mut World, scripts: &mut dyn ScriptHost, seconds: f32) {
     if !has_authority(world) {
         return;
     }
-    senses::look(world, seconds);
+    senses::notice(world);
     profiling::profile_scope!("NPCs::Behaviors");
     let Some((home, _)) = world.query::<&AiControllerComponent>().next() else {
         return;
@@ -493,7 +511,8 @@ pub fn think(world: &mut World, scripts: &mut dyn ScriptHost, seconds: f32) {
             let _ = with_brain(world, instance, |_| {});
         }
     }
-    seek(world, &mut shared.near, now.clock);
+    let sought = std::mem::take(&mut shared.sought);
+    find(world, sought, now.clock);
     squad::forget_gone(world);
     let list = who_is_due(world, &now);
     let (started, time) = (Instant::now(), Part::Deciding.time());
@@ -556,7 +575,7 @@ pub(crate) fn planning_lines(world: &World, instance: Entity, plans: bool) -> Ve
 
 /// Look for what the `nearest` sense of NPCs is to find, whose turn it is. It
 /// has a quarter of what looking may take of a frame.
-fn seek(world: &mut World, index: &mut nearest::Index, clock: f64) {
+fn seek(world: &World, index: &mut nearest::Index, clock: f64) -> Sought {
     let mut due: Vec<(Entity, Entity, f64)> = world
         .query::<(&AiControllerComponent, &ComponentOwner, &Brain)>()
         .filter(|(_, (_, link, brain))| {
@@ -568,7 +587,7 @@ fn seek(world: &mut World, index: &mut nearest::Index, clock: f64) {
         .collect();
     index.forget_unasked(clock);
     if due.is_empty() {
-        return;
+        return Vec::new();
     }
     profiling::profile_scope!("NPCs::Nearest");
     due.sort_by(|a, b| a.2.total_cmp(&b.2));
@@ -590,8 +609,12 @@ fn seek(world: &mut World, index: &mut nearest::Index, clock: f64) {
         let near = search(world, index, seeker, runner.tree(), &brain.near, clock);
         found.push((instance, near));
     }
-    drop(navigation);
-    for (instance, near) in found {
+    found
+}
+
+/// Tell those who looked for something what was `sought` for them.
+fn find(world: &mut World, sought: Sought, clock: f64) {
+    for (instance, near) in sought {
         let Some(mut brain) = world.get_mut::<Brain>(instance) else {
             continue;
         };

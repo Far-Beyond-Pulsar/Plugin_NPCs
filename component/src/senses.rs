@@ -24,7 +24,7 @@ use pulsar_world_registry::pulsar_script_vm::{EventDecl, EventField, Type};
 pub(crate) use look::is_clear;
 pub(crate) use look::players;
 pub(crate) use look::team;
-pub use look::{Noise, look, noise};
+pub use look::{Noise, look, noise, notice};
 pub use player::PLAYER_TEAM;
 
 pub const SENSES_CLASS_NAME: &str = "SensesComponent";
@@ -187,7 +187,11 @@ impl SensesComponent {
     #[world_method(category = "NPCs|Senses")]
     fn forget(world: &mut World, entity: Entity) -> Result<(), String> {
         with_mind(world, entity, |mind| {
-            *mind = Mind::new(mind.next_look, mind.listened);
+            *mind = Mind {
+                forgot: mind.forgot.wrapping_add(1),
+                revision: mind.revision,
+                ..Mind::new(mind.next_look, mind.listened)
+            };
         });
         Ok(())
     }
@@ -226,7 +230,7 @@ struct Known {
 /// What a [`SensesComponent`] knows, on its entity.
 struct Noticed(AtomicRefCell<Mind>);
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Mind {
     seen: Vec<Known>,
     /// Where, by whom and when.
@@ -238,6 +242,8 @@ struct Mind {
     turn: u32,
     /// Moves when what it knows may have changed.
     revision: u32,
+    /// How often it was made to forget.
+    forgot: u32,
 }
 
 impl Mind {
