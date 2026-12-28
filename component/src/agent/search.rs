@@ -123,7 +123,10 @@ pub(super) fn search(
 
 /// Do `work` on every core with the first of `all`, as many as a frame has
 /// time for, and at least with one. The answers come in no order.
-fn in_time<T: Send, R: Send>(all: Vec<T>, work: impl Fn(T) -> Option<R> + Sync + Send) -> Vec<R> {
+pub(super) fn in_time<T: Send, R: Send>(
+    all: Vec<T>,
+    work: impl Fn(T) -> Option<R> + Sync + Send,
+) -> Vec<R> {
     let (started, time) = (Instant::now(), Part::Ways.time() / 2);
     let mut all = all.into_iter();
     let first = all.next().and_then(&work);

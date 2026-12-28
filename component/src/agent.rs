@@ -1,4 +1,5 @@
-//! Walking an object along the navmesh.
+//! Moving an object to where it is sent: along the navmesh, or through open
+//! space ([`afloat`]).
 //!
 //! [`move_to`] says where to; [`drive`], once a frame, finds the way, keeps
 //! agents out of each other's way and moves them: a character by asking it to
@@ -37,11 +38,13 @@ use serde::{Deserialize, Serialize};
 use crate::budget::Part;
 use crate::components::{NAV_LINK_CLASS_NAME, NavLinkComponent};
 use crate::navigation::{self, Navigation, REACH};
+pub use crate::open::Movement;
 use crate::planets::{Ground, LEVEL};
 use crate::tasks;
 use search::{LOOK_AGAIN, Shared, search};
 use turns::{Pass, Pause, Seen, Slot, Turns};
 
+mod afloat;
 mod driven;
 mod post;
 mod search;
@@ -76,10 +79,13 @@ pub enum MoverPath {
     /// In a line to the goal. Needs no navmesh, and goes into whatever
     /// stands between.
     Straight,
+    /// Through the air, over and round what is in the way, for a body that
+    /// flies. Needs no navmesh.
+    Open,
 }
 
-/// Walks its object along the navmesh, to wherever Move To or Follow sends
-/// it. It works without a behavior: a pet, a cart, click to move.
+/// Walks its object along the navmesh, or flies or swims it, to wherever Move
+/// To or Follow sends it. It works without a behavior: a pet, a cart, click to move.
 #[engine_class(category = "NPCs", clone, debug, serialize, deserialize)]
 #[serde(default)]
 pub struct NavAgentComponent {
@@ -87,6 +93,10 @@ pub struct NavAgentComponent {
     /// first one.
     #[property]
     pub body: String,
+    /// Whether it walks, flies or swims. One that flies or swims needs no
+    /// navmesh and has no Character.
+    #[property]
+    pub movement: Movement,
     /// Metres per second.
     #[property(min = 0.0, max = 100.0, step = 0.1)]
     pub walk_speed: f32,
@@ -109,12 +119,16 @@ pub struct NavAgentComponent {
     /// at its own rate.
     #[property(min = 0.0, max = 3600.0, step = 10.0)]
     pub turn_rate: f32,
-    /// Walks back to where it stood when it has nowhere to go and others have
+    /// Degrees its nose goes up and down with its way when it flies or swims.
+    /// 0: it stays level.
+    #[property(min = 0.0, max = 89.0, step = 5.0)]
+    pub leans: f32,
+    /// Goes back to where it stood when it has nowhere to go and others have
     /// pushed it from there.
     #[property]
     pub returns_to_place: bool,
-    /// The way of an object that does not walk, such as a vehicle. Its body
-    /// type should be one wide enough for it. Those who walk do not look at
+    /// The way of an object that another plugin moves, such as a vehicle. Its body
+    /// type should be one wide enough for it. Others do not look at
     /// this.
     #[property]
     pub mover_path: MoverPath,
@@ -124,6 +138,7 @@ impl Default for NavAgentComponent {
     fn default() -> Self {
         Self {
             body: String::new(),
+            movement: Movement::Walking,
             walk_speed: 1.6,
             run_speed: 4.5,
             running: false,
@@ -131,6 +146,7 @@ impl Default for NavAgentComponent {
             stop_within: 0.3,
             avoids_others: true,
             turn_rate: 540.0,
+            leans: 30.0,
             returns_to_place: false,
             mover_path: MoverPath::Navmesh,
         }
@@ -324,6 +340,8 @@ struct Going {
     /// Another plugin moves its object ([`driven`]), along this way.
     driven: bool,
     plan: Option<Box<driven::Plan>>,
+    /// It flies or swims.
+    afloat: Option<Box<afloat::Afloat>>,
 }
 
 /// Someone on a planet.
@@ -468,6 +486,9 @@ pub fn ahead(world: &World, instance: Entity) -> Vec<DVec3> {
     if let Some(plan) = &going.plan {
         return plan.way.ahead().to_vec();
     }
+    if let Some(afloat) = going.afloat.as_ref().filter(|_| going.goal.is_some()) {
+        return afloat.ahead();
+    }
     let ahead = going.route.iter().flat_map(Route::ahead);
     ahead.map(|to| going.to_world(to)).collect()
 }
@@ -564,7 +585,7 @@ pub fn drive(world: &mut World, seconds: f32) {
         post::follow(world);
     }
     // Those whose bodies others move are not walked.
-    let drivers = driven::mark(world);
+    let (drivers, afloat) = driven::mark(world);
     let Some(navigation) = navigation else {
         give_up(world, "the level has no navmesh");
         driven::drive(world, drivers, None, seconds);
@@ -590,6 +611,7 @@ pub fn drive(world: &mut World, seconds: f32) {
         }
     }
     driven::drive(world, drivers, Some(&navigation), seconds);
+    afloat::drive(world, &afloat, &navigation.read(), seconds);
     say_courses(world);
 }
 
@@ -629,11 +651,15 @@ fn say_courses(world: &mut World) {
         attached.iter().find_map(|&instance| {
             let agent = world.get::<NavAgentComponent>(instance)?;
             let going = world.get::<OnItsWay>(instance)?.0.borrow();
-            let route = going.route.as_ref()?;
             if !attachments::is_enabled(world, instance) {
                 return None;
             }
             let speed = agent.speed(going.trip.running.unwrap_or(agent.running));
+            if let Some(afloat) = &going.afloat {
+                going.goal?;
+                return Some((afloat.ahead(), speed, agent.acceleration));
+            }
+            let route = going.route.as_ref()?;
             // As far as it gets in that time, and the point after.
             let mut left = f64::from(speed) * TOLD;
             let mut at = going.before?;

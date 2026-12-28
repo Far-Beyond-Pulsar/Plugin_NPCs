@@ -7,7 +7,7 @@
 //! has to tell the other (optimal reciprocal collision avoidance; J. van den
 //! Berg, S. Guy, M. Lin and D. Manocha, 2011).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasherDefault;
 
 use glam::DVec3;
@@ -18,6 +18,11 @@ use crate::path::Quick;
 const AHEAD: f64 = 2.0;
 /// Others it looks out for: the nearest.
 const MOST: usize = 12;
+/// Ways in which it looks for what is solid.
+const WALLS: usize = 6;
+const ALL: usize = WALLS + MOST;
+/// Seconds in which it may come up to something solid at the soonest.
+const WALL: f64 = 0.5;
 /// Seconds in which two that touch come apart.
 const APART: f64 = 0.25;
 /// Seconds in which most of the way two are into each other is gone, and how
@@ -73,8 +78,23 @@ pub struct Flock {
 const NOBODY: u32 = u32::MAX;
 
 impl Flock {
-    /// `reach`: how far most will have to look, metres.
-    pub fn new(all: Vec<Flyer>, reach: f64) -> Self {
+    /// `reach`: how far most will have to look, metres. Of `others` those come
+    /// after `all` that are near one of them.
+    pub fn new(mut all: Vec<Flyer>, others: &[Flyer], reach: f64) -> Self {
+        if !others.is_empty() {
+            let cube = |at: DVec3| cube_of(at, reach.max(1.0) * 2.0);
+            let placed = all.iter().filter(|one| one.at.is_finite());
+            let middles: HashSet<[i32; 3], BuildHasherDefault<Quick>> =
+                placed.map(|one| cube(one.at)).collect();
+            let mut near: HashSet<[i32; 3], BuildHasherDefault<Quick>> = HashSet::default();
+            for [x, y, z] in middles {
+                for n in 0..27 {
+                    near.insert([x + n % 3 - 1, y + n / 3 % 3 - 1, z + n / 9 - 1]);
+                }
+            }
+            let others = others.iter().filter(|one| one.at.is_finite());
+            all.extend(others.filter(|one| near.contains(&cube(one.at))));
+        }
         let mut flock = Self {
             cube: reach.max(1.0),
             first: HashMap::default(),
@@ -127,31 +147,63 @@ impl Flock {
     }
 
     /// The velocity for number `who`, of `most` metres a second at most, that is
-    /// nearest to `wanted` and keeps it clear of the others.
-    pub fn steer(&self, who: usize, wanted: DVec3, most: f64) -> DVec3 {
+    /// nearest to `wanted` and keeps it clear of the others. `walls` says how
+    /// far it can go six ways before it meets something solid, each way of
+    /// length 1; it is asked only where others are near.
+    pub fn steer(
+        &self,
+        who: usize,
+        wanted: DVec3,
+        most: f64,
+        walls: impl FnOnce() -> [(DVec3, f64); WALLS],
+    ) -> DVec3 {
         let me = self.all[who];
         let (near, count) = self.near(who, most.max(me.velocity.length()) * AHEAD);
         let wanted = wanted.clamp_length_max(most);
+        if count == 0 {
+            return wanted;
+        }
         let mut planes = [Plane {
             at: DVec3::ZERO,
             out: DVec3::ZERO,
-        }; MOST];
+        }; ALL];
+        for (plane, (way, far)) in planes.iter_mut().zip(walls()) {
+            *plane = Plane {
+                at: way * (far.max(0.0) / WALL),
+                out: -way,
+            };
+        }
         // Where it is too tight to be clear of all for so long, it sees to
         // what comes first.
         let mut ahead = AHEAD;
         loop {
-            for (plane, (_, other)) in planes.iter_mut().zip(&near[..count]) {
+            for (plane, (_, other)) in planes[WALLS..].iter_mut().zip(&near[..count]) {
                 *plane = keep_off(&me, &self.all[*other as usize], ahead);
             }
-            let planes = &planes[..count];
+            let planes = &planes[..WALLS + count];
             if ahead <= APART {
-                return nearest(planes, wanted, most);
+                return nearest(planes, WALLS, wanted, most);
             }
             if let (velocity, None) = within(planes, wanted, most, false) {
                 return velocity;
             }
             ahead *= 0.5;
         }
+    }
+
+    /// Those whose bodies are within `reach` of number `who`'s: the nearest.
+    pub fn touching(&self, who: usize, reach: f64) -> Vec<usize> {
+        let (near, count) = self.near(who, reach);
+        near[..count]
+            .iter()
+            .map(|&(_, other)| other as usize)
+            .collect()
+    }
+
+    /// Whether a body of `radius` at `at` would touch nobody but number `who`.
+    pub fn is_free(&self, who: usize, at: DVec3, radius: f64) -> bool {
+        let mut all = self.all.iter().enumerate();
+        !all.any(|(other, one)| other != who && one.at.distance(at) < radius + one.radius)
     }
 
     /// How number `who` is to be pushed off those it touches, whatever else it
@@ -218,21 +270,22 @@ const LEAST: f64 = 1e-9;
 
 /// The velocity on the right side of all of `planes` that is nearest to
 /// `wanted`, `most` long at most; where there is none, the one that is least
-/// far on the wrong side of any.
-fn nearest(planes: &[Plane], wanted: DVec3, most: f64) -> DVec3 {
+/// far on the wrong side of any but the first `walls`, which it keeps to.
+fn nearest(planes: &[Plane], walls: usize, wanted: DVec3, most: f64) -> DVec3 {
     let (best, failed) = within(planes, wanted, most, false);
     let Some(failed) = failed else { return best };
     let mut best = best;
     let mut far = 0.0;
-    for number in failed..planes.len() {
+    for number in failed.max(walls)..planes.len() {
         let plane = planes[number];
         if plane.off(best) <= far {
             continue;
         }
         // Where it is as far on the wrong side of this one as of each before.
-        let mut between = [plane; MOST];
-        let mut count = 0;
-        for other in &planes[..number] {
+        let mut between = [plane; ALL];
+        let mut count = walls;
+        between[..walls].copy_from_slice(&planes[..walls]);
+        for other in &planes[walls..number] {
             let line = other.out.cross(plane.out);
             let at = if line.length_squared() <= LEAST {
                 if plane.out.dot(other.out) > 0.0 {
@@ -394,7 +447,7 @@ mod tests {
                 .collect();
             let wanted = any(n + 77_000);
             let wanted = wanted.clamp_length_max(1.0);
-            let took = nearest(&planes, wanted, 1.0);
+            let took = nearest(&planes, 0, wanted, 1.0);
             assert!(took.length() < 1.0 + 1e-6);
             let worst = |velocity: DVec3| {
                 let off = planes.iter().map(|plane| plane.off(velocity));
@@ -423,17 +476,24 @@ mod tests {
         assert!(free > 100 && shut > 50, "{free} and {shut}");
     }
 
-    /// Fly `all` to `goals`, and say how near two came to each other, as a
+    /// Fly `all` to `goals`, their middles no further than `room` from the
+    /// line along x each way, and say how near two came to each other, as a
     /// share of what they need, and how far each is from where it goes.
-    fn fly(all: &mut [Flyer], goals: &[DVec3], seconds: f64) -> (f64, f64) {
+    fn fly(all: &mut [Flyer], goals: &[DVec3], room: DVec3, seconds: f64) -> (f64, f64) {
         let (frame, speed, mut nearest) = (1.0 / 60.0, 5.0, f64::INFINITY);
         for _ in 0..(seconds / frame) as usize {
-            let flock = Flock::new(all.to_vec(), speed * AHEAD);
+            let flock = Flock::new(all.to_vec(), &[], speed * AHEAD);
             for (who, one) in all.iter_mut().enumerate() {
                 let wanted = (goals[who] - one.at).clamp_length_max(speed);
-                let next = flock.steer(who, wanted, speed);
+                let walls = || {
+                    let [x, y, z] = DVec3::AXES;
+                    let far = |way: DVec3| (way, way.abs().dot(room) - way.dot(one.at));
+                    [x, -x, y, -y, z, -z].map(far)
+                };
+                let next = flock.steer(who, wanted, speed, walls);
                 one.velocity += (next - one.velocity).clamp_length_max(20.0 * frame);
                 one.at += (one.velocity + flock.shove(who)) * frame;
+                one.at = one.at.clamp(-room, room);
             }
             for (who, one) in all.iter().enumerate() {
                 for other in &all[..who] {
@@ -447,6 +507,12 @@ mod tests {
             .zip(goals)
             .map(|(one, goal)| one.at.distance(*goal));
         (nearest, left.fold(0.0, f64::max))
+    }
+
+    const WIDE: DVec3 = DVec3::splat(1e3);
+
+    fn open() -> [(DVec3, f64); WALLS] {
+        [(DVec3::X, 1e3); WALLS]
     }
 
     fn still(at: DVec3) -> Flyer {
@@ -468,10 +534,29 @@ mod tests {
         ] {
             let ends = [way * -15.0, way * 15.0];
             let mut all = ends.map(still);
-            let (near, left) = fly(&mut all, &[ends[1], ends[0]], 10.0);
+            let (near, left) = fly(&mut all, &[ends[1], ends[0]], WIDE, 10.0);
             assert!(near > 0.99, "{way}: {near}");
             assert!(left < 0.1, "{way}: {left}");
         }
+    }
+
+    #[test]
+    fn two_groups_pass_each_other_in_a_passage() {
+        // Two abreast and two on top of each other, just.
+        let room = DVec3::new(1e3, 0.6, 0.6);
+        let place = |n: u32, side: f64| {
+            let (row, up, across) = (f64::from(n / 4), n & 1, n >> 1 & 1);
+            let at = DVec3::new(0.0, f64::from(up) - 0.5, f64::from(across) - 0.5);
+            at * 1.1 + DVec3::X * side * (8.0 + row * 1.5)
+        };
+        let both = || (0..16).map(|n| (n / 2, if n % 2 == 0 { -1.0 } else { 1.0 }));
+        let mut all: Vec<Flyer> = both().map(|(n, side)| still(place(n, side))).collect();
+        let goals: Vec<DVec3> = both().map(|(n, side)| place(n, -side)).collect();
+        let (near, _) = fly(&mut all, &goals, room, 15.0);
+        assert!(near > 0.8, "{near}");
+        // Who is there first may be in the way of who goes further.
+        let is_there = |(one, goal): (&Flyer, &DVec3)| one.at.x * goal.x.signum() > 7.0;
+        assert!(all.iter().zip(&goals).all(is_there), "{all:?}");
     }
 
     #[test]
@@ -486,7 +571,7 @@ mod tests {
         let starts: Vec<DVec3> = (0..60).map(on).collect();
         let goals: Vec<DVec3> = starts.iter().map(|&at| -at).collect();
         let mut all: Vec<Flyer> = starts.iter().map(|&at| still(at)).collect();
-        let (near, left) = fly(&mut all, &goals, 25.0);
+        let (near, left) = fly(&mut all, &goals, WIDE, 25.0);
         // All of them want to be in the middle at once.
         assert!(near > 0.8, "{near}");
         assert!(left < 0.2, "{left}");
@@ -496,13 +581,15 @@ mod tests {
     fn whoever_does_not_give_way_is_gone_round() {
         let mut all = [still(DVec3::X * -15.0), still(DVec3::ZERO)];
         all[1].gives_way = false;
-        let flock = Flock::new(all.to_vec(), 10.0);
-        assert_eq!(flock.steer(0, DVec3::NEG_X * 5.0, 5.0), DVec3::NEG_X * 5.0);
+        let flock = Flock::new(all.to_vec(), &[], 10.0);
+        let away = DVec3::NEG_X * 5.0;
+        assert_eq!(flock.steer(0, away, 5.0, open), away);
         let (mut one, frame, mut near) = (all[0], 1.0 / 60.0, f64::INFINITY);
         for _ in 0..600 {
-            let flock = Flock::new(vec![one, all[1]], 10.0);
+            let flock = Flock::new(vec![one], &[all[1], still(DVec3::Y * 90.0)], 10.0);
+            assert_eq!(flock.all().len(), 2, "one is far off");
             let wanted = (DVec3::X * 15.0 - one.at).clamp_length_max(5.0);
-            one.velocity = flock.steer(0, wanted, 5.0);
+            one.velocity = flock.steer(0, wanted, 5.0, open);
             one.at += one.velocity * frame;
             near = near.min(one.at.length());
         }

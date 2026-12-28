@@ -137,7 +137,7 @@ pub struct Game {
 impl Game {
     /// `side` metres a side of it, with `walls`.
     pub fn new(side: f32, walls: &[[f64; 4]]) -> Self {
-        let mut game = Self::bare(walls);
+        let mut game = Self::with_walls(walls);
         let size = [side, 20.0, side];
         let navmesh = NavmeshComponent {
             size,
@@ -149,10 +149,11 @@ impl Game {
 
     /// The ground alone, for a level that brings its own navmesh.
     pub fn without_navmesh() -> Self {
-        Self::bare(&[])
+        Self::with_walls(&[])
     }
 
-    fn bare(walls: &[[f64; 4]]) -> Self {
+    /// The ground and `walls`, with no navmesh.
+    pub fn with_walls(walls: &[[f64; 4]]) -> Self {
         let mut world = World::new();
         world.attach_change_tracker(pulsar_scenedb::SharedChangeTracker::new());
         let field = Arc::new(Field {
@@ -186,11 +187,16 @@ impl Game {
 
     pub fn frame(&mut self) {
         let started = Instant::now();
-        build::play(&mut self.world);
-        agent::drive(&mut self.world, FRAME);
+        self.step();
         let took = started.elapsed();
         self.longest = self.longest.max(took);
         std::thread::sleep(Duration::from_secs_f32(FRAME).saturating_sub(took));
+    }
+
+    /// A frame without waiting for the next.
+    pub fn step(&mut self) {
+        build::play(&mut self.world);
+        agent::drive(&mut self.world, FRAME);
     }
 
     pub fn at(&self, object: Entity) -> DVec3 {

@@ -95,3 +95,32 @@ fn a_stopped_one_has_no_order_and_a_failed_one_says_why() {
     let why = Status::Failed("stuck".into());
     assert_eq!(agent::status(&game.world, agent), why);
 }
+
+#[test]
+fn one_that_flies_is_told_the_way_through_open_space() {
+    // With no navmesh, and a wall 3 m high across the way.
+    let mut game = Game::with_walls(&[[-1.0, -60.0, 1.0, 60.0]]);
+    game.field.load();
+    let start = DVec3::new(-15.0, 0.5, 0.0);
+    let drone = NavAgentComponent {
+        mover_path: MoverPath::Open,
+        ..NavAgentComponent::default()
+    };
+    let (object, agent) = game.object(start, drone);
+    let fake = Arc::new(Fake {
+        object,
+        answer: Mutex::new(Progress::Moving),
+        orders: Mutex::default(),
+    });
+    let mine = game.world.spawn();
+    game.world.insert(mine, MoverHere(fake.clone()));
+    let goal = DVec3::new(15.0, 0.5, 0.0);
+    agent::move_to(&mut game.world, agent, Goal::Point(goal)).unwrap();
+    for _ in 0..60 {
+        game.frame();
+    }
+    let order = fake.orders.lock().unwrap()[0];
+    assert!(order.next.y > 2.9 && order.next.x < 1.5, "{order:?}");
+    assert!((30.0..32.0).contains(&order.left), "{order:?}");
+    assert_eq!(game.at(object), start, "it was flown");
+}
