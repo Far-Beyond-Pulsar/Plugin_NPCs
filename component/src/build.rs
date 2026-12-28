@@ -50,6 +50,7 @@ use crate::navigation::{self, Built, Covered, For, ForBody, Navigation, Navigati
 use crate::planets::Planets;
 use crate::solids::{self, COLLIDER, Hash};
 use crate::unread::Unread;
+use lanes::{Job, Lanes};
 
 /// A change waits this long for the next one, so a drag is not built at
 /// every step of it.
@@ -109,8 +110,9 @@ struct Known {
     owner: Entity,
     /// In the world, and in the frame of the planet it is on, if any.
     placed: DMat4,
-    /// The rigid frame it is under, and where that was when it was read.
-    frame: Option<(Entity, DMat4)>,
+    /// The rigid frame it is under, but for the planet it is on, and where that
+    /// was when it was read.
+    frame: Option<(Entity, Place)>,
     planet: Option<Entity>,
     at: DMat4,
     shown: Option<Arc<Vec<[Vec3; 3]>>>,
@@ -154,28 +156,44 @@ impl Known {
     /// Whether it stands elsewhere on its ground now that it is at `placed`.
     fn is_moved(&mut self, planets: &Planets, placed: DMat4) -> bool {
         self.placed = placed;
-        let (planet, at) = on_ground(planets, placed);
-        // On a planet that turns nothing stays the same to the last bit.
-        let stays = match planet {
-            None => at == self.at,
-            Some(_) => {
-                let turned = |axis: usize| self.at.col(axis).distance(at.col(axis));
-                (0..3).all(|axis| turned(axis) < 1e-5) && turned(3) < 1e-3
-            }
-        };
-        if planet == self.planet && stays {
+        let now = on_ground(planets, placed);
+        if is_same_place(&now, &(self.planet, self.at)) {
             return false;
         }
-        (self.planet, self.at) = (planet, at);
+        (self.planet, self.at) = now;
         true
     }
+
+    /// Whether the frame it was read under stands elsewhere on its ground by now,
+    /// or is gone.
+    fn is_left_behind(&self, world: &World, planets: &Planets) -> bool {
+        self.frame.as_ref().is_some_and(|(frame, was)| {
+            let now = solids::placed(world, *frame).map(|placed| on_ground(planets, placed));
+            now.is_none_or(|now| !is_same_place(&now, was))
+        })
+    }
+}
+
+/// The planet that something is on, if any, and where on it or in the world.
+type Place = (Option<Entity>, DMat4);
+
+fn is_same_place(a: &Place, b: &Place) -> bool {
+    a.0 == b.0
+        && match a.0 {
+            None => a.1 == b.1,
+            // On a planet that turns nothing stays the same to the last bit.
+            Some(_) => {
+                let turned = |axis: usize| a.1.col(axis).distance(b.1.col(axis));
+                (0..3).all(|axis| turned(axis) < 1e-5) && turned(3) < 1e-3
+            }
+        }
 }
 
 /// A box in the world, or in the frame of a planet.
 type Touched = (Option<Entity>, DVec3, DVec3);
 
 /// The planet that something at `placed` is on, and where on it.
-fn on_ground(planets: &Planets, placed: DMat4) -> (Option<Entity>, DMat4) {
+fn on_ground(planets: &Planets, placed: DMat4) -> Place {
     let Some(planet) = planets.at(placed.w_axis.truncate()) else {
         return (None, placed);
     };
@@ -270,6 +288,7 @@ pub struct NavmeshBuilder {
     dug: BTreeSet<(usize, TileKey)>,
     dug_due: Option<Instant>,
     digging: Option<Running>,
+    lanes: Lanes,
     jobs: u64,
     /// The last job each tile being built is in.
     newest: HashMap<(usize, TileKey), u64>,
@@ -855,7 +874,7 @@ impl NavmeshBuilder {
                             collider,
                             owner,
                             placed,
-                            frame: frame_of(world, owner),
+                            frame: None,
                             planet,
                             at,
                             shown: None,
@@ -867,6 +886,11 @@ impl NavmeshBuilder {
                     });
                     (known.collider, known.owner) = (collider, owner);
                     known.is_moved(&self.planets, placed);
+                    let frame = frame_of(world, owner).filter(|it| Some(*it) != known.planet);
+                    known.frame = frame.and_then(|frame| {
+                        let placed = solids::placed(world, frame)?;
+                        Some((frame, on_ground(&self.planets, placed)))
+                    });
                     known.waits = solids::shows(&known.collider);
                     if known.waits {
                         known.since = Instant::now();
@@ -879,10 +903,9 @@ impl NavmeshBuilder {
                     let known = self.known.remove(&instance);
                     // What leaves with its cell comes back with it, but elsewhere
                     // when it is part of something that went on meanwhile.
-                    let is_left_behind = known.as_ref().is_some_and(|known| {
-                        let at = |frame| solids::placed(world, frame);
-                        (known.frame).is_some_and(|(frame, was)| at(frame) != Some(was))
-                    });
+                    let is_left_behind = known
+                        .as_ref()
+                        .is_some_and(|known| known.is_left_behind(world, &self.planets));
                     if !playing || world.is_alive(instance) || is_left_behind {
                         touched.extend(known.and_then(|known| known.bounds()));
                     }
@@ -1130,7 +1153,17 @@ impl NavmeshBuilder {
             .extend(work.iter().map(|work| ((work.body, work.key), number)));
         let ground = self.ground.reader();
         let (send, results) = channel();
-        spawn(work, self.bodies.clone(), ground, send, playing);
+        let job = Job {
+            bodies: self.bodies.clone(),
+            ground,
+            send,
+        };
+        if playing || !cfg!(feature = "editor") {
+            self.lanes.build(work, job, dug);
+        } else {
+            #[cfg(feature = "editor")]
+            build_as_task(work, job);
+        }
         Some(Running {
             number,
             results: Mutex::new(results),
@@ -1358,43 +1391,23 @@ fn tiles_in<'a>(
 
 /// Do `work` off the frame: as a task of the editor, or among a game's own
 /// background work.
-fn spawn(work: Vec<Work>, bodies: Vec<For>, ground: Reader, send: Sender<Done>, playing: bool) {
-    #[cfg(feature = "editor")]
-    if !playing {
-        use editor_task_queue::{TaskDescription, TaskDuration};
-        let title = match work.len() {
-            1 => "Update navmesh (1 tile)".to_owned(),
-            count => format!("Update navmesh ({count} tiles)"),
-        };
-        editor_task_queue::global().submit(
-            TaskDescription::new(title, "navmesh", TaskDuration::Short),
-            move |task| {
-                let (stop, tell) = (|| task.is_cancelled(), |why| task.error(why));
-                match make_all(work, &bodies, &ground, &send, stop, tell) {
-                    0 => Ok(()),
-                    failed => Err(format!("{failed} tiles could not be built")),
-                }
-            },
-        );
-        return;
-    }
-    let _ = playing;
-    editor_task_queue::pools::spawn_background(move || {
-        // The shapes of colliders are made on this pool too, and bodies wait for
-        // those: tiles leave them half of it.
-        let lanes = (rayon::current_num_threads() / 2).max(1);
-        let next = Mutex::new(work.into_iter());
-        (0..lanes).into_par_iter().with_max_len(1).for_each(|_| {
-            loop {
-                let Some(work) = next.lock().next() else {
-                    return;
-                };
-                if let Err(error) = make_and_send(&work, &bodies, &ground, &send) {
-                    tracing::warn!("{error}");
-                }
+#[cfg(feature = "editor")]
+fn build_as_task(work: Vec<Work>, job: Job) {
+    use editor_task_queue::{TaskDescription, TaskDuration};
+    let title = match work.len() {
+        1 => "Update navmesh (1 tile)".to_owned(),
+        count => format!("Update navmesh ({count} tiles)"),
+    };
+    editor_task_queue::global().submit(
+        TaskDescription::new(title, "navmesh", TaskDuration::Short),
+        move |task| {
+            let (stop, tell) = (|| task.is_cancelled(), |why| task.error(why));
+            match make_all(work, &job.bodies, &job.ground, &job.send, stop, tell) {
+                0 => Ok(()),
+                failed => Err(format!("{failed} tiles could not be built")),
             }
-        });
-    });
+        },
+    );
 }
 
 /// Build what of `work` is not up to date, and say how many failed.
@@ -1550,19 +1563,19 @@ fn colliders(world: &World) -> impl Iterator<Item = Entity> + '_ {
         .map(|(instance, _)| instance)
 }
 
-/// Whether `object` is `above` or somewhere under it.
-/// The rigid frame that `object` is under, or is itself, and where that is.
-fn frame_of(world: &World, object: Entity) -> Option<(Entity, DMat4)> {
+/// The rigid frame that `object` is under, or is itself.
+fn frame_of(world: &World, object: Entity) -> Option<Entity> {
     let mut at = object;
     for _ in 0..MAX_DEPTH {
         if world.get::<RigidFrame>(at).is_some() {
-            return Some((at, solids::placed(world, at)?));
+            return Some(at);
         }
         at = world.get::<Parent>(at)?.0;
     }
     None
 }
 
+/// Whether `object` is `above` or somewhere under it.
 fn is_under(world: &World, object: Entity, above: Entity) -> bool {
     let mut at = object;
     for _ in 0..MAX_DEPTH {
@@ -1689,5 +1702,6 @@ impl Navigation {
     }
 }
 
+mod lanes;
 #[cfg(test)]
 mod tests;

@@ -404,6 +404,46 @@ fn what_left_with_a_ship_that_moved_is_no_longer_in_the_way() {
     assert!(way(&world) < 21.0, "it is gone");
 }
 
+/// A wall that was read again where the ship went is where it was read last.
+#[test]
+fn a_wall_is_left_behind_only_where_it_was_read_last() {
+    let mut world = streaming_game();
+    let ship = world.spawn();
+    move_to(&mut world, ship, DVec3::ZERO);
+    world.insert(ship, RigidFrame);
+    let wall = wall(&mut world);
+    world.insert(wall, Parent(ship));
+    play_on(&mut world);
+    let is_left_behind = |world: &World| {
+        let builder = builder_of(world);
+        let builder = builder.lock();
+        let known = builder.known.values().find(|known| known.owner == wall);
+        known.unwrap().is_left_behind(world, &builder.planets)
+    };
+    assert!(!is_left_behind(&world));
+    move_to(&mut world, ship, DVec3::Y * 100.0);
+    assert!(is_left_behind(&world), "the ship went on");
+    let instance = attachments::instances(&world, wall)[0];
+    builder_of(&world).lock().changed.insert(instance);
+    builder_of(&world).lock().due = Some(Instant::now());
+    play_on(&mut world);
+    assert!(!is_left_behind(&world), "it was read where the ship is now");
+    move_to(&mut world, ship, DVec3::ZERO);
+    assert!(is_left_behind(&world), "the ship came back");
+}
+
+/// What stands still on a planet that turns is in the same place, though its
+/// numbers are not the same to the last bit.
+#[test]
+fn a_planet_that_turns_leaves_nothing_behind() {
+    let mut world = World::new();
+    let planet = Some(world.spawn());
+    let at = |by: f64| DMat4::from_translation(DVec3::new(50.0 + by, 0.0, 0.0));
+    assert!(is_same_place(&(planet, at(1e-6)), &(planet, at(0.0))));
+    assert!(!is_same_place(&(planet, at(0.1)), &(planet, at(0.0))));
+    assert!(!is_same_place(&(None, at(0.0)), &(planet, at(0.0))));
+}
+
 #[test]
 fn a_saved_tile_that_is_dug_in_has_what_streamed_in_since_the_start() {
     let mut world = streaming_game();
