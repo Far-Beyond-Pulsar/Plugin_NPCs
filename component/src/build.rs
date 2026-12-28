@@ -35,6 +35,7 @@ use physics_api::collider::Placed;
 use pulsar_class::replication::has_authority;
 use pulsar_scene_model::attachments::{self, ComponentOwner};
 use pulsar_scene_model::components::{Parent, Transform};
+use pulsar_scene_model::frames::RigidFrame;
 use pulsar_scene_model::hierarchy_transform::{MAX_DEPTH, world_matrix_of};
 use pulsar_scenedb::{ChangeCursor, ChangeRead, ComponentChangeKind, Entity, Subsystem, World};
 use pulsar_solids::Region;
@@ -108,6 +109,8 @@ struct Known {
     owner: Entity,
     /// In the world, and in the frame of the planet it is on, if any.
     placed: DMat4,
+    /// The rigid frame it is under, and where that was when it was read.
+    frame: Option<(Entity, DMat4)>,
     planet: Option<Entity>,
     at: DMat4,
     shown: Option<Arc<Vec<[Vec3; 3]>>>,
@@ -852,6 +855,7 @@ impl NavmeshBuilder {
                             collider,
                             owner,
                             placed,
+                            frame: frame_of(world, owner),
                             planet,
                             at,
                             shown: None,
@@ -873,8 +877,13 @@ impl NavmeshBuilder {
                 }
                 _ => {
                     let known = self.known.remove(&instance);
-                    // What leaves with its cell comes back with it.
-                    if !playing || world.is_alive(instance) {
+                    // What leaves with its cell comes back with it, but elsewhere
+                    // when it is part of something that went on meanwhile.
+                    let is_left_behind = known.as_ref().is_some_and(|known| {
+                        let at = |frame| solids::placed(world, frame);
+                        (known.frame).is_some_and(|(frame, was)| at(frame) != Some(was))
+                    });
+                    if !playing || world.is_alive(instance) || is_left_behind {
                         touched.extend(known.and_then(|known| known.bounds()));
                     }
                 }
@@ -1371,8 +1380,20 @@ fn spawn(work: Vec<Work>, bodies: Vec<For>, ground: Reader, send: Sender<Done>, 
     }
     let _ = playing;
     editor_task_queue::pools::spawn_background(move || {
-        let tell = |why| tracing::warn!("{why}");
-        make_all(work, &bodies, &ground, &send, || false, tell);
+        // The shapes of colliders are made on this pool too, and bodies wait for
+        // those: tiles leave them half of it.
+        let lanes = (rayon::current_num_threads() / 2).max(1);
+        let next = Mutex::new(work.into_iter());
+        (0..lanes).into_par_iter().with_max_len(1).for_each(|_| {
+            loop {
+                let Some(work) = next.lock().next() else {
+                    return;
+                };
+                if let Err(error) = make_and_send(&work, &bodies, &ground, &send) {
+                    tracing::warn!("{error}");
+                }
+            }
+        });
     });
 }
 
@@ -1390,28 +1411,42 @@ fn make_all(
             if stop() {
                 return false;
             }
-            let kind = &bodies[work.body];
-            let mut screen = None;
-            let made = make(work, kind, ground, &mut screen);
+            let made = make_and_send(work, bodies, ground, send);
             if let Err(error) = &made {
                 tell(error.to_string());
             }
-            let failed = made.is_err();
-            let _ = send.send(Done {
-                body: work.body,
-                kind: kind.clone(),
-                key: work.key,
-                made: made.unwrap_or_else(|_| {
-                    Made::New(Built {
-                        stamp: work.stamp,
-                        tile: None,
-                    })
-                }),
-                screen,
-            });
-            failed
+            made.is_err()
         })
         .count()
+}
+
+/// Send the tile as it is now, or none when it cannot be built.
+fn make_and_send(
+    work: &Work,
+    bodies: &[For],
+    ground: &Reader,
+    send: &Sender<Done>,
+) -> Result<(), BuildError> {
+    let kind = &bodies[work.body];
+    let mut screen = None;
+    let (made, result) = match make(work, kind, ground, &mut screen) {
+        Ok(made) => (made, Ok(())),
+        Err(error) => {
+            let none = Built {
+                stamp: work.stamp,
+                tile: None,
+            };
+            (Made::New(none), Err(error))
+        }
+    };
+    let _ = send.send(Done {
+        body: work.body,
+        kind: kind.clone(),
+        key: work.key,
+        made,
+        screen,
+    });
+    result
 }
 
 /// The tile as it is now, and what the ground in it hides.
@@ -1516,6 +1551,18 @@ fn colliders(world: &World) -> impl Iterator<Item = Entity> + '_ {
 }
 
 /// Whether `object` is `above` or somewhere under it.
+/// The rigid frame that `object` is under, or is itself, and where that is.
+fn frame_of(world: &World, object: Entity) -> Option<(Entity, DMat4)> {
+    let mut at = object;
+    for _ in 0..MAX_DEPTH {
+        if world.get::<RigidFrame>(at).is_some() {
+            return Some((at, solids::placed(world, at)?));
+        }
+        at = world.get::<Parent>(at)?.0;
+    }
+    None
+}
+
 fn is_under(world: &World, object: Entity, above: Entity) -> bool {
     let mut at = object;
     for _ in 0..MAX_DEPTH {

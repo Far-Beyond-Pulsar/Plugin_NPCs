@@ -385,6 +385,25 @@ fn a_tile_the_game_built_takes_in_what_streams_in_later() {
     assert!(way(&world) > 25.0, "around the wall again");
 }
 
+/// A ship's wall leaves with its cell, the ship goes on, and the wall comes back
+/// where that is now: none is left where it was.
+#[test]
+fn what_left_with_a_ship_that_moved_is_no_longer_in_the_way() {
+    let mut world = streaming_game();
+    let ship = world.spawn();
+    move_to(&mut world, ship, DVec3::ZERO);
+    world.insert(ship, RigidFrame);
+    let wall = wall(&mut world);
+    world.insert(wall, Parent(ship));
+    play_on(&mut world);
+    assert!(way(&world) > 25.0, "around the wall");
+    move_to(&mut world, ship, DVec3::Y * 100.0);
+    attachments::detach_all(&mut world, wall);
+    world.despawn(wall);
+    play_on(&mut world);
+    assert!(way(&world) < 21.0, "it is gone");
+}
+
 #[test]
 fn a_saved_tile_that_is_dug_in_has_what_streamed_in_since_the_start() {
     let mut world = streaming_game();
