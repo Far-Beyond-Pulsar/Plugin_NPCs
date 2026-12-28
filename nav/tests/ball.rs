@@ -6,7 +6,7 @@ use glam::{DVec2, DVec3, Vec3};
 use npcs_nav::avoid::{Mover, patience};
 use npcs_nav::build::{self, Solid};
 use npcs_nav::columns;
-use npcs_nav::crowd::{Ask, Crowd, OnBall, One};
+use npcs_nav::crowd::{Ask, Crowd, OnBall, One, Steered};
 use npcs_nav::mesh::Crossing;
 use npcs_nav::path::Costs;
 use npcs_nav::walk::{Onward, Route, WALL};
@@ -369,18 +369,24 @@ fn two_crowds_pass_through_each_other_over_an_edge() {
             });
         }
         let wall = |ask: &Ask| planet.mesh.rim(all[ask.who].0, WALL);
-        let mut chosen = vec![DVec2::ZERO; all.len()];
+        let mut chosen = vec![Steered::default(); all.len()];
         crowd.steer(&asks, wall, &mut chosen);
         for ((one, chosen), ask) in all.iter_mut().zip(chosen).zip(asks) {
-            let here = one.0.point;
-            let moved = planet
-                .mesh
-                .walk(one.0, grid.stepped(here, chosen * FRAME))
-                .place;
-            let went = grid.way(here, moved.point) / FRAME;
-            assert!((went - chosen).length() < 0.05, "{went} for {chosen}");
-            one.2 = grid.turned(here, moved.point, went);
-            one.3 = patience(one.3, went, ask.wanted, FRAME);
+            let start = one.0.point;
+            let walk = |from: Place, way: DVec2| {
+                let to = grid.stepped(from.point, way * FRAME);
+                planet.mesh.walk(from, to).place
+            };
+            let pushed = walk(one.0, chosen.shove);
+            let moved = walk(pushed, chosen.velocity);
+            let went = grid.way(pushed.point, moved.point) / FRAME;
+            assert!(
+                (went - chosen.velocity).length() < 0.05,
+                "{went} for {chosen:?}"
+            );
+            one.2 = grid.turned(start, moved.point, went);
+            let all_of_it = grid.way(start, moved.point) / FRAME;
+            one.3 = patience(one.3, all_of_it, ask.wanted, FRAME);
             one.0 = moved;
         }
         let at: Vec<DVec3> = all.iter().map(|one| grid.to_space(one.0.point)).collect();

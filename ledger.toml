@@ -7,6 +7,17 @@
 # ── Exposed component classes ───────────────────────────────────
 
 [[class]]
+name = "ActivitySpotComponent"
+category = "NPCs"
+world_registered = true
+own_gpu_columns = false
+owner = "npcs_component::activity"
+disposition = "non-render: a place NPCs use, of what kind and for how many at once; read by the Use Spot task, whose claims are a component on an entity of their own"
+target_contract = "10-actor-plugin-and-schedule-boundaries.md"
+test = "plugins/vendor/npcs/tests/activity.rs the_nearest_free_spot_of_its_kind_is_taken"
+status = "verified"
+
+[[class]]
 name = "AiControllerComponent"
 category = "NPCs"
 world_registered = true
@@ -15,6 +26,28 @@ owner = "npcs_component::controller"
 disposition = "non-render: which behavior its object runs and its own memory values; read by the npcs.behaviors script phase, whose state (Brain) is a component on the same entity"
 target_contract = "10-actor-plugin-and-schedule-boundaries.md"
 test = "Pulsar-Native plugins/installed/tests/npcs_behaviors.rs a_guard_patrols_chases_what_it_is_told_of_and_goes_back"
+status = "verified"
+
+[[class]]
+name = "AttitudesComponent"
+category = "NPCs"
+world_registered = true
+own_gpu_columns = false
+owner = "npcs_component::attitudes"
+disposition = "non-render: how the teams of this level take each other, over the setting npcs.attitudes; read by senses::look and changed by scripts"
+target_contract = "10-actor-plugin-and-schedule-boundaries.md"
+test = "plugins/vendor/npcs/tests/senses.rs who_is_an_enemy_is_as_the_level_says"
+status = "verified"
+
+[[class]]
+name = "DayClockComponent"
+category = "NPCs"
+world_registered = true
+own_gpu_columns = false
+owner = "npcs_component::schedule"
+disposition = "non-render: the hour of the level and how long its day is; moved on by the npcs.activities script phase"
+target_contract = "10-actor-plugin-and-schedule-boundaries.md"
+test = "Pulsar-Native plugins/installed/tests/npcs_level.rs an_npc_goes_where_the_hour_has_it_go, a_level_without_a_clock_gets_one_and_a_clock_can_stand_still; npcs_zones.rs it_is_the_same_hour_on_every_server_whichever_was_away"
 status = "verified"
 
 [[class]]
@@ -95,6 +128,17 @@ test = "Pulsar-Native plugins/installed/tests/npcs_behaviors.rs a_guard_patrols_
 status = "verified"
 
 [[class]]
+name = "ScheduleComponent"
+category = "NPCs"
+world_registered = true
+own_gpu_columns = false
+owner = "npcs_component::schedule"
+disposition = "non-render: what its NPC does at which hour and where; the npcs.activities script phase writes both into the memory of the behavior"
+target_contract = "10-actor-plugin-and-schedule-boundaries.md"
+test = "Pulsar-Native plugins/installed/tests/npcs_level.rs an_npc_goes_where_the_hour_has_it_go"
+status = "verified"
+
+[[class]]
 name = "SensesComponent"
 category = "NPCs"
 world_registered = true
@@ -103,6 +147,49 @@ owner = "npcs_component::senses"
 disposition = "non-render: how far its object sees and hears; read by senses::look, whose state (Noticed) is a component on the same entity"
 target_contract = "10-actor-plugin-and-schedule-boundaries.md"
 test = "Pulsar-Native plugins/installed/tests/npcs.rs an_npc_sees_hears_and_forgets"
+status = "verified"
+
+[[class]]
+name = "SpawnerComponent"
+category = "NPCs"
+world_registered = true
+own_gpu_columns = false
+owner = "npcs_component::spawner"
+disposition = "non-render: which NPC it keeps copies of, how many and when; the npcs.arrivals script phase makes and removes them"
+target_contract = "10-actor-plugin-and-schedule-boundaries.md"
+test = "Pulsar-Native plugins/installed/tests/npcs_level.rs a_spawner_keeps_so_many_alive_and_copies_one_that_sleeps, a_wave_comes_when_the_last_is_gone_until_all_are_made, those_far_from_every_player_are_taken_away_and_come_back"
+status = "verified"
+
+[[class]]
+name = "SpotSearchComponent"
+category = "NPCs"
+world_registered = true
+own_gpu_columns = false
+owner = "npcs_component::query"
+disposition = "non-render: what makes a place good and how much each part counts; read by the Find Spot task, which walks to the best, and by the editor to show the scores"
+target_contract = "10-actor-plugin-and-schedule-boundaries.md"
+test = "Pulsar-Native plugins/installed/tests/npcs_level.rs an_npc_walks_to_the_best_place_of_a_search"
+status = "verified"
+
+[[class]]
+name = "SquadComponent"
+category = "NPCs"
+world_registered = true
+own_gpu_columns = false
+owner = "npcs_component::squad"
+disposition = "non-render: the squad of its NPC and the memory values it shares; read when its behavior runs, with the boards of all squads in a component on an entity of their own"
+target_contract = "10-actor-plugin-and-schedule-boundaries.md"
+test = "Pulsar-Native plugins/installed/tests/npcs_level.rs a_squad_knows_what_one_of_it_does_for_as_long_as_that_one_does, one_that_leaves_its_squad_takes_what_it_knows_with_it, a_squad_parts_its_enemies_among_it"
+status = "verified"
+
+[[site]]
+pattern = "change-cursor"
+file = "plugins/vendor/npcs/component/src/senses/nearest.rs"
+count = 1
+owner = "npcs_component::senses::nearest"
+disposition = "non-render: which objects got or lost a component of a class that a behavior looks for, so that the search does not walk every component; one cursor for each class asked for, let go when nothing asks any more"
+target_contract = "10-actor-plugin-and-schedule-boundaries.md"
+test = "plugins/vendor/npcs/tests/nearest.rs the_nearest_it_can_walk_to_is_found"
 status = "verified"
 
 [[site]]

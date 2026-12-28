@@ -8,8 +8,9 @@
 //! `.navmesh` builds nothing.
 //!
 //! In a playing level the colliders are read once, for what the saved file
-//! lacks. After that only the ground is followed: tiles over a hole that was
-//! just dug are built before any others, by a job of their own.
+//! lacks, and those that come and go later for open space alone
+//! ([`crate::open`]). After that only the ground is followed: tiles over a hole
+//! that was just dug are built before any others, by a job of their own.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -38,6 +39,7 @@ use crate::agent::{self, NavAgentComponent};
 use crate::components::{NavmeshComponent, NavmeshPath};
 use crate::ground::{Ground, Reader};
 use crate::navigation::{self, Built, Covered, For, ForBody, Navigation, NavigationHere, touches};
+use crate::open::tiles::{self, Stands, Tiles};
 use crate::planets::Planets;
 use crate::solids::{self, COLLIDER, Hash};
 use crate::unread::Unread;
@@ -220,6 +222,14 @@ pub struct NavmeshBuilder {
     /// The last job each tile being built is in.
     newest: HashMap<(usize, TileKey), u64>,
     planets: Planets,
+    /// The open space of those who fly or swim, and the colliders that came or
+    /// went since it was told.
+    open: Tiles,
+    touched: Vec<Touched>,
+    /// Components that come and go in a playing level.
+    arrivals: Option<ChangeCursor>,
+    /// The colliders that came since it began.
+    arrived: HashSet<Entity>,
     /// What each body's navmesh covers of its planet, and as of when.
     covers: Vec<Cover>,
     covered: Option<(Instant, u64)>,
@@ -402,7 +412,9 @@ impl NavmeshBuilder {
         // The saved tiles are all there is to a packaged level without ground
         // that changes, or that comes as people walk on it. A level that was
         // never saved with its tiles has them built here.
+        let is_open = playing && tiles::is_needed(world);
         self.asleep = playing
+            && !is_open
             && !cfg!(feature = "editor")
             && !self.ground.has(None)
             && self.planets.all().is_empty()
@@ -418,6 +430,8 @@ impl NavmeshBuilder {
         }
         if !(playing && self.scanned) {
             self.notice(world);
+        } else if is_open {
+            self.notice_arrivals(world);
         }
         let now = Instant::now();
         if self.look_again.is_some_and(|(at, _)| at <= now) {
@@ -439,11 +453,18 @@ impl NavmeshBuilder {
                 self.hold.get_or_insert(now + WAIT_FOR_MESHES);
             }
             self.scanned = true;
-            let solids = self.known.values().filter_map(|known| {
-                let (solid, _, low, high) = known.solid.as_ref()?;
-                Some((known.planet, solid.clone(), *low, *high))
-            });
-            navigation.write().probe.solids = solids.collect();
+            navigation.write().probe.solids = self.stands().collect();
+            self.open.stands = Arc::new(Stands::new(self.stands()));
+        }
+        if is_open {
+            let touched = std::mem::take(&mut self.touched).into_iter();
+            let touched = touched.map(|(planet, min, max)| (planet, Region { min, max }));
+            let changed = changed.iter().copied().chain(touched);
+            let can_build = self.scanned;
+            self.open
+                .follow(world, navigation, &self.ground, changed, can_build);
+        } else {
+            self.touched.clear();
         }
         self.follow_places(navigation);
         self.cover(world, navigation);
@@ -682,6 +703,47 @@ impl NavmeshBuilder {
         }
     }
 
+    /// The colliders there are, each with the planet it is on.
+    fn stands(&self) -> impl Iterator<Item = (Option<Entity>, Arc<Solid>, DVec3, DVec3)> {
+        self.known.values().filter_map(|known| {
+            let (solid, _, low, high) = known.solid.as_ref()?;
+            Some((known.planet, solid.clone(), *low, *high))
+        })
+    }
+
+    /// Read which colliders came to a playing level or left it: a part of it
+    /// that was not there before, first of all.
+    fn notice_arrivals(&mut self, world: &World) {
+        let Some(cursor) = &mut self.arrivals else {
+            self.arrivals = Some(world.open_change_cursor::<ComponentOwner>());
+            let new = colliders(world).filter(|collider| !self.known.contains_key(collider));
+            self.arrived.extend(new);
+            self.take_arrivals();
+            return;
+        };
+        let mut changes = Vec::new();
+        if world.read_changes(cursor, &mut changes) == ChangeRead::Overflowed {
+            let known = self.known.keys().copied();
+            self.arrived.extend(colliders(world).chain(known));
+        }
+        for change in changes {
+            let meta = attachments::meta(world, change.entity);
+            let is_one = meta.is_some_and(|meta| meta.class_name == COLLIDER);
+            if is_one || self.known.contains_key(&change.entity) {
+                self.arrived.insert(change.entity);
+            }
+        }
+        self.take_arrivals();
+    }
+
+    fn take_arrivals(&mut self) {
+        let new: Vec<Entity> = self.arrived.difference(&self.changed).copied().collect();
+        if !new.is_empty() {
+            self.changed.extend(new);
+            self.due.get_or_insert(Instant::now() + SETTLE);
+        }
+    }
+
     /// Read the level from the start.
     fn restart(&mut self, world: &World) {
         self.cursors = vec![
@@ -706,7 +768,7 @@ impl NavmeshBuilder {
     /// that changed.
     fn scan(&mut self, world: &World) {
         profiling::profile_scope!("NPCs::ReadColliders");
-        let mut touched = Vec::new();
+        let mut touched: Vec<(Entity, Touched)> = Vec::new();
         let mut remake: HashSet<Entity> = HashSet::new();
         for instance in std::mem::take(&mut self.changed) {
             // A game's author has no panel to read it in.
@@ -740,7 +802,7 @@ impl NavmeshBuilder {
                 _ => touched.extend(
                     self.known
                         .remove(&instance)
-                        .and_then(|known| known.bounds()),
+                        .and_then(|known| Some((instance, known.bounds()?))),
                 ),
             }
         }
@@ -800,8 +862,8 @@ impl NavmeshBuilder {
             let (before, was) = (stamp(known), known.bounds());
             known.make();
             if stamp(known) != before {
-                touched.extend(was);
-                touched.extend(known.bounds());
+                let now = known.bounds();
+                touched.extend(was.into_iter().chain(now).map(|at| (instance, at)));
             }
         }
         let missing = self.known.values().any(|known| known.solid.is_none());
@@ -812,11 +874,17 @@ impl NavmeshBuilder {
             (Instant::now() + wait, wait)
         });
         for body in 0..self.bodies.len() {
-            for &touched in &touched {
-                let tiles = self.tiles(body, touched);
-                self.dirty.extend(tiles);
+            for &(instance, touched) in &touched {
+                // The navmesh of a playing level is the one it was saved with.
+                if !self.arrived.contains(&instance) {
+                    let tiles = self.tiles(body, touched);
+                    self.dirty.extend(tiles);
+                }
             }
         }
+        self.arrived
+            .retain(|instance| self.known.contains_key(instance));
+        self.touched.extend(touched.into_iter().map(|(_, at)| at));
     }
 
     /// Follow the navmesh components: new boxes need tiles, old ones do not.

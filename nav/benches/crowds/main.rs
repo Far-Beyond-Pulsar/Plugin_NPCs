@@ -7,7 +7,7 @@ use std::time::Instant;
 use glam::{DVec2, DVec3};
 use npcs_nav::avoid::{Mover, patience};
 use npcs_nav::columns;
-use npcs_nav::crowd::{Ask, Crowd, Near, One};
+use npcs_nav::crowd::{Ask, Crowd, Near, One, Steered};
 use npcs_nav::path::Costs;
 use npcs_nav::walk::{Onward, Route, WALL};
 use npcs_nav::{Body, Columns, Grid, Navmesh, Place, Search, build};
@@ -207,15 +207,25 @@ fn step(mesh: &Navmesh, all: &mut [Walker], now: f64) {
         });
         asks.push(ask(one, who, crowd.near(who, one.speed), wanted));
     }
-    let mut velocities = vec![DVec2::ZERO; asks.len()];
-    crowd.steer(&asks, |ask| wall(&mesh, &all[ask.who]), &mut velocities);
-    for (ask, velocity) in asks.iter().zip(velocities) {
+    let mut told = vec![Steered::default(); asks.len()];
+    crowd.steer(&asks, |ask| wall(&mesh, &all[ask.who]), &mut told);
+    for (ask, told) in asks.iter().zip(told) {
         let one = &mut all[ask.who];
-        let to = one.place.point + DVec3::new(velocity.x, 0.0, velocity.y) * FRAME;
-        let moved = mesh.walk(one.place, to).place;
-        one.velocity = flat(moved.point - one.place.point) / FRAME;
+        let walk = |from: Place, way: DVec2| {
+            let to = from.point + DVec3::new(way.x, 0.0, way.y) * FRAME;
+            mesh.walk(from, to).place
+        };
+        let start = one.place.point;
+        let pushed = walk(one.place, told.shove);
+        let moved = walk(pushed, told.velocity);
+        one.velocity = flat(moved.point - pushed.point) / FRAME;
         one.place = moved;
-        one.slow = patience(one.slow, one.velocity, ask.wanted, FRAME);
+        one.slow = patience(
+            one.slow,
+            flat(moved.point - start) / FRAME,
+            ask.wanted,
+            FRAME,
+        );
     }
 }
 
@@ -239,13 +249,14 @@ fn cost(count: usize, side: f64) {
     let asks: Vec<Ask> = (0..count)
         .map(|who| ask(&all[who], who, near[who], wanted[who].unwrap_or_default()))
         .collect();
-    let mut velocities = vec![DVec2::ZERO; count];
-    crowd.steer(&asks, |ask| wall(&mesh, &all[ask.who]), &mut velocities);
+    let mut told = vec![Steered::default(); count];
+    crowd.steer(&asks, |ask| wall(&mesh, &all[ask.who]), &mut told);
     let steered = started.elapsed();
     let moved: Vec<_> = all
         .iter()
-        .zip(&velocities)
-        .map(|(one, v)| {
+        .zip(&told)
+        .map(|(one, told)| {
+            let v = told.velocity + told.shove;
             mesh.walk(
                 one.place,
                 one.place.point + DVec3::new(v.x, 0.0, v.y) * FRAME,

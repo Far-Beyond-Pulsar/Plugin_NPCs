@@ -32,6 +32,8 @@ pulsar_scene_model = { workspace = true }
 pulsar_class = { workspace = true }
 # The ground of a terrain, whoever's it is.
 pulsar_solids = { workspace = true }
+# Where a liquid is that an NPC swims in, whoever's it is.
+pulsar_liquids = { workspace = true }
 # What the Problems panel is told.
 pulsar_findings = { workspace = true }
 # Which way is up: around a planet it is away from its middle.

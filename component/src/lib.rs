@@ -1,9 +1,10 @@
-//! NPCs (`pulsar.npcs`): what a level is made of for something that walks.
+//! NPCs (`pulsar.npcs`): what a level is made of for something that walks,
+//! flies or swims.
 //!
 //! - [`components`]: the navmesh, area and link components;
 //! - [`activity`]: spots to use, and [`claims`] on them and others;
 //! - [`adjust`]: dragging senses and routes on the level;
-//! - [`agent`]: walking an object along the navmesh;
+//! - [`agent`]: moving an object to where it is sent;
 //! - [`attitudes`]: how the teams take each other;
 //! - [`controller`]: running a behavior on an NPC, with its [`tasks`], the
 //!   files it is read from ([`behaviors`]) and their graphs ([`scripts`]);
@@ -22,6 +23,7 @@
 //!   [`navigation::of`] and kept matching its areas and links;
 //! - [`build`]: keeps the tiles matching the level's colliders while it is
 //!   edited, and its ground in a game too;
+//! - [`open`]: open space for those who fly or swim;
 //! - [`planets`]: those of the level, for who walks round them;
 //! - [`presets`]: NPCs ready to play;
 //! - [`probe`]: what the Navigation mode shows and tries;
@@ -48,6 +50,7 @@ pub mod costs;
 pub mod ground;
 pub mod group;
 pub mod navigation;
+pub mod open;
 pub mod planets;
 pub mod presets;
 pub mod probe;

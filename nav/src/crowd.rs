@@ -70,6 +70,15 @@ pub struct Ask {
     pub hold: f64,
 }
 
+/// How someone is to go on.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Steered {
+    pub velocity: DVec2,
+    /// Apart from those it touches, metres a second, besides: whoever is
+    /// pushed goes on as it did.
+    pub shove: DVec2,
+}
+
 #[derive(Default)]
 pub struct Crowd {
     all: Vec<One>,
@@ -253,14 +262,9 @@ impl Crowd {
         company > 0 && (company >= COMPANY || ask.slow > SLOW)
     }
 
-    /// The velocities for those who ask. `wall` is asked for the way from the
+    /// How those who ask go on. `wall` is asked for the way from the
     /// nearest wall to someone in a crowd.
-    pub fn steer(
-        &self,
-        asks: &[Ask],
-        wall: impl Fn(&Ask) -> Option<DVec2>,
-        velocities: &mut [DVec2],
-    ) {
+    pub fn steer(&self, asks: &[Ask], wall: impl Fn(&Ask) -> Option<DVec2>, told: &mut [Steered]) {
         let mut tight = [0; WIDE];
         let mut waiting = 0;
         for (index, ask) in asks.iter().enumerate() {
@@ -268,15 +272,18 @@ impl Crowd {
                 tight[waiting] = index;
                 waiting += 1;
                 if waiting == WIDE {
-                    self.think(asks, &tight, &wall, velocities);
+                    self.think(asks, &tight, &wall, told);
                     waiting = 0;
                 }
             } else {
-                velocities[index] = self.reckon(ask);
+                told[index] = Steered {
+                    velocity: self.reckon(ask),
+                    shove: DVec2::ZERO,
+                };
             }
         }
         if waiting > 0 {
-            self.think(asks, &tight[..waiting], &wall, velocities);
+            self.think(asks, &tight[..waiting], &wall, told);
         }
     }
 
@@ -293,7 +300,7 @@ impl Crowd {
         asks: &[Ask],
         who: &[usize],
         wall: &impl Fn(&Ask) -> Option<DVec2>,
-        velocities: &mut [DVec2],
+        told: &mut [Steered],
     ) {
         let mut around = [Around::default(); WIDE];
         for (around, &index) in around.iter_mut().zip(who) {
@@ -317,7 +324,10 @@ impl Crowd {
                     push += (me.position - other.position) / away.max(1e-3) * over;
                 }
             }
-            velocities[index] = me.velocity + change + push * (0.4 / ask.hold).min(8.0);
+            told[index] = Steered {
+                velocity: me.velocity + change,
+                shove: push * (0.4 / ask.hold).min(8.0),
+            };
         }
     }
 }

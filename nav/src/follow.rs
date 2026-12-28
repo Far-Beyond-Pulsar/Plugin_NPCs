@@ -42,9 +42,15 @@ impl Way {
         &self.points[self.next..]
     }
 
+    /// The next point is behind: go on to the one after it, if there is one.
+    pub fn pass(&mut self) {
+        self.next = (self.next + 1).min(self.points.len() - 1);
+    }
+
     /// What is next from `at`, where a point within `near` metres is passed,
     /// and one that is behind, seen along the way, when it is not far off.
-    /// The last point stays next.
+    /// The last point stays next. Without any `up` how high things are counts
+    /// as much as how far off.
     pub fn advance(&mut self, at: DVec3, near: f64, up: DVec3) -> Aim {
         while self.next + 1 < self.points.len() {
             let point = self.points[self.next];

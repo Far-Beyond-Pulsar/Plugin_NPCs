@@ -21,6 +21,28 @@ struct Source {
     cursor: u64,
 }
 
+impl Source {
+    /// Where it changed since it was last asked.
+    fn changes(&mut self, out: &mut Vec<Region>) {
+        self.cursor = match self.planet {
+            Some(_) => self.source.block_changes(self.cursor, out),
+            None => self.source.changes(self.cursor, out),
+        };
+    }
+
+    /// One whose ground is still on its way may be another each time it is asked
+    /// for. If that is all that is new, follow the one it is `now`.
+    fn comes_as(&mut self, now: &Arc<dyn SolidSource>) -> bool {
+        if self.source.coming().is_none() {
+            return false;
+        }
+        (self.source, self.cursor) = (now.clone(), 0);
+        // What it says now is no news, as long as there is no ground after it.
+        self.changes(&mut Vec::new());
+        now.coming().is_some()
+    }
+}
+
 /// The scene's ground.
 #[derive(Default)]
 pub struct Ground {
@@ -49,10 +71,12 @@ impl Ground {
                 (of, all.find(|&planet| Some(planet) == object), now)
             })
             .collect();
-        self.sources.retain(|known| {
-            let stays = placed.iter().any(|(of, planet, now)| {
+        self.sources.retain_mut(|known| {
+            let now = placed.iter().find(|(of, planet, now)| {
                 (*of, now.id, *planet) == (known.of, known.id, known.planet)
-                    && Arc::ptr_eq(&now.source, &known.source)
+            });
+            let stays = now.is_some_and(|(.., now)| {
+                Arc::ptr_eq(&now.source, &known.source) || known.comes_as(&now.source)
             });
             if !stays {
                 changed.push((known.planet, Region::EVERYWHERE));
@@ -73,10 +97,7 @@ impl Ground {
         }
         for known in &mut self.sources {
             let mut regions = Vec::new();
-            known.cursor = match known.planet {
-                Some(_) => known.source.block_changes(known.cursor, &mut regions),
-                None => known.source.changes(known.cursor, &mut regions),
-            };
+            known.changes(&mut regions);
             changed.extend(regions.into_iter().map(|region| (known.planet, region)));
         }
     }

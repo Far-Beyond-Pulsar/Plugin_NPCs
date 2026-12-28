@@ -1,7 +1,7 @@
 # Movement other than walking
 
 For [issue #33](https://github.com/Far-Beyond-Pulsar/Plugin_NPCs/issues/33).
-NPCs walk a navmesh with links, and drive vehicles. They do not fly or swim.
+NPCs walk a navmesh with links, fly, swim, and drive vehicles.
 
 ## One behavior for all
 
@@ -11,9 +11,17 @@ ask the agent to go to a goal, and read back the same `Idle`, `Moving`,
 NPC's body says how it moves, not its behavior. So a behavior written for a
 guard on foot runs unchanged on a driver.
 
+## Flying and swimming
+
+**Movement** on the Nav Agent is *Walking*, *Flying* or *Swimming*. This plugin
+moves all three. Those who fly or swim need no navmesh: they go through open
+space, which a game builds around them from the same colliders and ground
+(`nav/src/open/`, `component/src/open/`, `component/src/agent/afloat.rs`).
+The engine's page on NPCs has the design, the measurements and the limits.
+
 ## The contract
 
-Walking stays inside this plugin. Another kind of movement is the contract
+Another kind of movement, by a body of its own, is the contract
 `pulsar.npcs.movement` (the `npcs_api` crate), implemented by the plugin that
 owns the body. The owner puts a `Mover` in the `World`, says which objects it
 moves, and once a frame steers each that is on its way and says whether it is
@@ -26,6 +34,7 @@ This plugin finds the way. **Mover Path** on the Nav Agent says how:
 |---|---|
 | `Navmesh` (default) | Along the navmesh of the agent's body type, round what is in the way. Give a vehicle a body type wide enough for it |
 | `Straight` | A line to the goal. Needs no navmesh |
+| `Open` | Through the air, over and round what is in the way, for a body that flies. Needs no navmesh |
 
 The agent's walk and run speed are the speeds asked of the body.
 
@@ -36,10 +45,6 @@ throttle, brake and steering a player or a script uses.
 
 ## Not built
 
-- **Flying** needs a way of its own to find paths through open space; no
-  engine or plugin has one. A flying body could use the contract with
-  `Straight` today, but no plugin has one.
-- **Swimming** is flying, held inside water.
 - Ways that go over a navigation link: a mover is told it cannot get there.
 - Keeping clear of each other between movers of different kinds: drivers do
   not look out for those who walk, nor the other way round.

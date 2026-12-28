@@ -6,7 +6,7 @@
 //! of that name takes it from there, for as long as the other has it. Roles
 //! and targets are [`claims`](crate::claims).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use engine_class_derive::{engine_class, world_component};
 use npcs_behavior::runner::Runner;
@@ -37,6 +37,11 @@ pub struct SquadComponent {
 impl SquadComponent {}
 
 impl SquadComponent {
+    /// The squad, as boards and claims have it.
+    pub(crate) fn name(&self) -> String {
+        self.squad.trim().to_owned()
+    }
+
     fn is_shared(&self, name: &str) -> bool {
         let mut shared = self.shares.split(',');
         shared.any(|shared| shared.trim().eq_ignore_ascii_case(name))
@@ -78,13 +83,10 @@ impl Squad {
     }
 
     /// The latest another has of `name`.
-    fn read(&self, name: &str, but: Entity, is_there: impl Fn(Entity) -> bool) -> Option<Value> {
+    fn read(&self, name: &str, but: Entity) -> Option<Value> {
         self.values
             .iter()
-            .filter(|((held, writer), _)| {
-                let writer = Entity::from_bits(*writer);
-                held == name && writer != but && is_there(writer)
-            })
+            .filter(|((held, writer), _)| held == name && *writer != but.bits())
             .max_by_key(|(_, (_, when))| *when)
             .map(|(_, (value, _))| value.clone())
     }
@@ -106,17 +108,39 @@ fn boards(world: &mut World) -> Entity {
     })
 }
 
-/// Take down all `npc` put up: its behavior ended.
+/// Take down all `npc` put up and give up what it took in its squad: its
+/// behavior ended, or it is in the squad no more.
 pub(crate) fn leave(world: &mut World, npc: Entity) {
-    let Some((home, _)) = world.query::<&Boards>().next() else {
-        return;
-    };
+    for what in [What::Role, What::Target] {
+        claims::release(world, npc, what);
+    }
+    if let Some((home, _)) = world.query::<&Boards>().next() {
+        take_down(world, home, npc);
+    }
+}
+
+fn take_down(world: &mut World, home: Entity, npc: Entity) {
     if let Some(mut boards) = world.get_mut::<Boards>(home) {
         for squad in boards.0.values_mut() {
             let before = squad.values.len();
             squad.values.retain(|&(_, writer), _| writer != npc.bits());
             squad.revision += u64::from(before != squad.values.len());
         }
+    }
+}
+
+/// Take down what those put up who are gone from the level.
+pub(crate) fn forget_gone(world: &mut World) {
+    let Some((home, boards)) = world.query::<&Boards>().next() else {
+        return;
+    };
+    let writers = boards.0.values().flat_map(|squad| squad.values.keys());
+    let gone: BTreeSet<u64> = writers
+        .map(|&(_, writer)| writer)
+        .filter(|&writer| !world.is_alive(Entity::from_bits(writer)))
+        .collect();
+    for writer in gone {
+        take_down(world, home, Entity::from_bits(writer));
     }
 }
 
@@ -158,17 +182,7 @@ fn exchange(
     let mut boards = world.get_mut::<Boards>(home)?;
     let board = boards.0.entry(squad.to_owned()).or_default();
     board.post(name, npc, own);
-    let writers: Vec<Entity> = (board.values.keys())
-        .map(|&(_, writer)| Entity::from_bits(writer))
-        .collect();
-    drop(boards);
-    let gone: Vec<Entity> = writers
-        .into_iter()
-        .filter(|&writer| !world.is_alive(writer))
-        .collect();
-    let boards = world.get::<Boards>(home)?;
-    let board = boards.0.get(squad)?;
-    board.read(name, npc, |writer| !gone.contains(&writer))
+    board.read(name, npc)
 }
 
 /// Share the values the tree writes. `lent` are those it has from the squad,
@@ -257,17 +271,35 @@ mod tests {
         let mut world = World::new();
         let [a, b, c] = [0; 3].map(|_| world.spawn());
         let mut squad = Squad::default();
-        let there = |_| true;
         squad.post("enemy", a, Some(&Value::Object(1)));
         squad.post("enemy", b, Some(&Value::Object(2)));
-        assert_eq!(squad.read("enemy", c, there), Some(Value::Object(2)));
-        assert_eq!(squad.read("enemy", b, there), Some(Value::Object(1)));
+        assert_eq!(squad.read("enemy", c), Some(Value::Object(2)));
+        assert_eq!(squad.read("enemy", b), Some(Value::Object(1)));
         let before = squad.revision;
         squad.post("enemy", b, Some(&Value::Object(2)));
         assert_eq!(squad.revision, before, "nothing new");
         squad.post("enemy", b, None);
-        assert_eq!(squad.read("enemy", c, there), Some(Value::Object(1)));
-        assert_eq!(squad.read("enemy", a, there), None);
-        assert_eq!(squad.read("enemy", c, |who| who != a), None);
+        assert_eq!(squad.read("enemy", c), Some(Value::Object(1)));
+        assert_eq!(squad.read("enemy", a), None);
+    }
+
+    #[test]
+    fn who_is_gone_has_nothing_on_the_board() {
+        let mut world = World::new();
+        let [a, b] = [0; 2].map(|_| world.spawn());
+        let member = SquadComponent {
+            squad: "watch".into(),
+            shares: "enemy".into(),
+        };
+        let sensed = |world: &mut World, npc, own| sensed(world, &member, npc, "enemy", own);
+        sensed(&mut world, a, Value::Object(1));
+        assert_eq!(sensed(&mut world, b, Value::None), Value::Object(1));
+        let before = revision(&world, "watch");
+        world.despawn(a);
+        forget_gone(&mut world);
+        assert!(revision(&world, "watch") > before, "the others are told");
+        assert_eq!(sensed(&mut world, b, Value::None), Value::None);
+        let (_, boards) = world.query::<&Boards>().next().unwrap();
+        assert!(boards.0["watch"].values.is_empty());
     }
 }

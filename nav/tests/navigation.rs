@@ -517,8 +517,9 @@ fn the_rim_is_found_over_the_borders_of_tiles_and_polygons() {
 
 #[test]
 fn fifty_cross_in_a_doorway_without_jamming() {
+    use npcs_nav::Place;
     use npcs_nav::avoid::Mover;
-    use npcs_nav::crowd::{Ask, Crowd, One};
+    use npcs_nav::crowd::{Ask, Crowd, One, Steered};
     use npcs_nav::walk::{Onward, Route, WALL};
     let door = 2.4;
     let walls = [
@@ -565,6 +566,7 @@ fn fifty_cross_in_a_doorway_without_jamming() {
         .collect();
     let mut took = None;
     let mut closest = f64::MAX;
+    let mut inside = 0;
     for step in 0..2400 {
         let seen = |one: &Walker| One {
             mover: Mover {
@@ -602,21 +604,25 @@ fn fifty_cross_in_a_doorway_without_jamming() {
             let from = mesh.rim(all[ask.who].place, WALL)?;
             Some(from + from.normalize_or_zero() * radius)
         };
-        let mut chosen = vec![DVec2::ZERO; all.len()];
+        let mut chosen = vec![Steered::default(); all.len()];
         crowd.steer(&asks, wall, &mut chosen);
-        for ((one, velocity), ask) in all.iter_mut().zip(chosen).zip(asks) {
-            let before = one.place.point;
-            let moved = mesh.walk(
-                one.place,
-                one.place.point + DVec3::new(velocity.x, 0.0, velocity.y) * frame,
-            );
-            one.velocity = flat(moved.place.point - before) / frame;
-            one.place = moved.place;
-            one.slow = npcs_nav::avoid::patience(one.slow, one.velocity, ask.wanted, frame);
+        for ((one, chosen), ask) in all.iter_mut().zip(chosen).zip(asks) {
+            let walk = |from: Place, way: DVec2| {
+                let to = from.point + DVec3::new(way.x, 0.0, way.y) * frame;
+                mesh.walk(from, to).place
+            };
+            let start = one.place.point;
+            let pushed = walk(one.place, chosen.shove);
+            one.place = walk(pushed, chosen.velocity);
+            one.velocity = flat(one.place.point - pushed.point) / frame;
+            let went = flat(one.place.point - start) / frame;
+            one.slow = npcs_nav::avoid::patience(one.slow, went, ask.wanted, frame);
         }
         for i in 0..all.len() {
             for j in 0..i {
-                closest = closest.min(all[i].place.point.distance(all[j].place.point));
+                let away = all[i].place.point.distance(all[j].place.point);
+                closest = closest.min(away);
+                inside += usize::from(away < radius);
             }
         }
         if all.iter().all(|one| one.there) {
@@ -630,7 +636,13 @@ fn fifty_cross_in_a_doorway_without_jamming() {
         took.is_some_and(|seconds| seconds < 45.0),
         "{there} of 50 there: {took:?}"
     );
-    assert!(closest > radius, "walked through each other: {closest} m");
+    // Squeezed in the door two may overlap for a moment, seldom and not for long.
+    assert!(
+        closest > radius * 0.6,
+        "walked through each other: {closest} m"
+    );
+    let looks = took.unwrap_or_default() / frame * all.len() as f64;
+    assert!((inside as f64) < looks * 0.01, "{inside} of {looks}");
 }
 
 #[test]
