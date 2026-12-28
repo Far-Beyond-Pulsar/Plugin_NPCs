@@ -981,7 +981,10 @@ impl NavmeshBuilder {
                 let is_late = known.since.elapsed() >= LONGEST_WAIT;
                 if !assets.is_loading || is_late {
                     asked.push((instance, assets.is_loading, is_late));
-                    wanted.insert(known.owner, known.placed);
+                    // Where it is now: its planet may have gone on since it was
+                    // read.
+                    let placed = solids::placed(world, known.owner);
+                    wanted.insert(known.owner, placed.unwrap_or(known.placed));
                     loaded.insert(known.owner, assets.loaded);
                 }
             }
@@ -1022,6 +1025,7 @@ impl NavmeshBuilder {
                 }
                 known.shown = triangles.clone();
                 // They are where the object is now, not where it was read.
+                known.is_moved(&self.planets, wanted[&known.owner]);
                 known.stands_in_frame(world, &self.planets);
                 known.waits = known.shown.is_none() || is_loading || *lacks;
                 remake.insert(instance);
@@ -1317,6 +1321,8 @@ impl NavmeshBuilder {
                 }
             }
             if done {
+                // A tile that panicked said nothing, and nobody waits for it.
+                self.newest.retain(|_, job| job != number);
                 *running = None;
             }
         }

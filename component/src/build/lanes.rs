@@ -74,7 +74,10 @@ impl Lanes {
             match std::panic::catch_unwind(make) {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => tracing::warn!("{error}"),
-                Err(_) => tracing::warn!("a tile of a navmesh could not be built"),
+                Err(_) => {
+                    let (body, key) = (work.body, work.key);
+                    tracing::warn!("{key:?} of the navmesh of body {body} could not be built");
+                }
             }
         }
     }

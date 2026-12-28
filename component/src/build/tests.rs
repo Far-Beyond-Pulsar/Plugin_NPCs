@@ -1,5 +1,6 @@
 use engine_backend::scene::pick::PickRegistration;
 use engine_class_derive::{engine_class, register_world_component};
+use pulsar_gravity::{GravityRegistration, Well};
 use pulsar_scene_model::attachments::NewInstance;
 use pulsar_scene_model::components::{StableId, TransformValue};
 use pulsar_scenedb::handle_ledger::{HandleId, HandleLedgerRegistration};
@@ -96,6 +97,30 @@ pulsar_scenedb::inventory::submit! {
     HandleLedgerRegistration {
         component_id: pulsar_scenedb::component_id::<LoadingComponent>,
         collect_from_value: the_mesh,
+    }
+}
+
+/// An object that pulls, with ground this far from its middle, metres.
+struct Ball(f64);
+
+pulsar_plugins::inventory::submit! {
+    GravityRegistration {
+        origin: pulsar_plugins::engine_origin!(),
+        name: "npcs.test_ball",
+        wells: |world, wells| {
+            for (object, &Ball(radius)) in world.query::<&Ball>() {
+                let Some(at) = solids::placed(world, object) else {
+                    continue;
+                };
+                wells.push(Well {
+                    object,
+                    centre: at.w_axis.truncate(),
+                    radius,
+                    pull: 9.81,
+                    reach: radius * 4.0,
+                });
+            }
+        },
     }
 }
 
@@ -430,6 +455,98 @@ fn a_wall_is_left_behind_only_where_it_was_read_last() {
     assert!(!is_left_behind(&world), "it was read where the ship is now");
     move_to(&mut world, ship, DVec3::ZERO);
     assert!(is_left_behind(&world), "the ship came back");
+}
+
+/// A house in a ship shows its meshes some time after it was read. It is where
+/// the ship was when they were taken.
+#[test]
+fn a_house_that_shows_late_is_where_it_was_taken() {
+    let mut world = streaming_game();
+    let ship = world.spawn();
+    move_to(&mut world, ship, DVec3::ZERO);
+    world.insert(ship, RigidFrame);
+    let house = house(&mut world, DVec3::ZERO);
+    world.insert(house, Parent(ship));
+    play_on(&mut world);
+    move_to(&mut world, ship, DVec3::Y * 100.0);
+    let builder = builder_of(&world);
+    let is_left_behind = |world: &World| {
+        let builder = builder.lock();
+        let known = builder.known.values().find(|known| known.owner == house);
+        known.unwrap().is_left_behind(world, &builder.planets)
+    };
+    assert!(is_left_behind(&world), "the ship went on");
+    give(&mut world, house, Sheet(-9.0, 9.0));
+    builder.lock().look_again = Some((Instant::now(), LOOK_AGAIN));
+    play_on(&mut world);
+    assert!(!is_left_behind(&world), "it was taken where the ship is");
+}
+
+/// The planet goes on while the meshes of a house on it load: the house is where
+/// it stands on the planet.
+#[test]
+fn a_house_on_a_planet_that_moves_stands_where_it_was_built() {
+    let mut world = world();
+    let planet = world.spawn();
+    move_to(&mut world, planet, DVec3::ZERO);
+    world.insert(planet, Ball(100.0));
+    let house = house(&mut world, DVec3::Y * 100.0);
+    world.insert(house, Parent(planet));
+    let mut builder = NavmeshBuilder::default();
+    builder.planets = Planets::follow(&world, &builder.planets);
+    let instance = attachments::instances(&world, house)[0];
+    let placed = solids::placed(&world, house).unwrap();
+    let (on, at) = on_ground(&builder.planets, placed);
+    assert_eq!(on, Some(planet));
+    let known = Known {
+        collider: solids::read(&world, instance).unwrap(),
+        owner: house,
+        placed,
+        frame: None,
+        planet: on,
+        at,
+        shown: None,
+        waits: true,
+        since: Instant::now(),
+        loaded_since: None,
+        solid: None,
+    };
+    builder.known.insert(instance, known);
+    move_to(&mut world, planet, DVec3::X * 50.0);
+    builder.planets = Planets::follow(&world, &builder.planets);
+    give(&mut world, house, Sheet(-1.0, 1.0));
+    builder.to_show.insert(instance);
+    let mut remake = HashSet::new();
+    builder.take_shown(&world, 1, &mut remake);
+    assert!(remake.contains(&instance));
+    let known = builder.known.get_mut(&instance).unwrap();
+    known.make();
+    let (_, low, high) = known.bounds().expect("it shows a sheet");
+    let is_near = |a: DVec3, b: DVec3| a.distance(b) < 0.5;
+    assert!(is_near(low, DVec3::new(0.1, 100.0, -1.0)), "{low}");
+    assert!(is_near(high, DVec3::new(0.1, 103.0, 1.0)), "{high}");
+}
+
+/// A job that ends without a word of a tile, which panicked, leaves nobody waiting
+/// for that tile.
+#[test]
+fn nobody_waits_for_a_tile_that_panicked() {
+    let world = streaming_game();
+    let builder = builder_of(&world);
+    let mut builder = builder.lock();
+    let key = TileKey { x: 0, z: 0 };
+    let (_, results) = channel();
+    builder.newest.insert((0, key), 7);
+    builder.newest.insert((0, TileKey { x: 1, z: 0 }), 8);
+    builder.running = Some(Running {
+        number: 7,
+        results: Mutex::new(results),
+    });
+    let navigation = navigation::of(&world).expect("the level has a navmesh");
+    builder.take_results(&navigation);
+    assert!(builder.running.is_none());
+    let left: Vec<u64> = builder.newest.values().copied().collect();
+    assert_eq!(left, [8], "a later job still builds its own");
 }
 
 /// What stands still on a planet that turns is in the same place, though its
