@@ -741,15 +741,22 @@ fn whole_game() -> World {
 /// In the middle of [`wall`].
 const IN_THE_WALL: DVec3 = DVec3::new(0.0, 1.5, 0.0);
 
-/// Someone in the air beside the way.
-fn bird(world: &mut World) {
+/// Someone in the air beside the way, before anything is in it.
+fn bird(world: &mut World) -> Entity {
+    let bird = take_off(world);
+    assert!(is_open(world, IN_THE_WALL), "nothing is there yet");
+    bird
+}
+
+fn take_off(world: &mut World) -> Entity {
     let bird = NavAgentComponent {
         movement: Movement::Flying,
         ..NavAgentComponent::default()
     };
-    object(world, DVec3::new(-5.0, 4.0, 0.0), "NavAgentComponent", bird);
+    let at = DVec3::new(-5.0, 4.0, 0.0);
+    let (bird, _) = object(world, at, "NavAgentComponent", bird);
     fly_on(world);
-    assert!(is_open(world, IN_THE_WALL), "nothing is there yet");
+    bird
 }
 
 /// The game's frames until the open space is built, too.
@@ -757,16 +764,21 @@ fn fly_on(world: &mut World) {
     let until = Instant::now() + Duration::from_secs(60);
     loop {
         play_on(world);
-        let navigation = navigation::of(world).expect("the level has a navmesh");
-        let navigation = navigation.read();
-        let mut tiles = navigation.open.iter().flat_map(|open| open.tiles.values());
-        let is_built = tiles.all(|tile| matches!(tile.state, State::Built(_)));
-        if is_built && !navigation.open.is_empty() {
+        if is_open_built(world) {
             return;
         }
         assert!(Instant::now() < until, "open space was never built");
         std::thread::yield_now();
     }
+}
+
+/// Whether there is open space, all of it built.
+fn is_open_built(world: &World) -> bool {
+    let navigation = navigation::of(world).expect("the level has a navmesh");
+    let navigation = navigation.read();
+    let mut tiles = navigation.open.iter().flat_map(|open| open.tiles.values());
+    let is_built = tiles.all(|tile| matches!(tile.state, State::Built(_)));
+    is_built && !navigation.open.is_empty()
 }
 
 /// Whether someone in the air fits there.
@@ -868,4 +880,77 @@ fn open_space_has_the_parts_of_a_house_that_come_after_it() {
     fly_on(&mut world);
     assert!(!is_open(&world, IN_THE_WALL));
     assert!(way(&world) < 21.0, "the navmesh is as it was");
+}
+
+/// While more comes than a game reads, open space has what was read so far.
+#[test]
+fn open_space_does_not_wait_for_the_last_of_what_comes() {
+    let mut world = streaming_game();
+    bird(&mut world);
+    for n in 0..3 * READ_AT_ONCE {
+        let at = DVec3::new(0.0, 1.5, n as f64 * 0.4 - 9.4);
+        collider(&mut world, at, [0.25, 1.5, 0.2]);
+    }
+    let builder = builder_of(&world);
+    // One tick notices them, the next reads some.
+    play(&mut world);
+    hurry(&mut builder.lock());
+    play(&mut world);
+    {
+        let mut builder = builder.lock();
+        assert!(!builder.touched.is_empty(), "it waits for the rest");
+        let untold = builder.untold.as_mut();
+        *untold.expect("open space was not told") -= LONGEST_UNTOLD;
+    }
+    play(&mut world);
+    {
+        let mut builder = builder.lock();
+        assert!(builder.touched.is_empty(), "open space was told");
+        // The rest is not read any more.
+        builder.due = Some(Instant::now() + Duration::from_secs(3600));
+    }
+    let until = Instant::now() + Duration::from_secs(60);
+    while !is_open_built(&world) {
+        assert!(Instant::now() < until, "open space was never built");
+        play(&mut world);
+        std::thread::yield_now();
+    }
+    let builder = builder.lock();
+    assert_eq!(builder.changed.len(), READ_AT_ONCE);
+    assert_eq!(builder.known.len(), 1 + 2 * READ_AT_ONCE, "with the floor");
+    for known in builder.known.values() {
+        let (_, low, high) = known.bounds().expect("a box has a shape");
+        let middle = (low + high) * 0.5;
+        assert!(!is_open(&world, middle), "{middle}");
+    }
+}
+
+#[test]
+fn the_first_in_the_air_finds_what_came_before_it() {
+    let mut world = streaming_game();
+    wall(&mut world);
+    play_on(&mut world);
+    take_off(&mut world);
+    assert!(!is_open(&world, IN_THE_WALL));
+}
+
+/// Open space stays for a while when the last has left it, and is kept right.
+#[test]
+fn what_comes_while_nobody_flies_is_in_the_way_of_the_next() {
+    for streams in [true, false] {
+        let mut world = if streams {
+            streaming_game()
+        } else {
+            whole_game()
+        };
+        let first = bird(&mut world);
+        remove(&mut world, first);
+        play(&mut world);
+        let navigation = navigation::of(&world).expect("the level has a navmesh");
+        assert!(!navigation.read().open.is_empty(), "it is still there");
+        wall(&mut world);
+        play_on(&mut world);
+        take_off(&mut world);
+        assert!(!is_open(&world, IN_THE_WALL), "streams: {streams}");
+    }
 }

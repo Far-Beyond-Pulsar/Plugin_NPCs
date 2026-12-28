@@ -75,6 +75,9 @@ const WAIT_FOR_MESHES: Duration = Duration::from_secs(10);
 /// is no hitch. Guesses; the second is what physics takes.
 const READ_AT_ONCE: usize = 16;
 const SHOW_AT_ONCE: usize = 4;
+/// While more comes than it reads at once, open space hears of what it has read
+/// this often: each time takes a look at every collider there is. A guess.
+const LONGEST_UNTOLD: Duration = Duration::from_secs(1);
 /// Tiles one task builds; the next task takes in what changed meanwhile, and
 /// on planets which are nearest now.
 const BATCH: usize = 512;
@@ -310,6 +313,9 @@ pub struct NavmeshBuilder {
     /// went since it was told.
     open: Tiles,
     touched: Vec<Touched>,
+    /// Since when colliders are read that it was not told of.
+    untold: Option<Instant>,
+    was_open: bool,
     /// Components that come and go in a playing level that does not stream.
     arrivals: Option<ChangeCursor>,
     /// The colliders that came or were switched since it began, which only open
@@ -545,6 +551,7 @@ impl NavmeshBuilder {
             self.to_show.extend(waiting.map(|(&instance, _)| instance));
             self.due = Some(now);
         }
+        let mut is_told = false;
         if self.due.is_some_and(|due| due <= now) {
             self.due = None;
             self.scan(world, playing);
@@ -558,19 +565,21 @@ impl NavmeshBuilder {
                 self.hold.get_or_insert(now + WAIT_FOR_MESHES);
             }
             self.scanned = true;
-            if self.due.is_none() {
-                navigation.write().probe.solids = self.stands().collect();
+            let untold = *self.untold.get_or_insert(now);
+            is_told = self.due.is_none() || now >= untold + LONGEST_UNTOLD;
+        }
+        let mut touched = Vec::new();
+        if is_told {
+            self.untold = None;
+            navigation.write().probe.solids = self.stands().collect();
+            touched = std::mem::take(&mut self.touched);
+        }
+        if is_open {
+            // Together with `touched`: a tile that is built before `stands` has
+            // the change would stay without it.
+            if is_told || !self.was_open {
                 self.open.stands = Arc::new(Stands::new(self.stands()));
             }
-        }
-        // Open space hears of a change once `stands` has it: a tile that is built
-        // before that would stay without it.
-        let touched = if self.due.is_none() {
-            std::mem::take(&mut self.touched)
-        } else {
-            Vec::new()
-        };
-        if is_open {
             let touched = touched.into_iter();
             let touched = touched.map(|(planet, min, max)| (planet, Region { min, max }));
             let changed = changed.iter().copied().chain(touched);
@@ -578,6 +587,7 @@ impl NavmeshBuilder {
             self.open
                 .follow(world, navigation, &self.ground, changed, can_build);
         }
+        self.was_open = is_open;
         self.follow_places(navigation);
         self.cover(world, navigation);
         self.mark_ground(&changed, if playing { Duration::ZERO } else { SETTLE });
@@ -830,7 +840,7 @@ impl NavmeshBuilder {
     /// a house may be read before all of its parts are there. With `only_arrived`
     /// the colliders the level began with stay as they are. Whether there are any.
     fn show_again(&mut self, world: &World, given: HashSet<Entity>, only_arrived: bool) -> bool {
-        if given.is_empty() {
+        if given.is_empty() || only_arrived && self.arrived.is_empty() {
             return false;
         }
         let mut above = HashSet::new();
