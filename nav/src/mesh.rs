@@ -1,6 +1,6 @@
 //! The tiles that are loaded, joined where they meet.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use glam::{DVec2, DVec3, Vec2, Vec3};
@@ -8,8 +8,9 @@ use glam::{DVec2, DVec3, Vec2, Vec3};
 use crate::body::{Grid, TILE_CELLS};
 use crate::build::first_hit;
 use crate::islands::Parts;
+use crate::packed::Packed;
 use crate::path::Costs;
-use crate::tile::{NO_POLYGON, Polygon, Tile, TileKey};
+use crate::tile::{NO_POLYGON, Polygon, Tile, TileKey, room};
 
 /// A polygon of a loaded tile. It stops being valid when its tile is
 /// replaced or unloaded.
@@ -56,7 +57,7 @@ pub(crate) struct Loaded {
     pub tile: Arc<Tile>,
     origin: DVec3,
     /// Ways into other tiles and crossings, by polygon.
-    pub links: Vec<Vec<Link>>,
+    pub links: Packed<Link>,
     pub parts: Parts,
 }
 
@@ -133,6 +134,29 @@ impl Navmesh {
             .map(|loaded| &loaded.tile)
     }
 
+    /// The heap memory it holds, in bytes: what its lists have room for, and
+    /// each tile once, whoever else shares it.
+    pub fn bytes(&self) -> usize {
+        let mut seen = HashSet::new();
+        let loaded = self.slots.iter().filter_map(|(_, loaded)| loaded.as_ref());
+        let tiles: usize = loaded
+            .map(|loaded| {
+                let first = seen.insert(Arc::as_ptr(&loaded.tile));
+                let tile = if first { loaded.tile.bytes() } else { 0 };
+                tile + loaded.links.bytes() + loaded.parts.bytes()
+            })
+            .sum();
+        // About: a map keeps an eighth free, and a byte beside each entry.
+        let index = self.index.capacity() * 8 / 7 * (size_of::<(TileKey, u32)>() + 1);
+        tiles
+            + index
+            + room(&self.slots)
+            + room(&self.free)
+            + room(&self.crossings)
+            + room(&self.costs.0)
+            + self.loose.len() * size_of::<u32>()
+    }
+
     /// Put `tile` at `key` in place of what is there; `None` takes it out.
     pub fn set_tile(&mut self, key: TileKey, tile: Option<Arc<Tile>>) {
         let known = self.index.get(&key).copied();
@@ -151,7 +175,7 @@ impl Navmesh {
         if slot == self.slots.len() {
             self.slots.push((0, None));
         }
-        let links = vec![Vec::new(); tile.polygons.len()];
+        let links = Packed::new(tile.polygons.len());
         let parts = Parts::new(&tile, &self.costs);
         let origin = tile.origin(&self.grid, key);
         self.slots[slot].1 = Some(Loaded {
@@ -162,12 +186,16 @@ impl Navmesh {
             parts,
         });
         self.index.insert(key, slot as u32);
+        let mut out = Vec::new();
         for side in 0..4 {
             let (other, theirs, turned) = self.grid.across(key, side);
             if let Some(&other) = self.index.get(&other) {
-                self.join(slot as u32, side, other, theirs, turned);
+                let (there, back) = self.join(slot as u32, side, other, theirs, turned);
+                out.extend(there);
+                self.link(other, back);
             }
         }
+        self.link(slot as u32, out);
         self.connect_crossings(Some(key));
     }
 
@@ -179,9 +207,8 @@ impl Navmesh {
         self.crossings = crossings;
         self.revision += 1;
         for (slot, (_, loaded)) in self.slots.iter_mut().enumerate() {
-            let links = loaded.iter_mut().flat_map(|loaded| &mut loaded.links);
-            for links in links.filter(|links| links.iter().any(|link| link.crossing.is_some())) {
-                links.retain(|link| link.crossing.is_none());
+            let Some(loaded) = loaded else { continue };
+            if loaded.links.remove(|link| link.crossing.is_some()) {
                 self.loose.insert(slot as u32);
             }
         }
@@ -238,10 +265,18 @@ impl Navmesh {
         };
         self.loose.insert(slot);
         if let Some(loaded) = &mut self.slots[slot as usize].1 {
-            loaded
-                .links
-                .iter_mut()
-                .for_each(|links| links.retain(|link| !gone(link)));
+            loaded.links.remove(gone);
+        }
+    }
+
+    /// Add ways out of polygons of a tile.
+    fn link(&mut self, slot: u32, new: Vec<(u16, Link)>) {
+        if new.is_empty() {
+            return;
+        }
+        if let Some(loaded) = &mut self.slots[slot as usize].1 {
+            loaded.links.add(new);
+            self.loose.insert(slot);
         }
     }
 
@@ -274,12 +309,21 @@ impl Navmesh {
         edges
     }
 
-    /// Link two tiles where both have ground at the same height. An edge on
+    /// The ways from one tile to another and those back, by the polygon they
+    /// leave from: where both have ground at the same height. An edge on
     /// the border alone is not enough: a wall may run exactly along it.
     /// `turned`: cells along the other one's side count the other way.
-    fn join(&mut self, slot: u32, side: usize, other: u32, their_side: usize, turned: bool) {
+    fn join(
+        &self,
+        slot: u32,
+        side: usize,
+        other: u32,
+        their_side: usize,
+        turned: bool,
+    ) -> (Vec<(u16, Link)>, Vec<(u16, Link)>) {
+        let (mut out, mut back) = (Vec::new(), Vec::new());
         let (Some(here), Some(there)) = (self.loaded(slot), self.loaded(other)) else {
-            return;
+            return (out, back);
         };
         let (cell, rise) = (f64::from(self.grid.cell), f64::from(self.grid.rise));
         // A height at a cell of a tile's side, on its map.
@@ -296,7 +340,6 @@ impl Navmesh {
             };
             key.origin(&self.grid) + DVec3::new(x, f64::from(height) * rise, z)
         };
-        let mut found = Vec::new();
         let mut theirs = Self::edges_on(there, their_side);
         if turned {
             for (_, up, span, heights) in &mut theirs {
@@ -337,21 +380,16 @@ impl Navmesh {
                     }
                     ends
                 };
-                found.push((slot, mine, other, their, ends(false, up)));
-                found.push((other, their, slot, mine, ends(true, their_up)));
+                let link = |to, opening| Link {
+                    to,
+                    opening,
+                    crossing: None,
+                };
+                out.push((mine, link(self.id(other, their), ends(false, up))));
+                back.push((their, link(self.id(slot, mine), ends(true, their_up))));
             }
         }
-        for (from, polygon, to, target, opening) in found {
-            let link = Link {
-                to: self.id(to, target),
-                opening,
-                crossing: None,
-            };
-            if let Some(loaded) = &mut self.slots[from as usize].1 {
-                loaded.links[usize::from(polygon)].push(link);
-                self.loose.insert(from);
-            }
-        }
+        (out, back)
     }
 
     /// Attach the crossings that have an end near `changed`, or all of them.
@@ -390,10 +428,7 @@ impl Navmesh {
                     opening: [from.point, to.point],
                     crossing: Some((crossing.id, crossing.cost)),
                 };
-                if let Some(loaded) = &mut self.slots[from.polygon.slot as usize].1 {
-                    loaded.links[usize::from(from.polygon.polygon)].push(link);
-                    self.loose.insert(from.polygon.slot);
-                }
+                self.link(from.polygon.slot, vec![(from.polygon.polygon, link)]);
             };
             attach(from, to);
             if crossing.both_ways {
@@ -452,7 +487,7 @@ impl Navmesh {
     pub(crate) fn outside(&self, id: PolygonId) -> impl Iterator<Item = Link> + '_ {
         let found = self.resolve(id).into_iter();
         found
-            .flat_map(move |(loaded, _)| loaded.links[usize::from(id.polygon)].iter().copied())
+            .flat_map(move |(loaded, _)| loaded.links.of(id.polygon).iter().copied())
             .filter(|link| self.is_valid(link.to))
     }
 
@@ -742,4 +777,162 @@ fn height_on(tile: &Tile, grid: &Grid, polygon: &Polygon, at: Vec2) -> f32 {
 
 pub(crate) fn flat(point: DVec3) -> DVec2 {
     DVec2::new(point.x, point.z)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::body::Body;
+
+    /// Squares along a side of a tile.
+    const SQUARES: u16 = 4;
+
+    /// A level tile cut into squares.
+    fn squares() -> Arc<Tile> {
+        let mut tile = Tile::default();
+        let corner = |x: u16, z: u16| z * (SQUARES + 1) + x;
+        for z in 0..=SQUARES {
+            for x in 0..=SQUARES {
+                let size = TILE_CELLS / SQUARES;
+                tile.vertices.push([x * size, 0, z * size]);
+            }
+        }
+        let beside = |x: u16, z: u16| {
+            let inside = x < SQUARES && z < SQUARES;
+            if inside { z * SQUARES + x } else { NO_POLYGON }
+        };
+        for z in 0..SQUARES {
+            for x in 0..SQUARES {
+                tile.polygons.push(Polygon {
+                    first: tile.corners.len() as u32,
+                    count: 4,
+                    ..Polygon::default()
+                });
+                tile.corners.extend([
+                    corner(x, z),
+                    corner(x + 1, z),
+                    corner(x + 1, z + 1),
+                    corner(x, z + 1),
+                ]);
+                tile.neighbours.extend([
+                    beside(x, z.wrapping_sub(1)),
+                    beside(x + 1, z),
+                    beside(x, z + 1),
+                    beside(x.wrapping_sub(1), z),
+                ]);
+            }
+        }
+        assert!(tile.is_sound());
+        Arc::new(tile)
+    }
+
+    /// Nothing loaded yet, and a crossing between the middles of two tiles.
+    fn empty() -> Navmesh {
+        let mut mesh = Navmesh::new(Grid::of(&Body::default(), 1.0), Costs::default());
+        let size = mesh.grid.tile_size();
+        let middle = |x: f64, z: f64| DVec3::new((x + 0.4) * size, 0.0, (z + 0.4) * size);
+        mesh.set_crossings(vec![Crossing {
+            id: 7,
+            from: middle(0.0, 1.0),
+            to: middle(2.0, 1.0),
+            both_ways: true,
+            cost: 2.0,
+        }]);
+        mesh
+    }
+
+    /// Every way out of a tile there is, whichever slots the tiles are in.
+    fn ways_out(mesh: &Navmesh) -> Vec<String> {
+        let mut ways = Vec::new();
+        for (key, tile) in mesh.tiles() {
+            let slot = mesh.slot(key).unwrap();
+            for polygon in 0..tile.polygons.len() as u16 {
+                for link in mesh.outside(mesh.id(slot, polygon)) {
+                    let to = (mesh.loaded(link.to.slot).unwrap().key, link.to.polygon);
+                    let (opening, crossing) = (link.opening, link.crossing);
+                    ways.push(format!("{key:?} {polygon} {to:?} {opening:?} {crossing:?}"));
+                }
+            }
+        }
+        ways.sort();
+        ways
+    }
+
+    /// No tile's links take more than their own size and the offsets, and none
+    /// over a border leads to a tile that is gone.
+    fn are_packed(mesh: &Navmesh) {
+        for loaded in mesh.slots.iter().filter_map(|(_, loaded)| loaded.as_ref()) {
+            let polygons = loaded.tile.polygons.len();
+            // `outside` would hide a way left behind to a tile that is gone.
+            let mut all = (0..polygons as u16).flat_map(|polygon| loaded.links.of(polygon));
+            assert!(all.all(|link| link.crossing.is_some() || mesh.is_valid(link.to)));
+            let of = |polygon| loaded.links.of(polygon).len();
+            let links: usize = (0..polygons as u16).map(of).sum();
+            let most = links * size_of::<Link>() + (polygons + 1) * size_of::<u32>();
+            assert!(loaded.links.bytes() <= most);
+        }
+    }
+
+    #[test]
+    fn links_are_the_same_however_the_tiles_came() {
+        let tile = squares();
+        let keys: Vec<TileKey> = (0..3)
+            .flat_map(|z| (0..3).map(move |x| TileKey { x, z }))
+            .collect();
+        let mut first = empty();
+        for &key in &keys {
+            first.set_tile(key, Some(tile.clone()));
+        }
+        let ways = ways_out(&first);
+        // Twelve borders and a crossing, both ways.
+        assert_eq!(ways.len(), 12 * usize::from(SQUARES) * 2 + 2);
+        are_packed(&first);
+
+        // None has a divisor in common with 9, so each gives every tile.
+        for step in [2, 5, 7, 8] {
+            let mut mesh = empty();
+            for i in 0..keys.len() {
+                mesh.set_tile(keys[(i * step + 3) % keys.len()], Some(tile.clone()));
+            }
+            assert_eq!(ways_out(&mesh), ways, "every {step}th");
+            are_packed(&mesh);
+        }
+
+        for &gone in &keys {
+            // In place of itself.
+            first.set_tile(gone, Some(tile.clone()));
+            assert_eq!(ways_out(&first), ways, "{gone:?} again");
+            // Away, as if it had never been there.
+            first.set_tile(gone, None);
+            let mut without = empty();
+            for &key in keys.iter().filter(|&&key| key != gone) {
+                without.set_tile(key, Some(tile.clone()));
+            }
+            assert_eq!(ways_out(&first), ways_out(&without), "without {gone:?}");
+            are_packed(&first);
+            first.set_tile(gone, Some(tile.clone()));
+            assert_eq!(ways_out(&first), ways, "{gone:?} back");
+        }
+        are_packed(&first);
+
+        first.set_crossings(Vec::new());
+        assert_eq!(ways_out(&first).len(), ways.len() - 2);
+        are_packed(&first);
+    }
+
+    #[test]
+    fn a_shared_tile_is_counted_once() {
+        let tile = squares();
+        let mesh = |tiles: [Arc<Tile>; 2]| {
+            let mut mesh = empty();
+            for (x, tile) in [0, 5].into_iter().zip(tiles) {
+                mesh.set_tile(TileKey { x, z: 0 }, Some(tile));
+            }
+            mesh.bytes()
+        };
+        let shared = mesh([tile.clone(), tile.clone()]);
+        let other = squares();
+        let more = other.bytes();
+        assert_eq!(mesh([tile, other]), shared + more);
+    }
 }

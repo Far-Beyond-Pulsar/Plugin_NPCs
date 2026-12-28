@@ -16,6 +16,7 @@ use npcs_nav::build::{self, Area, AreaKind};
 use npcs_nav::file::Reader;
 use npcs_nav::mesh::Crossing;
 use npcs_nav::sight::{Screen, Screens};
+use npcs_nav::tile::SWUM;
 use npcs_nav::{Body, Grid, Navmesh, Path as Route, PathProblem, Place, Search, Tile, TileKey};
 use parking_lot::{Mutex, RwLock};
 use pulsar_scene_model::attachments::{self, ComponentOwner};
@@ -28,7 +29,7 @@ use crate::build::FAR_TO_GO;
 use crate::components::{NavAreaComponent, NavAreaShape, NavLinkComponent, NavmeshComponent};
 use crate::open::{Open, tiles};
 use crate::planets::{Ground, Planets};
-use crate::types::NavTypes;
+use crate::types::{InWater, NavTypes};
 
 /// Tiles read from a file that one frame puts in place.
 const PLACED_PER_FRAME: usize = 256;
@@ -63,6 +64,7 @@ pub(crate) struct For {
     pub detail: f32,
     /// A planet and its radius; without one, the level.
     pub planet: Option<(Entity, f64)>,
+    pub in_water: InWater,
 }
 
 impl For {
@@ -88,6 +90,7 @@ pub struct ForBody {
     pub(crate) built: HashMap<TileKey, Built>,
     /// Tiles whose areas have to be cut again.
     dirty: BTreeSet<TileKey>,
+    in_water: InWater,
     pub(crate) ground: Ground,
     planet: Option<OnPlanet>,
 }
@@ -116,6 +119,7 @@ impl ForBody {
             detail: kind.detail,
             built: HashMap::new(),
             dirty: BTreeSet::new(),
+            in_water: kind.in_water,
             planet: kind.planet.map(|(object, radius)| OnPlanet {
                 object,
                 radius,
@@ -131,6 +135,7 @@ impl ForBody {
             body: self.body,
             detail: self.detail,
             planet: self.planet.as_ref().map(|on| (on.object, on.radius)),
+            in_water: self.in_water,
         }
     }
 
@@ -155,6 +160,11 @@ impl ForBody {
         let ground = &self.ground;
         let on = ground.grid.to_map(ground.to_space(world));
         self.mesh.nearest(on, reach, rise)
+    }
+
+    /// Whether those at a place on it swim there.
+    pub fn is_swum(&self, on: Place) -> bool {
+        self.mesh.ground(on.polygon) == Some(SWUM)
     }
 
     /// Where a place on it is in the world.
@@ -582,6 +592,7 @@ impl Navigation {
                     body: kind.body(),
                     detail,
                     planet,
+                    in_water: kind.in_water,
                 })
             })
         };
@@ -740,14 +751,11 @@ impl Navigation {
             match loading.from.get_mut().try_recv() {
                 Ok((name, tiles)) if files.get(instance) == Some(&name) => {
                     for (name, body, detail, tiles) in tiles {
-                        let kind = For {
-                            name,
-                            body,
-                            detail,
-                            planet: None,
-                        };
                         // Built for a body that has changed since: not its tiles.
-                        let of = |b: &ForBody| b.kind() == kind;
+                        let of = |b: &ForBody| {
+                            b.planet.is_none()
+                                && (&b.name, b.body, b.detail) == (&name, body, detail)
+                        };
                         if let Some(index) = bodies.iter().position(of) {
                             if !tiles.is_empty() {
                                 bare.remove(instance);

@@ -9,13 +9,12 @@ use std::sync::mpsc::Sender;
 
 use parking_lot::Mutex;
 
-use super::{Done, For, Reader, Work, make_and_send};
+use super::{Around, Done, Work, make_and_send};
 
 /// What the tiles of one job have in common. Who waits for the job sees that it
 /// is over when this is gone.
 pub(super) struct Job {
-    pub bodies: Vec<For>,
-    pub ground: Reader,
+    pub around: Around,
     pub send: Sender<Done>,
 }
 
@@ -68,9 +67,8 @@ impl Lanes {
     fn work(&self) {
         while let Some((work, job)) = self.next() {
             // A tile that panics is one less, and the others are built.
-            let make = std::panic::AssertUnwindSafe(|| {
-                make_and_send(&work, &job.bodies, &job.ground, &job.send)
-            });
+            let make =
+                std::panic::AssertUnwindSafe(|| make_and_send(&work, &job.around, &job.send));
             match std::panic::catch_unwind(make) {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => tracing::warn!("{error}"),

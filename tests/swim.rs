@@ -1,67 +1,17 @@
 //! NPCs that swim stay in the liquid they are in, over and round what is on its
 //! floor.
 
-mod game;
+#[path = "game/lake.rs"]
+mod lake;
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
+mod game;
 
 use game::{FRAME, Game};
 use glam::DVec3;
+use lake::Lake;
 use npcs_plugin::npcs_component::NavAgentComponent;
 use npcs_plugin::npcs_component::agent::{self, Goal, Movement, Status};
-use pulsar_liquids::{Liquid, LiquidsRegistration, LiveLiquid, Pool, Solid, Surface, Wet};
 use pulsar_scenedb::Entity;
-
-/// The liquid of a test: a level at `mm` millimetres, still or simulated.
-#[derive(Clone)]
-struct Lake {
-    mm: Arc<AtomicI64>,
-    moves: bool,
-}
-
-impl Lake {
-    fn pool(&self) -> Pool {
-        Pool {
-            object: Entity::DANGLING,
-            liquid: Liquid::named("brine"),
-            surface: Surface::Flat(self.mm.load(Ordering::Relaxed) as f64 * 1e-3),
-            basin: None,
-            flow: DVec3::ZERO,
-            density: 1000.0,
-        }
-    }
-}
-
-impl LiveLiquid for Lake {
-    fn is_near(&self, _: DVec3, _: f64) -> bool {
-        true
-    }
-
-    fn read(&self, points: &[DVec3], wet: &mut [Option<Wet>]) {
-        for (p, wet) in points.iter().zip(wet) {
-            *wet = self.pool().at(*p);
-        }
-    }
-
-    fn make_room(&self, _: Vec<Solid>) {}
-}
-
-pulsar_world_registry::inventory::submit! {
-    LiquidsRegistration {
-        origin: env!("CARGO_PKG_NAME"),
-        name: "test.lake",
-        liquids: |world, out| {
-            for (_, lake) in world.query::<&Lake>() {
-                if lake.moves {
-                    out.live.push(Arc::new(lake.clone()));
-                } else {
-                    out.still.push(lake.pool());
-                }
-            }
-        },
-    }
-}
 
 /// How high a fish is, from where its object is, its lowest point.
 const HIGH: f64 = 1.8;
@@ -74,12 +24,7 @@ fn lake(moves: bool) -> (Game, Lake) {
     for x in [-9.0, 9.0] {
         game.field.dig(DVec3::new(x, 0.0, 0.0), 10.0);
     }
-    let lake = Lake {
-        mm: Arc::new(AtomicI64::new(-500)),
-        moves,
-    };
-    let entity = game.world.spawn();
-    game.world.insert(entity, lake.clone());
+    let lake = Lake::fill(&mut game.world, -0.5, moves);
     (game, lake)
 }
 
@@ -163,11 +108,10 @@ fn it_comes_down_with_a_surface_that_sinks() {
     let high = game.at(object).y;
     for step in 0..240 {
         // 1 m/s.
-        let level = -500 - step * 1000 / 60;
-        lake.mm.store(level, Ordering::Relaxed);
+        lake.set(-0.5 - f64::from(step) / 60.0);
         game.frame();
         let at = game.at(object);
-        assert!(at.y + HIGH < level as f64 * 1e-3 + 0.05, "{at}, {level}");
+        assert!(at.y + HIGH < lake.level() + 0.05, "{at}, {}", lake.level());
     }
     assert!(game.at(object).y < high - 3.0);
 }

@@ -115,6 +115,30 @@ impl Columns {
         Some((tops.clone().min()?, tops.max()?))
     }
 
+    /// How high the lowest ground is, metres; `None` where a column has none.
+    pub fn lowest(&self, grid: &Grid) -> Option<f64> {
+        let mut before = 0;
+        for &end in &self.ends {
+            if std::mem::replace(&mut before, end) == end {
+                return None;
+            }
+        }
+        let (lowest, _) = self.heights()?;
+        Some(f64::from(lowest) * f64::from(grid.rise))
+    }
+
+    /// How high the ground is so far along the tile, from 0 to 1, x first.
+    pub fn top_at(&self, grid: &Grid, along: [f64; 2]) -> Option<f64> {
+        let cells = f64::from(TILE_CELLS);
+        let at = along.map(|at| (at.clamp(0.0, 1.0) * cells) as usize);
+        let at =
+            at.map(|at| at.min(usize::from(TILE_CELLS) - 1) + usize::from(build::border(grid)));
+        let column = at[1] * side(grid) + at[0];
+        (column < self.ends.len()).then_some(())?;
+        let top = self.runs[self.column(column)].last()?[1];
+        Some(f64::from(top) * f64::from(grid.rise))
+    }
+
     /// The top nearest `height`, a step from it at most, in a column.
     fn top_near(&self, column: usize, height: i32, step: i32) -> Option<i32> {
         self.runs[self.column(column)]

@@ -1,6 +1,7 @@
 use engine_backend::scene::pick::PickRegistration;
 use engine_class_derive::{engine_class, register_world_component};
 use pulsar_gravity::{GravityRegistration, Well};
+use pulsar_liquids::{Basin, Liquid, LiquidsRegistration, Pool, Surface};
 use pulsar_scene_model::attachments::NewInstance;
 use pulsar_scene_model::components::{StableId, TransformValue};
 use pulsar_scenedb::handle_ledger::{HandleId, HandleLedgerRegistration};
@@ -121,6 +122,19 @@ pulsar_plugins::inventory::submit! {
                     reach: radius * 4.0,
                 });
             }
+        },
+    }
+}
+
+/// A liquid that lies still.
+struct Pond(Pool);
+
+pulsar_plugins::inventory::submit! {
+    LiquidsRegistration {
+        origin: pulsar_plugins::engine_origin!(),
+        name: "npcs.test_pond",
+        liquids: |world, out| {
+            out.still.extend(world.query::<&Pond>().map(|(_, pond)| pond.0));
         },
     }
 }
@@ -953,4 +967,47 @@ fn what_comes_while_nobody_flies_is_in_the_way_of_the_next() {
         take_off(&mut world);
         assert!(!is_open(&world, IN_THE_WALL), "streams: {streams}");
     }
+}
+
+/// The threads that build a game's tiles have the water there is by then, and
+/// what streamed in.
+#[test]
+fn a_saved_tile_that_is_flooded_has_the_water_and_the_wall() {
+    let mut world = streaming_game();
+    let builder = builder_of(&world);
+    // As if the tiles came from the level's file.
+    builder.lock().own.clear();
+    builder.lock().left.clear();
+    wall(&mut world);
+    play_on(&mut world);
+    assert!(way(&world) < 21.0, "a saved tile stays");
+    let pond = world.spawn();
+    let basin = Basin {
+        middle: DVec3::ZERO,
+        rotation: glam::DQuat::IDENTITY,
+        half: DVec3::new(30.0, 1.0, 30.0),
+    };
+    let pool = Pool {
+        object: pond,
+        liquid: Liquid::named("brine"),
+        surface: Surface::Flat(2.0),
+        basin: Some(basin),
+        flow: DVec3::ZERO,
+        density: 1000.0,
+    };
+    world.insert(pond, Pond(pool));
+    let is_swum = |world: &World| {
+        let navigation = navigation::of(world).expect("the level has a navmesh");
+        let navigation = navigation.read();
+        let body = navigation.body("").expect("there is a body");
+        let place = body.nearest(DVec3::X * -10.0, 1.0, 2.0);
+        body.is_swum(place.expect("there is ground or water"))
+    };
+    // Liquids are looked at now and then.
+    let until = Instant::now() + Duration::from_secs(60);
+    while !is_swum(&world) {
+        assert!(Instant::now() < until, "nobody swims there");
+        play_on(&mut world);
+    }
+    assert!(way(&world) > 25.0, "around the wall");
 }

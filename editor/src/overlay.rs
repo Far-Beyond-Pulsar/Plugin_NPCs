@@ -12,8 +12,10 @@ use npcs_component::planets::Planets;
 use npcs_component::probe::Tool;
 use npcs_component::show::{self, Line, line, ring};
 use npcs_component::types::NavTypes;
-use npcs_nav::tile::{NO_POLYGON, PLAIN_GROUND};
+use npcs_nav::tile::{NO_POLYGON, PLAIN_GROUND, SWUM};
 use pulsar_scenedb::World;
+
+use crate::types::DEEP_WATER;
 
 /// Lines, and vertices of triangles, drawn at most; what is nearest is drawn
 /// first.
@@ -284,10 +286,12 @@ fn color_of(types: &NavTypes, ground: u8) -> [f32; 3] {
     if ground == PLAIN_GROUND {
         return PLAIN;
     }
-    let hex = types
-        .grounds
-        .get(usize::from(ground) - 1)
-        .map(|kind| kind.color.trim_start_matches('#'));
+    let kind = types.grounds.get(usize::from(ground) - 1);
+    let color = match ground {
+        SWUM => Some(DEEP_WATER),
+        _ => kind.map(|kind| kind.color.as_str()),
+    };
+    let hex = color.map(|color| color.trim_start_matches('#'));
     hex.and_then(|hex| u32::from_str_radix(hex, 16).ok())
         .map_or(PLAIN, |rgb| {
             [rgb >> 16, rgb >> 8, rgb].map(|part| (part & 255) as f32 / 255.0)
@@ -302,6 +306,8 @@ mod tests {
     fn a_ground_has_the_projects_colour() {
         let types = NavTypes::parse(r##"{ "grounds": [{ "name": "Mud", "color": "#ff8000" }, { "name": "Odd", "color": "red" }] }"##).unwrap();
         assert_eq!(color_of(&types, 1), [1.0, 128.0 / 255.0, 0.0]);
+        let water = color_of(&types, SWUM);
+        assert!(water[1] > 2.0 * water[0], "{water:?}");
         assert_eq!(
             [
                 color_of(&types, 0),
