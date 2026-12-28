@@ -494,6 +494,7 @@ pub fn think(world: &mut World, scripts: &mut dyn ScriptHost, seconds: f32) {
         }
     }
     seek(world, &mut shared.near, now.clock);
+    squad::forget_gone(world);
     let list = who_is_due(world, &now);
     let (started, time) = (Instant::now(), Part::Deciding.time());
     for (index, due) in list.iter().enumerate() {
@@ -716,8 +717,9 @@ impl Brain {
             return true;
         }
         if (now.frame / TURNS as u64 + owner.bits()) % LOOKED_OVER == 0
-            && (self.agent, self.senses)
+            && ((self.agent, self.senses)
                 != (tasks::agent_of(world, owner), senses::of(world, owner))
+                || self.squad != squad::of(world, owner).map(|member| member.name()))
         {
             return true;
         }
@@ -807,6 +809,14 @@ fn step(game: &mut Game, brain: &mut Brain, shared: &mut Behaviors, enabled: boo
     }
     brain.near_changed = false;
     let member = squad::of(game.world, game.owner);
+    let squad = member.as_ref().map(squad::SquadComponent::name);
+    if brain.squad.is_some() && brain.squad != squad {
+        squad::leave(game.world, game.owner);
+        for slot in std::mem::take(&mut brain.lent).into_keys() {
+            let nothing = runner.tree().memory[slot].default.clone();
+            runner.set(slot, nothing);
+        }
+    }
     for near in &brain.near {
         runner.set(near.slot, near.value.clone());
     }
@@ -828,7 +838,7 @@ fn step(game: &mut Game, brain: &mut Brain, shared: &mut Behaviors, enabled: boo
     if let Some(member) = &member {
         squad::share(game.world, member, game.owner, runner, &mut brain.lent);
     }
-    brain.squad = member.map(|member| member.squad.trim().to_owned());
+    brain.squad = squad;
     brain.squad_seen =
         (brain.squad.as_deref()).map_or(0, |squad| squad::revision(game.world, squad));
     let elapsed = now.clock - brain.at;

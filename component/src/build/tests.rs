@@ -8,6 +8,7 @@ use pulsar_scenedb::{AssetId, Component, SharedChangeTracker};
 use pulsar_solids::absent;
 
 use super::*;
+use crate::open::{Movement, State};
 
 /// Stands for the physics plugin's, which is not linked here: under the names
 /// that one is saved with, and the names of its shapes.
@@ -727,4 +728,144 @@ fn an_object_shows_what_is_under_it_but_for_the_colliders_there() {
         .map(|corner| corner.z);
     assert_eq!(reaches.fold(0.0, f32::max), 1.0);
     assert_eq!(shown[&outer].objects, HashSet::from([outer]));
+}
+
+/// The same game once all of the level is there.
+fn whole_game() -> World {
+    let mut world = streaming_game();
+    absent::set(&world, &[]);
+    play_on(&mut world);
+    world
+}
+
+/// In the middle of [`wall`].
+const IN_THE_WALL: DVec3 = DVec3::new(0.0, 1.5, 0.0);
+
+/// Someone in the air beside the way.
+fn bird(world: &mut World) {
+    let bird = NavAgentComponent {
+        movement: Movement::Flying,
+        ..NavAgentComponent::default()
+    };
+    object(world, DVec3::new(-5.0, 4.0, 0.0), "NavAgentComponent", bird);
+    fly_on(world);
+    assert!(is_open(world, IN_THE_WALL), "nothing is there yet");
+}
+
+/// The game's frames until the open space is built, too.
+fn fly_on(world: &mut World) {
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        play_on(world);
+        let navigation = navigation::of(world).expect("the level has a navmesh");
+        let navigation = navigation.read();
+        let mut tiles = navigation.open.iter().flat_map(|open| open.tiles.values());
+        let is_built = tiles.all(|tile| matches!(tile.state, State::Built(_)));
+        if is_built && !navigation.open.is_empty() {
+            return;
+        }
+        assert!(Instant::now() < until, "open space was never built");
+        std::thread::yield_now();
+    }
+}
+
+/// Whether someone in the air fits there.
+fn is_open(world: &World, at: DVec3) -> bool {
+    let navigation = navigation::of(world).expect("the level has a navmesh");
+    let is_open = navigation.read().open[0].space.is_open(at);
+    is_open.expect("it is near the bird")
+}
+
+fn remove(world: &mut World, object: Entity) {
+    attachments::detach_all(world, object);
+    world.despawn(object);
+}
+
+#[test]
+fn a_wall_that_streams_is_in_the_way_of_who_walks_and_who_flies() {
+    let mut world = streaming_game();
+    bird(&mut world);
+    let first = wall(&mut world);
+    fly_on(&mut world);
+    assert!(way(&world) > 25.0, "around the wall");
+    assert!(!is_open(&world, IN_THE_WALL));
+    // Its cell goes: the walking tile stays as it was, open space does not.
+    remove(&mut world, first);
+    fly_on(&mut world);
+    assert!(way(&world) > 25.0, "the tile stays as it was");
+    assert!(is_open(&world, IN_THE_WALL), "the wall is out");
+    let second = wall(&mut world);
+    fly_on(&mut world);
+    assert!(way(&world) > 25.0, "around the wall again");
+    assert!(!is_open(&world, IN_THE_WALL), "the wall is back");
+    // Switched off it is out of the way of both.
+    let instance = attachments::instances(&world, second)[0];
+    attachments::set_enabled(&mut world, instance, false);
+    fly_on(&mut world);
+    assert!(way(&world) < 21.0, "through where it was");
+    assert!(is_open(&world, IN_THE_WALL));
+}
+
+#[test]
+fn a_wall_that_comes_to_a_whole_level_is_only_in_the_way_of_who_flies() {
+    let mut world = whole_game();
+    bird(&mut world);
+    let first = wall(&mut world);
+    fly_on(&mut world);
+    assert!(way(&world) < 21.0, "the navmesh is as it was");
+    assert!(!is_open(&world, IN_THE_WALL));
+    // It is read once, not in every scan from now on.
+    play(&mut world);
+    assert!(builder_of(&world).lock().due.is_none());
+    remove(&mut world, first);
+    fly_on(&mut world);
+    assert!(is_open(&world, IN_THE_WALL), "it is gone");
+    // From when the level streams it is in the way of both.
+    wall(&mut world);
+    fly_on(&mut world);
+    assert!(way(&world) < 21.0, "the navmesh is still as it was");
+    absent::set(&world, &[Area::EVERYWHERE]);
+    fly_on(&mut world);
+    assert!(way(&world) > 25.0, "around the wall");
+    assert!(!is_open(&world, IN_THE_WALL));
+}
+
+/// More than a game reads in one tick, and all of it counts the same.
+#[test]
+fn open_space_has_all_of_what_comes_at_once() {
+    for streams in [true, false] {
+        let mut world = if streams {
+            streaming_game()
+        } else {
+            whole_game()
+        };
+        bird(&mut world);
+        let posts = (0..2 * READ_AT_ONCE)
+            .map(|n| DVec3::new(0.0, 1.5, n as f64 * 0.6 - 9.3))
+            .collect::<Vec<_>>();
+        for &post in &posts {
+            collider(&mut world, post, [0.25, 1.5, 0.3]);
+        }
+        fly_on(&mut world);
+        let is_around = way(&world) > 25.0;
+        assert_eq!(is_around, streams, "the navmesh follows what streams");
+        for post in posts {
+            assert!(!is_open(&world, post), "{post}, streams: {streams}");
+        }
+    }
+}
+
+#[test]
+fn open_space_has_the_parts_of_a_house_that_come_after_it() {
+    let mut world = whole_game();
+    bird(&mut world);
+    let house = house(&mut world, DVec3::ZERO);
+    let part = part_of_house(&mut world, house);
+    give(&mut world, house, Sheet(-9.0, -5.0));
+    fly_on(&mut world);
+    assert!(is_open(&world, IN_THE_WALL), "past the part that is there");
+    give(&mut world, part, Sheet(-5.0, 9.0));
+    fly_on(&mut world);
+    assert!(!is_open(&world, IN_THE_WALL));
+    assert!(way(&world) < 21.0, "the navmesh is as it was");
 }

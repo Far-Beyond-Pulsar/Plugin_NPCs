@@ -61,8 +61,9 @@ pub struct SpawnerComponent {
     pub out: Vec<String>,
     /// Seconds until it makes more.
     pub wait: f32,
-    /// A wave is being made.
-    pub filling: bool,
+    /// How many of those it makes at once are still to be made: a frame has
+    /// room for a few.
+    pub pending: u32,
     /// The classes of the template's components that were off already.
     pub off: Vec<String>,
 }
@@ -82,7 +83,7 @@ impl Default for SpawnerComponent {
             made: 0,
             out: Vec::new(),
             wait: 0.0,
-            filling: false,
+            pending: 0,
             off: Vec::new(),
         }
     }
@@ -119,42 +120,36 @@ impl SpawnerComponent {
 
 impl SpawnerComponent {
     /// How many to make now, with `alive` of them there and `seconds` passed.
+    /// Who makes them takes them off [`Self::pending`].
     fn due(&mut self, alive: u32, seconds: f32) -> u32 {
-        let want = self.alive.max(1);
-        let spent = self.total > 0 && self.made >= self.total;
-        if self.in_waves && alive == 0 && !self.filling {
-            self.wait -= seconds;
-            if self.wait > 0.0 {
-                return 0;
-            }
-            self.filling = true;
-        }
-        if alive >= want || spent {
-            self.filling = false;
-        }
-        if !self.active || spent || alive >= want {
-            self.wait = self.delay;
+        let missing = self.alive.max(1).saturating_sub(alive);
+        let left = match self.total {
+            0 => u32::MAX,
+            total => total.saturating_sub(self.made),
+        };
+        if !self.active || missing == 0 || left == 0 {
+            (self.pending, self.wait) = (0, self.delay);
             return 0;
         }
-        let count = if self.in_waves {
-            if !self.filling {
+        if self.pending == 0 {
+            if self.in_waves && alive > 0 {
                 // The delay begins when the last of the wave is gone.
                 self.wait = self.delay;
                 return 0;
             }
-            want - alive
-        } else {
             self.wait -= seconds;
             if self.wait > 0.0 {
                 return 0;
             }
             self.wait = self.delay;
-            self.at_once.max(1).min(want - alive)
-        };
-        match self.total {
-            0 => count,
-            total => count.min(total - self.made),
+            let at_once = if self.in_waves {
+                missing
+            } else {
+                self.at_once.max(1)
+            };
+            self.pending = at_once.min(missing).min(left);
         }
+        self.pending.min(missing).min(left)
     }
 }
 
@@ -302,6 +297,7 @@ pub fn run(world: &mut World, seconds: f32) {
                 Ok(npc) => {
                     wake(world, npc, &state.off);
                     state.made += 1;
+                    state.pending -= 1;
                     left -= 1;
                     if let Some(id) = world.stable_id_of(npc) {
                         state.out.push(id.to_owned());
@@ -309,13 +305,15 @@ pub fn run(world: &mut World, seconds: f32) {
                 }
                 Err(why) => {
                     tracing::warn!("a spawner could not make an NPC: {why}");
+                    // It tries again after the delay.
+                    state.pending = 0;
                     break;
                 }
             }
         }
         if let Some(mut held) = world.get_mut::<SpawnerComponent>(instance) {
-            (held.made, held.out, held.wait, held.filling) =
-                (state.made, state.out, state.wait, state.filling);
+            (held.made, held.out, held.wait, held.pending) =
+                (state.made, state.out, state.wait, state.pending);
         }
     }
 }
@@ -325,8 +323,14 @@ mod tests {
     use super::*;
 
     fn made(spawner: &mut SpawnerComponent, alive: u32, seconds: f32) -> u32 {
-        let count = spawner.due(alive, seconds);
+        made_of(spawner, alive, seconds, u32::MAX)
+    }
+
+    /// As [`made`], in a frame with room for `room`.
+    fn made_of(spawner: &mut SpawnerComponent, alive: u32, seconds: f32, room: u32) -> u32 {
+        let count = spawner.due(alive, seconds).min(room);
         spawner.made += count;
+        spawner.pending -= count;
         count
     }
 
@@ -364,6 +368,23 @@ mod tests {
         assert_eq!(made(&mut spawner, 1, 9.0), 0, "one is still there");
         assert_eq!(made(&mut spawner, 0, 1.0), 0);
         assert_eq!(made(&mut spawner, 0, 1.5), 3);
+    }
+
+    #[test]
+    fn more_than_a_frame_has_room_for_come_in_the_next_ones() {
+        for in_waves in [false, true] {
+            let mut spawner = SpawnerComponent {
+                alive: 20,
+                at_once: 20,
+                in_waves,
+                ..SpawnerComponent::default()
+            };
+            assert_eq!(made_of(&mut spawner, 0, 0.1, 8), 8);
+            assert_eq!(made_of(&mut spawner, 8, 0.1, 8), 8);
+            assert_eq!(made_of(&mut spawner, 16, 0.1, 8), 4);
+            // Lost before the spawner saw all of them there.
+            assert_eq!(made_of(&mut spawner, 1, 0.1, 8), 0, "waves: {in_waves}");
+        }
     }
 
     #[test]

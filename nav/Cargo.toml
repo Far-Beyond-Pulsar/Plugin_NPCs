@@ -28,5 +28,10 @@ name = "sight"
 path = "benches/sight/main.rs"
 harness = false
 
+[[bench]]
+name = "open"
+path = "benches/open/main.rs"
+harness = false
+
 [lints]
 workspace = true

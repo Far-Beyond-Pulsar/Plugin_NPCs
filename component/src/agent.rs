@@ -1,4 +1,5 @@
-//! Walking an object along the navmesh.
+//! Moving an object to where it is sent: along the navmesh, or through open
+//! space ([`afloat`]).
 //!
 //! [`move_to`] says where to; [`drive`], once a frame, finds the way, keeps
 //! agents out of each other's way and moves them: a character by asking it to
@@ -13,9 +14,10 @@ use character_api::Character;
 use engine_class_derive::{engine_class, world_component};
 use glam::{DVec2, DVec3, Vec3};
 use npcs_nav::avoid::{Mover, patience};
-use npcs_nav::crowd::{Ask, Crowd, OnBall, One};
+use npcs_nav::crowd::{Ask, Crowd, OnBall, One, Steered};
 use npcs_nav::walk::{Onward, Route, WALL};
 use npcs_nav::{Navmesh, PathProblem, Place, Search, TileKey};
+use physics_api::character::CharacterController;
 use pulsar_class::replication::{Copied, Replicated, has_authority};
 use pulsar_events::gamma::{DynValue, EventDescriptor, FieldType};
 use pulsar_reflection::Reflectable;
@@ -36,11 +38,13 @@ use serde::{Deserialize, Serialize};
 use crate::budget::Part;
 use crate::components::{NAV_LINK_CLASS_NAME, NavLinkComponent};
 use crate::navigation::{self, Navigation, REACH};
+pub use crate::open::Movement;
 use crate::planets::{Ground, LEVEL};
 use crate::tasks;
 use search::{LOOK_AGAIN, Shared, search};
 use turns::{Pass, Pause, Seen, Slot, Turns};
 
+mod afloat;
 mod driven;
 mod post;
 mod search;
@@ -75,10 +79,13 @@ pub enum MoverPath {
     /// In a line to the goal. Needs no navmesh, and goes into whatever
     /// stands between.
     Straight,
+    /// Through the air, over and round what is in the way, for a body that
+    /// flies. Needs no navmesh.
+    Open,
 }
 
-/// Walks its object along the navmesh, to wherever Move To or Follow sends
-/// it. It works without a behavior: a pet, a cart, click to move.
+/// Walks its object along the navmesh, or flies or swims it, to wherever Move
+/// To or Follow sends it. It works without a behavior: a pet, a cart, click to move.
 #[engine_class(category = "NPCs", clone, debug, serialize, deserialize)]
 #[serde(default)]
 pub struct NavAgentComponent {
@@ -86,6 +93,10 @@ pub struct NavAgentComponent {
     /// first one.
     #[property]
     pub body: String,
+    /// Whether it walks, flies or swims. One that flies or swims needs no
+    /// navmesh and has no Character.
+    #[property]
+    pub movement: Movement,
     /// Metres per second.
     #[property(min = 0.0, max = 100.0, step = 0.1)]
     pub walk_speed: f32,
@@ -108,12 +119,16 @@ pub struct NavAgentComponent {
     /// at its own rate.
     #[property(min = 0.0, max = 3600.0, step = 10.0)]
     pub turn_rate: f32,
-    /// Walks back to where it stood when it has nowhere to go and others have
+    /// Degrees its nose goes up and down with its way when it flies or swims.
+    /// 0: it stays level.
+    #[property(min = 0.0, max = 89.0, step = 5.0)]
+    pub leans: f32,
+    /// Goes back to where it stood when it has nowhere to go and others have
     /// pushed it from there.
     #[property]
     pub returns_to_place: bool,
-    /// The way of an object that does not walk, such as a vehicle. Its body
-    /// type should be one wide enough for it. Those who walk do not look at
+    /// The way of an object that another plugin moves, such as a vehicle. Its body
+    /// type should be one wide enough for it. Others do not look at
     /// this.
     #[property]
     pub mover_path: MoverPath,
@@ -123,6 +138,7 @@ impl Default for NavAgentComponent {
     fn default() -> Self {
         Self {
             body: String::new(),
+            movement: Movement::Walking,
             walk_speed: 1.6,
             run_speed: 4.5,
             running: false,
@@ -130,6 +146,7 @@ impl Default for NavAgentComponent {
             stop_within: 0.3,
             avoids_others: true,
             turn_rate: 540.0,
+            leans: 30.0,
             returns_to_place: false,
             mover_path: MoverPath::Navmesh,
         }
@@ -289,6 +306,8 @@ struct Going {
     /// Height of the object's origin over the ground.
     lift: f64,
     before: Option<DVec3>,
+    /// How fast it got on, and how much of that was its own.
+    went: DVec2,
     velocity: DVec2,
     /// See [`patience`], and how long that has been running out.
     slow: f64,
@@ -298,6 +317,10 @@ struct Going {
     wanted: DVec2,
     chosen: DVec2,
     kept: f64,
+    /// How it is to be pushed off those it touches, besides, and how far
+    /// that got it, metres a second: no speed of its own.
+    shove: DVec2,
+    shoved: DVec2,
     /// The velocity it was last moved with, on its way to the chosen one.
     pace: DVec2,
     crossing: Option<Crossing>,
@@ -317,6 +340,8 @@ struct Going {
     /// Another plugin moves its object ([`driven`]), along this way.
     driven: bool,
     plan: Option<Box<driven::Plan>>,
+    /// It flies or swims.
+    afloat: Option<Box<afloat::Afloat>>,
 }
 
 /// Someone on a planet.
@@ -342,12 +367,19 @@ impl Going {
         self.waits_at = None;
         (self.since, self.stands, self.is_stage) = (LOOK_AGAIN, false, false);
         (self.wanted, self.chosen, self.pace) = (DVec2::ZERO, DVec2::ZERO, DVec2::ZERO);
+        (self.shove, self.shoved) = (DVec2::ZERO, DVec2::ZERO);
     }
 
     /// What it knows of ways over the ground at `from` holds at `to`.
     fn turn(&mut self, ground: &Ground, from: Place, to: Place) {
         if ground.planet.is_some() {
-            for way in [&mut self.wanted, &mut self.chosen, &mut self.pace] {
+            for way in [
+                &mut self.wanted,
+                &mut self.chosen,
+                &mut self.pace,
+                &mut self.shove,
+                &mut self.shoved,
+            ] {
                 *way = ground.grid.turned(from.point, to.point, *way);
             }
         }
@@ -454,6 +486,9 @@ pub fn ahead(world: &World, instance: Entity) -> Vec<DVec3> {
     if let Some(plan) = &going.plan {
         return plan.way.ahead().to_vec();
     }
+    if let Some(afloat) = going.afloat.as_ref().filter(|_| going.goal.is_some()) {
+        return afloat.ahead();
+    }
     let ahead = going.route.iter().flat_map(Route::ahead);
     ahead.map(|to| going.to_world(to)).collect()
 }
@@ -550,7 +585,7 @@ pub fn drive(world: &mut World, seconds: f32) {
         post::follow(world);
     }
     // Those whose bodies others move are not walked.
-    let drivers = driven::mark(world);
+    let (drivers, afloat) = driven::mark(world);
     let Some(navigation) = navigation else {
         give_up(world, "the level has no navmesh");
         driven::drive(world, drivers, None, seconds);
@@ -558,10 +593,14 @@ pub fn drive(world: &mut World, seconds: f32) {
     };
     let done = go_on(world, &navigation.read(), seconds);
     let characters = Character::resolve();
+    let bodies = CharacterController::resolve();
     for done in done {
-        for (owner, velocity, speed) in done.characters {
+        for walk in done.characters {
+            if let Some(bodies) = bodies {
+                keep_in_crowd(world, bodies, &walk);
+            }
             if let Some(characters) = characters {
-                walk(world, characters, owner, velocity, speed);
+                ask_to_walk(world, characters, &walk);
             }
         }
         for (on, name, fields) in done.events {
@@ -572,6 +611,7 @@ pub fn drive(world: &mut World, seconds: f32) {
         }
     }
     driven::drive(world, drivers, Some(&navigation), seconds);
+    afloat::drive(world, &afloat, &navigation.read(), seconds);
     say_courses(world);
 }
 
@@ -611,11 +651,15 @@ fn say_courses(world: &mut World) {
         attached.iter().find_map(|&instance| {
             let agent = world.get::<NavAgentComponent>(instance)?;
             let going = world.get::<OnItsWay>(instance)?.0.borrow();
-            let route = going.route.as_ref()?;
             if !attachments::is_enabled(world, instance) {
                 return None;
             }
             let speed = agent.speed(going.trip.running.unwrap_or(agent.running));
+            if let Some(afloat) = &going.afloat {
+                going.goal?;
+                return Some((afloat.ahead(), speed, agent.acceleration));
+            }
+            let route = going.route.as_ref()?;
             // As far as it gets in that time, and the point after.
             let mut left = f64::from(speed) * TOLD;
             let mut at = going.before?;
@@ -939,9 +983,10 @@ impl<'w> Walker<'w> {
     fn look(&mut self, navigation: &Navigation) {
         let going = &mut *self.going;
         let ground = self.ground;
-        going.velocity = going.before.map_or(DVec2::ZERO, |before| {
+        going.went = going.before.map_or(DVec2::ZERO, |before| {
             ground.along(self.position, self.position - before) / self.seconds
         });
+        going.velocity = going.went - std::mem::take(&mut going.shoved);
         if going.before.replace(self.position).is_none() {
             // Not all of a crowd in the same frame.
             let turn = self.instance.bits().wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32;
@@ -1148,12 +1193,19 @@ fn is_walker(world: &World, object: Entity) -> bool {
 
 type Event = (Entity, &'static str, Vec<DynValue>);
 
+/// What a character is asked for: which way in the world, and how fast it can.
+struct Walk {
+    owner: Entity,
+    velocity: DVec3,
+    speed: f64,
+    in_crowd: bool,
+}
+
 /// What a step leaves to do with the world to itself.
 #[derive(Default)]
 struct Done {
-    /// Characters walk by themselves: which way in the world, and how fast
-    /// they can.
-    characters: Vec<(Entity, DVec3, f64)>,
+    /// Characters walk by themselves.
+    characters: Vec<Walk>,
     events: Vec<Event>,
     /// Montages to play on those that began to cross.
     montages: Vec<(Entity, String)>,
@@ -1187,7 +1239,7 @@ fn step(
             let going = &mut *walker.going;
             let before = std::mem::replace(&mut going.wanted, wanted);
             if !walker.agent.avoids_others {
-                going.chosen = wanted;
+                (going.chosen, going.shove) = (wanted, DVec2::ZERO);
             } else if due || (wanted == DVec2::ZERO && before != DVec2::ZERO) {
                 asks.push(Ask {
                     who,
@@ -1205,7 +1257,7 @@ fn step(
         steps.push(step);
     }
 
-    let mut chosen = vec![DVec2::ZERO; asks.len()];
+    let mut chosen = vec![Steered::default(); asks.len()];
     let number = |who: usize| walkers.binary_search_by_key(&who, |walker| walker.who).ok();
     let wall = |ask: &Ask| {
         let walker = &walkers[number(ask.who)?];
@@ -1218,7 +1270,8 @@ fn step(
     let mut told = asks.iter().zip(chosen).peekable();
     for walker in walkers.iter_mut() {
         if let Some((_, chosen)) = told.next_if(|(ask, _)| ask.who == walker.who) {
-            walker.going.chosen = chosen;
+            walker.going.chosen = chosen.velocity;
+            walker.going.shove = chosen.shove;
         }
     }
 
@@ -1256,7 +1309,12 @@ fn step(
                     Some(_) => ground.at.rotation * way,
                     None => way,
                 };
-                done.characters.push((walker.owner, way, speed));
+                done.characters.push(Walk {
+                    owner: walker.owner,
+                    velocity: way,
+                    speed,
+                    in_crowd: walker.agent.avoids_others,
+                });
             }
             Act::Place { at, facing } => {
                 walker.position = at;
@@ -1429,7 +1487,7 @@ fn step_on(
     let (who, seconds, ground) = (walker.who, walker.seconds, walker.ground);
     let going = &mut *walker.going;
     let mut velocity = going.chosen;
-    going.slow = patience(going.slow, going.velocity, wanted, seconds);
+    going.slow = patience(going.slow, going.went, wanted, seconds);
     going.stuck = if going.slow < 2.0 {
         0.0
     } else if everyone.is_in_a_crowd(who) {
@@ -1446,17 +1504,23 @@ fn step_on(
         velocity = going.pace + (velocity - going.pace).clamp_length_max(most);
     }
     // Never over the rim, whoever pushes.
-    let to = ground.grid.stepped(here.point, velocity * walker.still);
-    let moved = mesh.walk(here, to).place;
+    let mut pushed = here;
+    if going.shove != DVec2::ZERO {
+        let to = ground.grid.stepped(here.point, going.shove * walker.still);
+        pushed = mesh.walk(here, to).place;
+        going.shoved = ground.grid.way(here.point, pushed.point) / walker.still;
+    }
+    let to = ground.grid.stepped(pushed.point, velocity * walker.still);
+    let moved = mesh.walk(pushed, to).place;
     // As fast as that took it: along a wall there is less of it left.
-    going.pace = ground.grid.way(here.point, moved.point) / walker.still;
+    going.pace = ground.grid.way(pushed.point, moved.point) / walker.still;
     if going.is_character {
         return Act::Walk {
-            velocity: going.pace,
+            velocity: going.pace + going.shoved,
             speed: walker.speed,
         };
     }
-    if velocity == DVec2::ZERO {
+    if velocity == DVec2::ZERO && going.shove == DVec2::ZERO {
         return Act::Nothing;
     }
     going.place = Some(moved);
@@ -1524,12 +1588,23 @@ fn write(world: &World, object: Entity, pose: TransformValue, has_parent: bool) 
     write_transforms(world, &[(object, pose)]);
 }
 
-/// Ask the character of `owner` to walk.
-fn walk(world: &mut World, characters: Character, owner: Entity, velocity: DVec3, speed: f64) {
+/// Those who look out for each other do not stop each other: with bodies that
+/// do, two groups that meet in a doorway hold each other there for good.
+fn keep_in_crowd(world: &mut World, bodies: CharacterController, walk: &Walk) {
+    if let Some(body) = bodies.on(world, walk.owner)
+        && bodies.in_crowd.get(world, body) != Some(&walk.in_crowd)
+    {
+        bodies.in_crowd.set(world, body, walk.in_crowd);
+    }
+}
+
+/// Ask a character to walk.
+fn ask_to_walk(world: &mut World, characters: Character, walk: &Walk) {
+    let (velocity, speed) = (walk.velocity, walk.speed);
     if velocity.length() < 0.01 || speed <= 0.0 {
         return;
     }
-    let Some(character) = characters.on(world, owner) else {
+    let Some(character) = characters.on(world, walk.owner) else {
         return;
     };
     let share = (velocity / speed).as_vec3();

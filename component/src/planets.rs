@@ -166,7 +166,7 @@ pub(crate) fn turn_to(pose: &mut TransformValue, up: DVec3, way: DVec3, most: f3
     turn
 }
 
-fn set_rotation(pose: &mut TransformValue, to: DQuat) {
+pub(crate) fn set_rotation(pose: &mut TransformValue, to: DQuat) {
     let (y, x, z) = to.to_euler(EulerRot::YXZ);
     pose.rotation = [x, y, z].map(|radians| radians.to_degrees() as f32);
 }

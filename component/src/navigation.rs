@@ -26,6 +26,7 @@ use pulsar_solids::Placement;
 use crate::budget::Part;
 use crate::build::FAR_TO_GO;
 use crate::components::{NavAreaComponent, NavAreaShape, NavLinkComponent, NavmeshComponent};
+use crate::open::{Open, tiles};
 use crate::planets::{Ground, Planets};
 use crate::types::NavTypes;
 
@@ -38,7 +39,8 @@ pub const REACH: f64 = 2.0;
 /// The navigation, on an entity of the level it belongs to.
 pub struct NavigationHere(pub Arc<RwLock<Navigation>>);
 
-/// `world`'s navigation; `None` while no level has a navmesh.
+/// `world`'s navigation; `None` while no level has a navmesh or anyone who flies
+/// or swims.
 pub fn of(world: &World) -> Option<Arc<RwLock<Navigation>>> {
     world
         .query::<&NavigationHere>()
@@ -200,6 +202,8 @@ type BuiltTiles = Vec<(String, Body, f32, Vec<(TileKey, Built)>)>;
 pub struct Navigation {
     pub types: NavTypes,
     pub bodies: Vec<ForBody>,
+    /// For those who fly or swim.
+    pub(crate) open: Vec<Open>,
     pub planets: Planets,
     /// What the ground hides, on the grid of the first body.
     screens: Option<Screens>,
@@ -212,7 +216,7 @@ pub struct Navigation {
     /// bodies as they are.
     bare: HashSet<Entity>,
     /// Set by the game's tick: a playing level follows the ground, and
-    /// colliders only while it streams.
+    /// colliders only while it streams, or for open space.
     pub playing: bool,
     /// Every tile there is to read has been read and put in place.
     read: bool,
@@ -308,6 +312,7 @@ impl Navigation {
         Self {
             types,
             bodies: Vec::new(),
+            open: Vec::new(),
             planets: Planets::default(),
             screens: None,
             places: HashMap::new(),
@@ -627,6 +632,19 @@ impl Navigation {
         }
     }
 
+    /// The same with their open space.
+    pub(crate) fn place_open(&mut self) {
+        for open in &mut self.open {
+            let Some(on) = open.kind.planet() else {
+                continue;
+            };
+            let mut planets = (0..).zip(self.planets.all());
+            if let Some((number, planet)) = planets.find(|(_, known)| known.object == on) {
+                (open.ground.planet, open.ground.at) = (Some(number), planet.at);
+            }
+        }
+    }
+
     fn area(&self, component: &NavAreaComponent, matrix: DMat4) -> Option<Cut> {
         let kind = if component.blocks {
             AreaKind::Blocked
@@ -892,14 +910,17 @@ pub fn file_changed(world: &mut World, path: &Path) -> usize {
 pub fn follow(world: &mut World) -> Option<Arc<RwLock<Navigation>>> {
     profiling::profile_scope!("NPCs::Navigation");
     let known = of(world);
-    if known.is_none() && world.query::<&NavmeshComponent>().next().is_none() {
-        return None;
-    }
     let navigation = match known {
         Some(navigation) => navigation,
         None => {
+            let home = world.query::<&NavmeshComponent>().next();
+            let home = match home.map(|(home, _)| home) {
+                Some(home) => home,
+                // A level of birds needs no navmesh.
+                None if tiles::is_needed(world) => world.spawn(),
+                None => return None,
+            };
             let navigation = Arc::new(RwLock::new(Navigation::new(NavTypes::load())));
-            let (home, _) = world.query::<&NavmeshComponent>().next()?;
             world.insert(home, NavigationHere(navigation.clone()));
             navigation
         }
@@ -907,6 +928,7 @@ pub fn follow(world: &mut World) -> Option<Arc<RwLock<Navigation>>> {
     let mut this = navigation.write();
     this.planets = Planets::follow(world, &this.planets);
     this.place_planets();
+    this.place_open();
     let now = fingerprint(world, &this.planets);
     if this.seen != Some(now) {
         this.seen = Some(now);

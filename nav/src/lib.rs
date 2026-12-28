@@ -10,6 +10,7 @@
 //! - `ways`: what searches to the same goal share;
 //! - [`walk`]: moving along them, and following a path;
 //! - [`follow`]: the points of a way that something else steers along;
+//! - [`open`]: the same for a body that flies or swims, without a mesh;
 //! - [`avoid`]: keeping out of each other's way;
 //! - [`steer`]: the same in a tight crowd, learned;
 //! - [`crowd`]: which of the two steers whom, among those near;
@@ -31,6 +32,7 @@ pub mod file;
 pub mod follow;
 mod islands;
 pub mod mesh;
+pub mod open;
 pub mod path;
 pub mod sight;
 pub mod squares;

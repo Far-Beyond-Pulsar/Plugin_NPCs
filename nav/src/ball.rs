@@ -86,19 +86,34 @@ impl Stretch {
 impl Grid {
     /// A grid all the way round a ball of `radius` metres.
     pub fn around(body: &Body, detail: f32, radius: f64) -> Self {
-        let flat = Self::of(body, detail);
+        Self::of(body, detail).bent(body.radius, radius)
+    }
+
+    /// A flat grid for bodies `wide` to each side as it is all the way round a
+    /// ball of `radius` metres.
+    pub(crate) fn bent(self, wide: f32, radius: f64) -> Self {
         let side = FRAC_PI_2 * radius.max(1.0);
-        let tiles = (side / flat.tile_size()).ceil().clamp(1.0, 1e8);
+        let tiles = (side / self.tile_size()).ceil().clamp(1.0, 1e8);
         let cell = (side / tiles / f64::from(TILE_CELLS)) as f32;
         Self {
             cell,
-            radius: (body.radius * MOST as f32 / cell).ceil() as u16,
+            radius: (wide * MOST as f32 / cell).ceil() as u16,
             ball: Some(Ball {
                 radius,
                 tiles: tiles as i32,
             }),
-            ..flat
+            ..self
         }
+    }
+
+    /// The point `share` of the way from one in space to another, as level
+    /// between them as they are: round the ball, not through it.
+    #[inline]
+    pub fn between(&self, from: DVec3, to: DVec3, share: f64) -> DVec3 {
+        if self.ball.is_none() {
+            return from.lerp(to, share);
+        }
+        from.slerp(to, share)
     }
 
     /// Whether there is a place on the ground for this tile.
@@ -399,7 +414,7 @@ impl Grid {
 
     /// Metres between two points in space, going round the ball.
     #[inline]
-    pub(crate) fn distance(&self, a: DVec3, b: DVec3) -> f64 {
+    pub fn distance(&self, a: DVec3, b: DVec3) -> f64 {
         if self.ball.is_none() {
             return a.distance(b);
         }

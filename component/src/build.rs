@@ -17,6 +17,9 @@
 //! changes no tile, whether its cell took it or play destroyed it; one that is
 //! switched off does. A tile that is built while a collider over it is out lacks
 //! it until it is back.
+//!
+//! Open space ([`crate::open`]) is saved nowhere, so while someone flies or swims
+//! it follows every collider that comes or goes, in any level.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -47,6 +50,7 @@ use crate::agent::{self, NavAgentComponent};
 use crate::components::{NavmeshComponent, NavmeshPath};
 use crate::ground::{Ground, Reader};
 use crate::navigation::{self, Built, Covered, For, ForBody, Navigation, NavigationHere, touches};
+use crate::open::tiles::{self, Stands, Tiles};
 use crate::planets::Planets;
 use crate::solids::{self, COLLIDER, Hash};
 use crate::unread::Unread;
@@ -302,6 +306,15 @@ pub struct NavmeshBuilder {
     /// The last job each tile being built is in.
     newest: HashMap<(usize, TileKey), u64>,
     planets: Planets,
+    /// The open space of those who fly or swim, and the colliders that came or
+    /// went since it was told.
+    open: Tiles,
+    touched: Vec<Touched>,
+    /// Components that come and go in a playing level that does not stream.
+    arrivals: Option<ChangeCursor>,
+    /// The colliders that came or were switched since it began, which only open
+    /// space follows. None while the level streams.
+    arrived: HashSet<Entity>,
     /// What each body's navmesh covers of its planet, and as of when.
     covers: Vec<Cover>,
     covered: Option<(Instant, u64)>,
@@ -479,10 +492,10 @@ impl NavmeshBuilder {
 
     fn work(&mut self, world: &World, navigation: &RwLock<Navigation>) {
         profiling::profile_scope!("NPCs::NavmeshBuilder");
-        let (playing, lacks_tiles) = {
+        let (playing, lacks_tiles, has_open) = {
             let now = navigation.read();
             self.planets = now.planets.clone();
-            (now.playing, now.lacks_tiles())
+            (now.playing, now.lacks_tiles(), !now.open.is_empty())
         };
         let absent = pulsar_solids::absent::areas(world);
         if !Arc::ptr_eq(&absent, &self.absent) {
@@ -496,10 +509,14 @@ impl NavmeshBuilder {
         }
         let mut changed = Vec::new();
         self.ground.follow(world, &self.planets, &mut changed);
+        // Open space is kept right for as long as there is any: who needs it may
+        // be back before it is let go.
+        let is_open = playing && (has_open || tiles::is_needed(world));
         // The saved tiles are all there is to a packaged level without ground
         // that changes, or that comes as people walk on it. A level that was
         // never saved with its tiles has them built here.
         self.asleep = playing
+            && !is_open
             && !cfg!(feature = "editor")
             && !self.ground.has(None)
             && self.planets.all().is_empty()
@@ -514,8 +531,13 @@ impl NavmeshBuilder {
             return;
         }
         let more_may_come = !self.absent.is_empty();
-        if !(playing && self.scanned) || more_may_come {
+        // Until the scan that ends it, what the last of the level did counts.
+        let follows_all = more_may_come || !self.cursors.is_empty();
+        if !(playing && self.scanned) || follows_all {
+            self.arrived.clear();
             self.notice(world, playing);
+        } else if is_open {
+            self.notice_arrivals(world);
         }
         let now = Instant::now();
         if self.look_again.is_some_and(|(at, _)| at <= now) {
@@ -528,20 +550,33 @@ impl NavmeshBuilder {
             self.scan(world, playing);
             self.fit_due = Some(now);
             if playing {
-                if !more_may_come {
-                    // They would only fill up: colliders are not followed now.
+                if !more_may_come && !self.cursors.is_empty() {
+                    // From here on only open space follows colliders.
                     self.cursors.clear();
+                    self.arrivals = Some(world.open_change_cursor::<ComponentOwner>());
                 }
                 self.hold.get_or_insert(now + WAIT_FOR_MESHES);
             }
             self.scanned = true;
             if self.due.is_none() {
-                let solids = self.known.values().filter_map(|known| {
-                    let (solid, _, low, high) = known.solid.as_ref()?;
-                    Some((known.planet, solid.clone(), *low, *high))
-                });
-                navigation.write().probe.solids = solids.collect();
+                navigation.write().probe.solids = self.stands().collect();
+                self.open.stands = Arc::new(Stands::new(self.stands()));
             }
+        }
+        // Open space hears of a change once `stands` has it: a tile that is built
+        // before that would stay without it.
+        let touched = if self.due.is_none() {
+            std::mem::take(&mut self.touched)
+        } else {
+            Vec::new()
+        };
+        if is_open {
+            let touched = touched.into_iter();
+            let touched = touched.map(|(planet, min, max)| (planet, Region { min, max }));
+            let changed = changed.iter().copied().chain(touched);
+            let can_build = self.scanned;
+            self.open
+                .follow(world, navigation, &self.ground, changed, can_build);
         }
         self.follow_places(navigation);
         self.cover(world, navigation);
@@ -776,7 +811,7 @@ impl NavmeshBuilder {
                 }
             }
         }
-        any |= self.show_again(world, given);
+        any |= self.show_again(world, given, false);
         if lost {
             self.restart(world, playing);
             any = true;
@@ -792,9 +827,9 @@ impl NavmeshBuilder {
 
     /// Take again what the objects of colliders show that `given` are among, or
     /// under: a cell gives its objects their components one after the other, so
-    /// a house may be read before all of its parts are there. Whether there are
-    /// any.
-    fn show_again(&mut self, world: &World, given: HashSet<Entity>) -> bool {
+    /// a house may be read before all of its parts are there. With `only_arrived`
+    /// the colliders the level began with stay as they are. Whether there are any.
+    fn show_again(&mut self, world: &World, given: HashSet<Entity>, only_arrived: bool) -> bool {
         if given.is_empty() {
             return false;
         }
@@ -811,7 +846,8 @@ impl NavmeshBuilder {
         }
         let mut any = false;
         for (&instance, known) in &mut self.known {
-            if solids::shows(&known.collider) && above.contains(&known.owner) {
+            let is_followed = !only_arrived || self.arrived.contains(&instance);
+            if is_followed && solids::shows(&known.collider) && above.contains(&known.owner) {
                 any = true;
                 known.waits = true;
                 known.since = Instant::now();
@@ -823,6 +859,45 @@ impl NavmeshBuilder {
             self.wait_for_meshes(true);
         }
         any
+    }
+
+    /// The colliders there are, each with the planet it is on.
+    fn stands(&self) -> impl Iterator<Item = (Option<Entity>, Arc<Solid>, DVec3, DVec3)> {
+        self.known.values().filter_map(|known| {
+            let (solid, _, low, high) = known.solid.as_ref()?;
+            Some((known.planet, solid.clone(), *low, *high))
+        })
+    }
+
+    /// Read which colliders came to a playing level that does not stream, or left
+    /// it: open space follows them, the navmesh does not.
+    fn notice_arrivals(&mut self, world: &World) {
+        let Some(cursor) = &mut self.arrivals else {
+            return;
+        };
+        let mut changes = Vec::new();
+        let mut new = HashSet::new();
+        // Objects that were given a component.
+        let mut given = HashSet::new();
+        if world.read_changes(cursor, &mut changes) == ChangeRead::Overflowed {
+            new.extend(colliders(world).chain(self.known.keys().copied()));
+        }
+        for change in changes {
+            if change.kind == ComponentChangeKind::Inserted {
+                given.extend(attachments::owner_of(world, change.entity));
+            }
+            let meta = attachments::meta(world, change.entity);
+            let is_one = meta.is_some_and(|meta| meta.class_name == COLLIDER);
+            if is_one || self.known.contains_key(&change.entity) {
+                new.insert(change.entity);
+            }
+        }
+        let any = self.show_again(world, given, true) || !new.is_empty();
+        self.arrived.extend(&new);
+        self.changed.extend(new);
+        if any {
+            self.due.get_or_insert(Instant::now() + SETTLE);
+        }
     }
 
     /// Read the level from the start.
@@ -859,7 +934,7 @@ impl NavmeshBuilder {
     /// more.
     fn scan(&mut self, world: &World, playing: bool) {
         profiling::profile_scope!("NPCs::ReadColliders");
-        let mut touched = Vec::new();
+        let mut touched: Vec<(Entity, Touched)> = Vec::new();
         let mut remake: HashSet<Entity> = HashSet::new();
         let is_new = !self.changed.is_empty();
         let is_running = playing && self.scanned;
@@ -911,8 +986,13 @@ impl NavmeshBuilder {
                     let is_left_behind = known
                         .as_ref()
                         .is_some_and(|known| known.is_left_behind(world, &self.planets));
-                    if !playing || world.is_alive(instance) || is_left_behind {
-                        touched.extend(known.and_then(|known| known.bounds()));
+                    let is_out = playing && !world.is_alive(instance) && !is_left_behind;
+                    if let Some(at) = known.and_then(|known| known.bounds()) {
+                        if is_out {
+                            self.touched.push(at);
+                        } else {
+                            touched.push((instance, at));
+                        }
                     }
                 }
             }
@@ -949,8 +1029,8 @@ impl NavmeshBuilder {
             let (before, was) = (stamp(known), known.bounds());
             known.make();
             if stamp(known) != before {
-                touched.extend(was);
-                touched.extend(known.bounds());
+                let now = known.bounds();
+                touched.extend(was.into_iter().chain(now).map(|at| (instance, at)));
             }
         }
         self.wait_for_meshes(is_new);
@@ -958,11 +1038,22 @@ impl NavmeshBuilder {
             self.due = Some(Instant::now());
         }
         for body in 0..self.bodies.len() {
-            for &touched in &touched {
+            for &(instance, touched) in &touched {
                 let tiles = self.tiles(body, touched);
-                self.dirty.extend(tiles);
+                // The navmesh of a playing level is the one it was saved with,
+                // until the level streams.
+                if self.arrived.contains(&instance) {
+                    self.left.extend(tiles);
+                } else {
+                    self.dirty.extend(tiles);
+                }
             }
         }
+        // Those that wait for the next tick are not known yet.
+        self.arrived.retain(|instance| {
+            self.known.contains_key(instance) || self.changed.contains(instance)
+        });
+        self.touched.extend(touched.into_iter().map(|(_, at)| at));
     }
 
     /// Take what the objects of the next colliders in `to_show` show, and add
@@ -1521,8 +1612,9 @@ fn make(
 struct Playing(Arc<Mutex<NavmeshBuilder>>);
 
 /// A game's frame: read the level's tiles, follow its areas and links, the
-/// ground where it changes, and in a level that streams the colliders that come
-/// in. A multiplayer client needs none of it: its server walks the NPCs.
+/// ground where it changes, and the colliders that come and go in a level that
+/// streams or that someone flies or swims in. A multiplayer client needs none of
+/// it: its server moves the NPCs.
 pub fn play(world: &mut World) {
     if !has_authority(world) {
         return;

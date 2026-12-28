@@ -8,7 +8,8 @@ Read Pulsar-Native's `.agents/NPCS_PLAN.md` first: the design, what is built (se
 
 - `npcs_nav` and `npcs_behavior` depend on no engine crate, so their tests take seconds. Keep decisions there.
 - Ground that changes comes from `pulsar_solids` (`component/src/ground.rs`). Name no kind of ground. A game reads
-  colliders once and follows only the ground, and in a level that streams the colliders that come in as well;
+  colliders once and follows only the ground, and in a level that streams the colliders that come in as well
+  (open space follows those that come and go in any level);
   `build::play` is its entry, in the plugin's tick.
 - A property that names a file ends in `_asset`: packaging follows properties by that name.
 - Task graphs go through `blueprint_api` (`pulsar.blueprints.api`), never the Blueprint plugin's root crate.
