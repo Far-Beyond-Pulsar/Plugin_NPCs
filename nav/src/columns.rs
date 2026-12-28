@@ -131,7 +131,8 @@ impl Columns {
     pub fn top_at(&self, grid: &Grid, along: [f64; 2]) -> Option<f64> {
         let cells = f64::from(TILE_CELLS);
         let at = along.map(|at| (at.clamp(0.0, 1.0) * cells) as usize);
-        let at = at.map(|at| at.min(usize::from(TILE_CELLS) - 1) + usize::from(build::border(grid)));
+        let at =
+            at.map(|at| at.min(usize::from(TILE_CELLS) - 1) + usize::from(build::border(grid)));
         let column = at[1] * side(grid) + at[0];
         (column < self.ends.len()).then_some(())?;
         let top = self.runs[self.column(column)].last()?[1];

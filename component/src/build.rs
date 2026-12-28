@@ -19,19 +19,21 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use glam::{DMat4, DVec3, Vec3};
-use npcs_nav::build::{self, BuildError, Solid};
+use npcs_nav::build::{self, BuildError, Solid, Under};
 use npcs_nav::file::{self, BuiltTile};
 use npcs_nav::sight::Screen;
+use npcs_nav::water::Water;
 use npcs_nav::{Columns, Grid, TileKey};
 use parking_lot::{Mutex, RwLock};
 use physics_api::collider::Placed;
 use pulsar_class::replication::has_authority;
+use pulsar_liquids::Liquids;
 use pulsar_scene_model::attachments::{self, ComponentOwner};
 use pulsar_scene_model::components::{Parent, Transform};
 use pulsar_scene_model::hierarchy_transform::{MAX_DEPTH, world_matrix_of};
 use pulsar_scenedb::{ChangeCursor, ChangeRead, Entity, Subsystem, World};
-use pulsar_solids::Region;
 use pulsar_solids::absent::Area;
+use pulsar_solids::{Placement, Region};
 use pulsar_world_registry::component_id_for_class;
 use rayon::prelude::*;
 
@@ -42,7 +44,9 @@ use crate::navigation::{self, Built, Covered, For, ForBody, Navigation, Navigati
 use crate::open::tiles::{self, Stands, Tiles};
 use crate::planets::Planets;
 use crate::solids::{self, COLLIDER, Hash};
+use crate::types::InWater;
 use crate::unread::Unread;
+use crate::waters::{self, Near, Waters};
 
 /// A change waits this long for the next one, so a drag is not built at
 /// every step of it.
@@ -186,6 +190,8 @@ struct Work {
     before: Option<u64>,
     solids: Vec<Arc<Solid>>,
     within: Vec<(DVec3, DVec3)>,
+    /// Where its planet is, for the liquids: they are told in the world.
+    at: Option<Placement>,
 }
 
 /// Whether `world`'s navmeshes, or the path being tried, need more steps:
@@ -222,6 +228,7 @@ pub struct NavmeshBuilder {
     /// The last job each tile being built is in.
     newest: HashMap<(usize, TileKey), u64>,
     planets: Planets,
+    waters: Waters,
     /// The open space of those who fly or swim, and the colliders that came or
     /// went since it was told.
     open: Tiles,
@@ -409,8 +416,14 @@ impl NavmeshBuilder {
         }
         let mut changed = Vec::new();
         self.ground.follow(world, &self.planets, &mut changed);
+        let mut flooded = Vec::new();
+        let minds = |body: &For| body.in_water != InWater::Walks;
+        if self.bodies.is_empty() || self.bodies.iter().any(minds) {
+            self.waters
+                .follow(world, &self.planets, playing, &mut flooded);
+        }
         // The saved tiles are all there is to a packaged level without ground
-        // that changes, or that comes as people walk on it. A level that was
+        // or water that changes, or that comes as people walk on it. A level that was
         // never saved with its tiles has them built here.
         let is_open = playing && tiles::is_needed(world);
         self.asleep = playing
@@ -419,6 +432,7 @@ impl NavmeshBuilder {
             && !self.ground.has(None)
             && self.planets.all().is_empty()
             && !lacks_tiles
+            && !self.waters.moves
             && !self.scanned;
         if self.asleep {
             return;
@@ -468,6 +482,10 @@ impl NavmeshBuilder {
         }
         self.follow_places(navigation);
         self.cover(world, navigation);
+        changed.append(&mut flooded);
+        if playing && self.waters.is_due() {
+            self.mark_flowing(world, &navigation.read());
+        }
         self.mark_ground(&changed, if playing { Duration::ZERO } else { SETTLE });
         if self.scanned {
             self.start(navigation, playing);
@@ -641,6 +659,37 @@ impl NavmeshBuilder {
         if dug {
             self.dug_due = Some(Instant::now() + settle);
         }
+    }
+
+    /// Look again at the tiles around those who walk where a liquid moves.
+    fn mark_flowing(&mut self, world: &World, navigation: &Navigation) {
+        profiling::profile_scope!("NPCs::FlowingWater");
+        let mut cubes = HashSet::new();
+        for (_, npc, agent) in attachments::enabled_components::<NavAgentComponent>(world) {
+            let at = world_matrix_of(world, npc).map(|matrix| matrix.w_axis.truncate());
+            let on = at.and_then(|at| Some((navigation.index_at(&agent.body, at)?, at)));
+            if let Some((body, at)) = on.filter(|&(body, _)| self.minds_water(body)) {
+                let ground = &navigation.bodies[body].ground;
+                cubes.insert((body, Cube::new(ground.to_space(at), false).at));
+            }
+        }
+        let reach = DVec3::splat(CUBE);
+        for (body, at) in cubes {
+            let middle = DVec3::from_array(at.map(|n| n as f64 * CUBE));
+            let there = navigation.bodies[body].to_world(middle);
+            let mut live = self.waters.now.live.iter();
+            if live.any(|live| live.is_near(there, 2.0 * CUBE)) {
+                let planet = self.bodies[body].planet();
+                let tiles = self.tiles(body, (planet, middle - reach, middle + reach));
+                self.dirty.extend(tiles);
+            }
+        }
+    }
+
+    /// Whether the navmesh of a body is another where there is water.
+    fn minds_water(&self, body: usize) -> bool {
+        let minds = |body: &For| body.in_water != InWater::Walks;
+        !self.waters.now.is_empty() && self.bodies.get(body).is_some_and(minds)
     }
 
     /// Read what changed since the last frame.
@@ -997,7 +1046,12 @@ impl NavmeshBuilder {
             .extend(work.iter().map(|work| ((work.body, work.key), number)));
         let ground = self.ground.reader();
         let (send, results) = channel();
-        spawn(work, self.bodies.clone(), ground, send, playing);
+        let around = Around {
+            bodies: self.bodies.clone(),
+            ground,
+            liquids: self.waters.now.clone(),
+        };
+        spawn(work, around, send, playing);
         Some(Running {
             number,
             results: Mutex::new(results),
@@ -1064,8 +1118,10 @@ impl NavmeshBuilder {
                 solids.sort_by_key(|(stamp, _)| *stamp);
                 let stamp = stamp(kind, &within, &solids);
                 let before = built.map(|built| built.stamp);
-                // Only the job can tell whether the ground is the same.
-                if before != Some(stamp) || self.ground.has(planet) {
+                // Only the job can tell whether the ground and the water are
+                // the same.
+                let is_told = self.ground.has(planet) || self.minds_water(index);
+                if before != Some(stamp) || is_told {
                     chosen.push(Work {
                         body: index,
                         key,
@@ -1073,6 +1129,10 @@ impl NavmeshBuilder {
                         before,
                         solids: solids.into_iter().map(|(_, solid)| solid).collect(),
                         within,
+                        at: planet.and_then(|planet| {
+                            let mut all = self.planets.all().iter();
+                            Some(all.find(|on| on.object == planet)?.at)
+                        }),
                     });
                 }
             }
@@ -1185,9 +1245,16 @@ fn tiles_in<'a>(
     })
 }
 
+/// What tiles are built from besides what each has of its own.
+struct Around {
+    bodies: Vec<For>,
+    ground: Reader,
+    liquids: Arc<Liquids>,
+}
+
 /// Do `work` off the frame: as a task of the editor, or among a game's own
 /// background work.
-fn spawn(work: Vec<Work>, bodies: Vec<For>, ground: Reader, send: Sender<Done>, playing: bool) {
+fn spawn(work: Vec<Work>, around: Around, send: Sender<Done>, playing: bool) {
     #[cfg(feature = "editor")]
     if !playing {
         use editor_task_queue::{TaskDescription, TaskDuration};
@@ -1199,7 +1266,7 @@ fn spawn(work: Vec<Work>, bodies: Vec<For>, ground: Reader, send: Sender<Done>, 
             TaskDescription::new(title, "navmesh", TaskDuration::Short),
             move |task| {
                 let (stop, tell) = (|| task.is_cancelled(), |why| task.error(why));
-                match make_all(work, &bodies, &ground, &send, stop, tell) {
+                match make_all(work, &around, &send, stop, tell) {
                     0 => Ok(()),
                     failed => Err(format!("{failed} tiles could not be built")),
                 }
@@ -1210,15 +1277,14 @@ fn spawn(work: Vec<Work>, bodies: Vec<For>, ground: Reader, send: Sender<Done>, 
     let _ = playing;
     editor_task_queue::pools::spawn_background(move || {
         let tell = |why| tracing::warn!("{why}");
-        make_all(work, &bodies, &ground, &send, || false, tell);
+        make_all(work, &around, &send, || false, tell);
     });
 }
 
 /// Build what of `work` is not up to date, and say how many failed.
 fn make_all(
     work: Vec<Work>,
-    bodies: &[For],
-    ground: &Reader,
+    around: &Around,
     send: &Sender<Done>,
     stop: impl Fn() -> bool + Sync,
     tell: impl Fn(String) + Sync,
@@ -1228,9 +1294,9 @@ fn make_all(
             if stop() {
                 return false;
             }
-            let kind = &bodies[work.body];
+            let kind = &around.bodies[work.body];
             let mut screen = None;
-            let made = make(work, kind, ground, &mut screen);
+            let made = make(work, kind, around, &mut screen);
             if let Err(error) = &made {
                 tell(error.to_string());
             }
@@ -1256,7 +1322,9 @@ fn make_all(
 fn make(
     work: &Work,
     kind: &For,
-    ground: &Reader,
+    Around {
+        ground, liquids, ..
+    }: &Around,
     screen: &mut Option<Arc<Screen>>,
 ) -> Result<Made, BuildError> {
     let grid = kind.grid();
@@ -1275,9 +1343,33 @@ fn make(
             columns = Some(read);
         }
     }
+    let bounds = work.solids.iter().filter_map(|solid| solid.bounds());
+    let top = bounds.map(|(_, high)| work.at.map_or(high.y, |_| 0.0));
+    let water = Near::new(
+        liquids,
+        kind.in_water,
+        (&grid, work.key),
+        work.at,
+        columns.as_ref(),
+        top.reduce(f64::max),
+    );
+    if let Some(water) = &water {
+        let mut hash = Hash::default();
+        hash.write(&stamp.to_le_bytes());
+        for number in &water.numbers {
+            hash.write(&number.to_le_bytes());
+        }
+        stamp = hash.finish();
+    }
     if work.before == Some(stamp) {
         return Ok(Made::Same);
     }
+    let depths = waters::depths(liquids, work.at);
+    let water = water.as_ref().map(|near| Water {
+        depths: &depths,
+        levels: &near.levels,
+        is_swum: kind.in_water == InWater::Swims,
+    });
     let solids = work.solids.iter().map(|solid| &**solid);
     let within = &work.within;
     let tile = build::tile(
@@ -1285,7 +1377,10 @@ fn make(
         &grid,
         work.key,
         solids,
-        columns.as_ref(),
+        Under {
+            ground: columns.as_ref(),
+            water: water.as_ref(),
+        },
         &[],
         within,
     )?;

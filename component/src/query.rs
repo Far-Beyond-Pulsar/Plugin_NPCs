@@ -180,6 +180,9 @@ pub fn evaluate(
         return Err("the NPC is not on the navmesh".into());
     }
 
+    // Nobody goes for a swim unasked.
+    let swims = start.is_some_and(|start| body.is_swum(start));
+
     let (other, there) = match target {
         Some(Goal::Object(object)) => (Some(object), senses::place(world, object)),
         Some(Goal::Point(point)) => (None, Some(point)),
@@ -211,6 +214,9 @@ pub fn evaluate(
             let away = way_around(around_up, angle) * range * part.sqrt();
             let place = body.nearest(here + away, HERE, range.max(height))?;
             if joined && !start.is_some_and(|start| mesh.is_joined(start, place)) {
+                return None;
+            }
+            if body.is_swum(place) && !swims {
                 return None;
             }
             let at = body.place(place);

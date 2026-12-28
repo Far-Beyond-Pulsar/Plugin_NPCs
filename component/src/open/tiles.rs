@@ -22,6 +22,7 @@ use super::{Kind, Movement, Open, State, Wanted, along};
 use crate::agent::{self, MoverPath, NavAgentComponent};
 use crate::ground::{Ground, Reader};
 use crate::navigation::Navigation;
+use crate::waters;
 
 /// How often it is looked at where they all are.
 const LOOK: Duration = Duration::from_millis(200);
@@ -429,17 +430,7 @@ fn make(
         None
     };
     let solids = stands.of(planet, &grid, key);
-    let depths = |points: &[DVec3], depths: &mut [Option<f64>]| {
-        let points: Vec<DVec3> = match planet {
-            Some(_) => points.iter().map(|&point| at.to_world(point)).collect(),
-            None => points.to_vec(),
-        };
-        let mut wet = vec![None; points.len()];
-        liquids.read(&points, &mut wet);
-        for (depth, wet) in depths.iter_mut().zip(wet) {
-            *depth = wet.map(|wet| wet.depth).filter(|&depth| depth > 0.0);
-        }
-    };
+    let depths = waters::depths(liquids, planet.map(|_| at));
     let depths = kind.swims.then_some(&depths as npcs_nav::open::Depths);
     Some(OpenTile::new(&grid, key, solids, columns.as_ref(), depths))
 }

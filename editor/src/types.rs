@@ -8,15 +8,19 @@ use std::sync::{Arc, Mutex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use npcs_behavior::edit;
-use npcs_component::types::{BodyType, GroundType, NavTypes};
+use npcs_component::types::{BodyType, GroundType, InWater, NavTypes};
 use plugin_editor_api::{DocumentId, History, OpenAsset, SharedHistory, UndoEntry, UndoService};
 use rust_i18n::t;
 use ui::button::{Button, ButtonVariants as _};
 use ui::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use ui::dock::{Panel, PanelEvent};
 use ui::input::{InputEvent, InputState, TextInput};
-use ui::{ActiveTheme as _, Colorize as _, IconName, Sizable as _, h_flex, v_flex};
+use ui::{
+    ActiveTheme as _, Colorize as _, IconName, Selectable as _, Sizable as _, h_flex, v_flex,
+};
 
+/// How water is drawn that is swum.
+pub const DEEP_WATER: &str = "#22d3ee";
 /// Kinds of ground a navmesh can tell apart.
 const MOST_GROUNDS: usize = 253;
 
@@ -50,6 +54,17 @@ const NUMBERS: [Number; 4] = [
     ("Npcs.Types.Height", |body| &mut body.height),
     ("Npcs.Types.Step", |body| &mut body.step),
     ("Npcs.Types.Slope", |body| &mut body.slope),
+];
+
+/// What a body does in deep water: its title, and what that means.
+const IN_WATER: [(InWater, &str, &str); 3] = [
+    (InWater::Swims, "Npcs.Types.Swims", "Npcs.Types.SwimsHelp"),
+    (
+        InWater::StaysOut,
+        "Npcs.Types.StaysOut",
+        "Npcs.Types.StaysOutHelp",
+    ),
+    (InWater::Walks, "Npcs.Types.Walks", "Npcs.Types.WalksHelp"),
 ];
 
 type Write = fn(&mut NavTypes, usize, &str);
@@ -316,6 +331,33 @@ impl TypesEditor {
                     .child(self.field(title, at, now, write, window, cx))
             })
             .collect();
+        let in_water = IN_WATER
+            .iter()
+            .enumerate()
+            .map(|(nth, &(it, title, help))| {
+                Button::new(("body-in-water", at * IN_WATER.len() + nth))
+                    .xsmall()
+                    .outline()
+                    .selected(body.in_water == it)
+                    .label(t!(title).to_string())
+                    .tooltip(t!(help).to_string())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.edit(String::new(), cx, |types| {
+                            if let Some(body) = types.bodies.get_mut(at) {
+                                body.in_water = it;
+                            }
+                        });
+                    }))
+            });
+        let in_water = v_flex()
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(t!("Npcs.Types.InWater").to_string()),
+            )
+            .child(h_flex().flex_wrap().gap_1().children(in_water));
         let only = self.types.bodies.len() == 1;
         let remove = self.remove("body-remove", at, cx, |types, at| {
             drop(types.bodies.remove(at));
@@ -338,7 +380,8 @@ impl TypesEditor {
                             .child(name)
                             .when(!only, |row| row.child(remove)),
                     )
-                    .children(numbers),
+                    .children(numbers)
+                    .child(in_water),
             )
     }
 
@@ -384,6 +427,42 @@ impl TypesEditor {
             .child(self.remove("ground-remove", at, cx, |types, at| {
                 drop(types.grounds.remove(at));
             }))
+    }
+
+    /// Deep water, as the last of the kinds of ground.
+    fn water(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let now = self.types.swim_cost;
+        let cost = self.field(
+            "swim-cost",
+            0,
+            edit::number(f64::from(now)),
+            |types, _, text| {
+                if let Some(cost) = number(text) {
+                    types.swim_cost = cost.max(0.01);
+                }
+            },
+            window,
+            cx,
+        );
+        let muted = cx.theme().muted_foreground;
+        let color = Hsla::parse_hex(DEEP_WATER).unwrap_or(gpui::white());
+        h_flex()
+            .gap_2()
+            .child(div().size(px(20.0)).rounded_sm().bg(color))
+            .child(
+                div()
+                    .w(px(200.0))
+                    .text_sm()
+                    .child(t!("Npcs.Types.DeepWater").to_string()),
+            )
+            .child(div().w(px(80.0)).child(cost))
+            .child(
+                div()
+                    .w(px(360.0))
+                    .text_xs()
+                    .text_color(muted)
+                    .child(worth(now)),
+            )
     }
 
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -559,6 +638,7 @@ impl Render for TypesEditor {
         let grounds: Vec<_> = (0..self.types.grounds.len())
             .map(|at| self.ground(at, window, cx))
             .collect();
+        let water = self.water(window, cx);
         root.child(self.toolbar(cx)).child(
             v_flex()
                 .id("nav-types")
@@ -578,7 +658,8 @@ impl Render for TypesEditor {
                     t!("Npcs.Types.GroundsHelp").to_string(),
                     add_ground,
                 ))
-                .children(grounds),
+                .children(grounds)
+                .child(water),
         )
     }
 }
