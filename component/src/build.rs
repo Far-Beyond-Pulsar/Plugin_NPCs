@@ -46,6 +46,7 @@ use pulsar_scenedb::{ChangeCursor, ChangeRead, ComponentChangeKind, Entity, Subs
 use pulsar_solids::absent::Area;
 use pulsar_solids::{Placement, Region};
 use pulsar_world_registry::component_id_for_class;
+#[cfg(feature = "editor")]
 use rayon::prelude::*;
 
 use crate::agent::{self, NavAgentComponent};
@@ -1400,8 +1401,10 @@ impl NavmeshBuilder {
                 let stamp = stamp(kind, &within, &solids);
                 let before = built.map(|built| built.stamp);
                 // Only the job can tell whether the ground and the water are
-                // the same.
-                let is_told = self.ground.has(planet) || self.minds_water(index);
+                // the same. One that is under way may still bring what is gone.
+                let is_told = self.ground.has(planet)
+                    || self.minds_water(index)
+                    || self.newest.contains_key(&(index, key));
                 if before != Some(stamp) || is_told {
                     chosen.push(Work {
                         body: index,
@@ -1592,6 +1595,7 @@ fn build_as_task(work: Vec<Work>, job: Job) {
 }
 
 /// Build what of `work` is not up to date, and say how many failed.
+#[cfg(feature = "editor")]
 fn make_all(
     work: Vec<Work>,
     around: &Around,
