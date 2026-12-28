@@ -47,7 +47,7 @@ own_gpu_columns = false
 owner = "npcs_component::schedule"
 disposition = "non-render: the hour of the level and how long its day is; moved on by the npcs.activities script phase"
 target_contract = "10-actor-plugin-and-schedule-boundaries.md"
-test = "Pulsar-Native plugins/installed/tests/npcs_level.rs an_npc_goes_where_the_hour_has_it_go, a_level_without_a_clock_gets_one_and_a_clock_can_stand_still"
+test = "Pulsar-Native plugins/installed/tests/npcs_level.rs an_npc_goes_where_the_hour_has_it_go, a_level_without_a_clock_gets_one_and_a_clock_can_stand_still; npcs_zones.rs it_is_the_same_hour_on_every_server_whichever_was_away"
 status = "verified"
 
 [[class]]
