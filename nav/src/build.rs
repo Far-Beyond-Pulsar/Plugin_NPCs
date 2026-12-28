@@ -12,7 +12,8 @@ use rerecast::{
 
 use crate::body::{Body, Grid, TILE_CELLS};
 use crate::columns::Columns;
-use crate::tile::{NO_POLYGON, PLAIN_GROUND, Polygon, Tile, TileKey};
+use crate::tile::{NO_POLYGON, PLAIN_GROUND, Polygon, SWUM, Tile, TileKey};
+use crate::water::Water;
 
 /// Something solid: triangles around `origin`, in space ([`crate::ball`]),
 /// seen from outside counter-clockwise.
@@ -88,6 +89,25 @@ pub enum AreaKind {
     Ground(u8),
 }
 
+/// What a tile is built from besides its solids.
+#[derive(Clone, Copy, Default)]
+pub struct Under<'a> {
+    /// What the ground says of the columns under it
+    /// ([`crate::columns::wanted`]).
+    pub ground: Option<&'a Columns>,
+    /// The water there; without it a body walks on the bed.
+    pub water: Option<&'a Water<'a>>,
+}
+
+impl<'a> From<Option<&'a Columns>> for Under<'a> {
+    fn from(ground: Option<&'a Columns>) -> Self {
+        Self {
+            ground,
+            water: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum BuildError {
     #[error("the navmesh tile at {x}, {z} could not be built: {why}")]
@@ -139,6 +159,7 @@ struct Input<'a> {
     mesh: TriMesh,
     /// Ground told in columns, and the tangent of the steepest walkable.
     columns: Option<(&'a Columns, f32)>,
+    water: Option<&'a Water<'a>>,
     /// The planes around each filled solid in space: which way is out, and
     /// how far.
     filled: Vec<Vec<(DVec3, f64)>>,
@@ -151,6 +172,7 @@ fn gather<'a, 'c>(
     key: TileKey,
     solids: impl IntoIterator<Item = &'a Solid>,
     columns: Option<(&'c Columns, f32)>,
+    water: Option<&'c Water<'c>>,
 ) -> Option<Input<'c>> {
     let origin = key.origin(grid);
     let (low, high) = reach(grid, key);
@@ -204,6 +226,11 @@ fn gather<'a, 'c>(
         bottom = bottom.min(f64::from(low) * rise);
         top = top.max(f64::from(high) * rise);
     }
+    for level in water.into_iter().flat_map(|water| water.levels) {
+        let feet = level - Water::deep(grid);
+        bottom = bottom.min(feet - rise);
+        top = top.max(feet);
+    }
     if bottom > top {
         return None;
     }
@@ -225,6 +252,7 @@ fn gather<'a, 'c>(
         top: top as f32,
         mesh,
         columns,
+        water,
         filled: hulls,
         within: Vec::new(),
     })
@@ -356,11 +384,14 @@ fn grow(outline: &[Vec2], by: f32) -> Vec<Vec2> {
         .collect()
 }
 
+/// The builder's own word for [`SWUM`].
+pub(crate) const SWUM_AREA: AreaType = AreaType(SWUM);
+
 fn area_of(ground: u8) -> AreaType {
     if ground == PLAIN_GROUND {
         AreaType::DEFAULT_WALKABLE
     } else {
-        AreaType(ground.min(253))
+        AreaType(ground.min(SWUM))
     }
 }
 
@@ -372,21 +403,22 @@ fn ground_of(area: AreaType) -> u8 {
     }
 }
 
-/// Build one tile, from `solids` and what `ground` says of the columns under
-/// it ([`crate::columns::wanted`]). Ground outside every box of `within` is
-/// left out; no boxes at all is no limit. `None` when nobody can walk there.
-pub fn tile<'a>(
+/// Build one tile, from `solids` and what else is `under` it. Ground outside
+/// every box of `within` is left out; no boxes at all is no limit. `None` when
+/// nobody can walk there.
+pub fn tile<'a, 'b>(
     body: &Body,
     grid: &Grid,
     key: TileKey,
     solids: impl IntoIterator<Item = &'a Solid>,
-    ground: Option<&Columns>,
+    under: impl Into<Under<'b>>,
     areas: &[Area],
     within: &[(DVec3, DVec3)],
 ) -> Result<Option<Tile>, BuildError> {
+    let Under { ground, water } = under.into();
     let slope = body.slope.clamp(0.0, 89.0).to_radians();
     let ground = ground.map(|columns| (columns, slope.tan()));
-    let Some(mut input) = gather(grid, key, solids, ground) else {
+    let Some(mut input) = gather(grid, key, solids, ground, water) else {
         return Ok(None);
     };
     if grid.ball.is_none() {
@@ -483,6 +515,7 @@ pub fn cut<'a>(
             top,
             mesh,
             columns: None,
+            water: None,
             filled: Vec::new(),
             within: Vec::new(),
         },
@@ -585,6 +618,10 @@ fn raster(
     field
         .rasterize_triangles(&input.mesh, grid.step)
         .map_err(|error| failed(error.to_string()))?;
+    if let Some(water) = input.water {
+        let low = at + Vec3::from(field.aabb.min).as_dvec3();
+        water.fill(grid, low, &mut field);
+    }
     if ground == Ground::Built {
         field.filter_low_hanging_walkable_obstacles(grid.step);
         field.filter_ledge_spans(grid.height, grid.step);
@@ -614,7 +651,19 @@ fn raster(
                 0.0
             };
             if area.outline.len() >= 3 {
-                cells.mark_convex_poly_area(&volume(grid, key, input.base, area, grown));
+                let volume = volume(grid, key, input.base, area, grown);
+                if blocked {
+                    cells.mark_convex_poly_area(&volume);
+                    continue;
+                }
+                // Where they swim they still do.
+                let before = cells.areas.clone();
+                cells.mark_convex_poly_area(&volume);
+                for (now, before) in cells.areas.iter_mut().zip(before) {
+                    if before == SWUM_AREA {
+                        *now = before;
+                    }
+                }
             }
         }
     }
