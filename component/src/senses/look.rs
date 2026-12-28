@@ -11,9 +11,9 @@ use std::time::Instant;
 
 use audio_api::{Cause, Noises};
 use glam::{DVec2, DVec3};
-use parking_lot::Mutex;
 use npcs_nav::sight::Screens;
 use npcs_nav::squares::Squares;
+use parking_lot::Mutex;
 use physics_api::world::{Filter, Physics, Ray};
 use pulsar_events::gamma::DynValue;
 use pulsar_scene_model::attachments::{self, ComponentOwner};

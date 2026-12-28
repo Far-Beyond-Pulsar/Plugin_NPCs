@@ -2,8 +2,9 @@
 //!
 //! [`look`] and then [`think`] are called in the game's script phase, once a
 //! frame. What can be found out by reading alone is in [`look`], so that a frame
-//! may be drawn from the level meanwhile. [`think`] finds on all cores the NPCs to whom something happened; for those it tells the tree what
-//! ended, lets it decide and starts the tasks it chose. What the tasks do is in [`crate::tasks`].
+//! may be drawn from the level meanwhile. [`think`] finds on all cores the NPCs
+//! to whom something happened; for those it tells the tree what ended, lets it
+//! decide and starts the tasks it chose. What the tasks do is in [`crate::tasks`].
 
 use std::collections::BTreeMap;
 use std::path::Path;
