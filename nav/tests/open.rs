@@ -120,7 +120,10 @@ fn no_way_goes_through_anything_at_any_angle() {
         }
         found += 1;
         bent += usize::from(flight.points.len() > 2);
-        assert_eq!((flight.points[0], *flight.points.last().unwrap()), (from, to));
+        assert_eq!(
+            (flight.points[0], *flight.points.last().unwrap()),
+            (from, to)
+        );
         assert!(flight.lacks.is_empty());
         for pair in flight.points.windows(2) {
             let steps = (pair[0].distance(pair[1]) / 0.1).ceil() as u32;
@@ -131,7 +134,10 @@ fn no_way_goes_through_anything_at_any_angle() {
             }
         }
     }
-    assert!(found > 150 && bent > 60, "{found} ways, {bent} around things");
+    assert!(
+        found > 150 && bent > 60,
+        "{found} ways, {bent} around things"
+    );
 }
 
 /// A wall right across, with one hole in it.
@@ -253,7 +259,8 @@ fn a_swimmer_stays_under_the_surface_and_over_the_floor() {
     // A lake of 20 m around the origin, 10 m deep, with a reef up to 1 m under
     // the surface.
     let floor = wall(dvec3(0.0, -15.0, 0.0), Vec3::new(90.0, 5.0, 90.0));
-    let shore = [-1.0, 1.0].map(|side| wall(dvec3(side * 40.0, -5.0, 0.0), Vec3::new(20.0, 6.0, 90.0)));
+    let shore =
+        [-1.0, 1.0].map(|side| wall(dvec3(side * 40.0, -5.0, 0.0), Vec3::new(20.0, 6.0, 90.0)));
     let reef = wall(dvec3(0.0, -6.0, -45.0), Vec3::new(2.0, 5.0, 50.0));
     let solids: Vec<Solid> = [floor, reef].into_iter().chain(shore).collect();
     let depths = |points: &[DVec3], depths: &mut [Option<f64>]| {
@@ -270,7 +277,10 @@ fn a_swimmer_stays_under_the_surface_and_over_the_floor() {
     let open = |x: f64, y: f64, z: f64| space.is_open(dvec3(x, y, z)).unwrap();
     assert!(open(-10.0, -5.0, 0.0) && open(-10.0, -0.75, 0.0) && open(-10.0, -9.25, 0.0));
     assert!(!open(-10.0, -0.2, 0.0), "it would stick out");
-    assert!(!open(-10.0, 3.0, 0.0) && !open(30.0, 2.0, 0.0), "in the air");
+    assert!(
+        !open(-10.0, 3.0, 0.0) && !open(30.0, 2.0, 0.0),
+        "in the air"
+    );
     assert!(!open(-10.0, -9.7, 0.0), "in the floor");
     // Over the reef it does not fit, so it goes round its end.
     let flight = space.flight(dvec3(-10.0, -5.0, -20.0), dvec3(10.0, -5.0, -20.0));
@@ -295,7 +305,8 @@ fn ground_told_in_columns_is_as_solid() {
         let (low, cell, side) = columns::wanted(&grid, key);
         let mut ground = Columns::default();
         for (x, z) in (0..side).flat_map(|z| (0..side).map(move |x| (x, z))) {
-            let [x, z] = [(x, low[0]), (z, low[1])].map(|(n, low)| low + (f64::from(n) + 0.5) * cell);
+            let [x, z] =
+                [(x, low[0]), (z, low[1])].map(|(n, low)| low + (f64::from(n) + 0.5) * cell);
             // With a tunnel along x.
             let open: &[[f64; 2]] = if (z - 3.0).abs() < 2.0 {
                 &[[-20.0, -16.0], [hill(x, z), f64::INFINITY]]
@@ -309,7 +320,9 @@ fn ground_told_in_columns_is_as_solid() {
     }
     let through = space.flight(dvec3(-50.0, -18.0, 3.0), dvec3(50.0, -18.0, 3.0));
     assert_eq!(through.unwrap().points.len(), 2);
-    let over = space.flight(dvec3(-50.0, 8.0, -20.0), dvec3(50.0, 8.0, 25.0)).unwrap();
+    let over = space
+        .flight(dvec3(-50.0, 8.0, -20.0), dvec3(50.0, 8.0, 25.0))
+        .unwrap();
     for pair in over.points.windows(2) {
         for step in 0..=400 {
             let at = pair[0].lerp(pair[1], f64::from(step) / 400.0);
@@ -332,7 +345,11 @@ fn moon(radius: f64, solids: &[Solid]) -> OpenSpace {
     for key in grid.all() {
         let near = |solid: &&Solid| {
             let (low, high) = solid.bounds().unwrap();
-            grid.is_near(key, (low + high) * 0.5, low.distance(high) + build::margin(&grid))
+            grid.is_near(
+                key,
+                (low + high) * 0.5,
+                low.distance(high) + build::margin(&grid),
+            )
         };
         let near = solids.iter().filter(near);
         let tile = OpenTile::new(&grid, key, near, Some(&ground), None);
@@ -346,9 +363,8 @@ fn round_a_moon_it_flies_level_and_over_the_edges_of_its_maps() {
     let radius = 60.0;
     let space = moon(radius, &[]);
     for n in 0..60 {
-        let [from, to] = [n * 2, n * 2 + 1].map(|n| {
-            places(n, DVec3::ONE).normalize() * (radius + 1.0 + noise(n + 900) * 8.0)
-        });
+        let [from, to] = [n * 2, n * 2 + 1]
+            .map(|n| places(n, DVec3::ONE).normalize() * (radius + 1.0 + noise(n + 900) * 8.0));
         let flight = space.flight(from, to).unwrap();
         assert_eq!(flight.points, [from, to], "nothing is in the way");
         let around = space.grid().distance(from, to);
@@ -366,7 +382,10 @@ fn round_a_moon_it_flies_level_and_over_the_edges_of_its_maps() {
 fn round_a_moon_it_goes_past_walls_on_any_map() {
     let radius: f64 = 60.0;
     // Walls 24 m wide and 30 high, across the way from each side to the next.
-    for (n, axis) in [DVec3::X, DVec3::Y, DVec3::Z, DVec3::ONE.normalize()].into_iter().enumerate() {
+    for (n, axis) in [DVec3::X, DVec3::Y, DVec3::Z, DVec3::ONE.normalize()]
+        .into_iter()
+        .enumerate()
+    {
         let start = axis.any_orthonormal_vector();
         let on = |angle: f64, up: f64| DQuat::from_axis_angle(axis, angle) * start * (radius + up);
         let walls: Vec<(DVec3, Vec3, DQuat)> = (0..4)
@@ -375,7 +394,11 @@ fn round_a_moon_it_goes_past_walls_on_any_map() {
                 let up = on(angle, 0.0).normalize();
                 // Its x along the way, its y up, its z across.
                 let turn = glam::DMat3::from_cols(axis.cross(up), up, axis.cross(up).cross(up));
-                (on(angle, 0.0), Vec3::new(0.5, 30.0, 12.0), DQuat::from_mat3(&turn))
+                (
+                    on(angle, 0.0),
+                    Vec3::new(0.5, 30.0, 12.0),
+                    DQuat::from_mat3(&turn),
+                )
             })
             .collect();
         let solids: Vec<Solid> = (walls.iter())
@@ -388,10 +411,15 @@ fn round_a_moon_it_goes_past_walls_on_any_map() {
             assert!(!flight.partial, "axis {n}: {flight:?}");
             let straight = space.grid().distance(from, to);
             let longer = flight.length / straight;
-            assert!((1.0..1.25).contains(&longer), "axis {n}: {longer} times as far");
+            assert!(
+                (1.0..1.25).contains(&longer),
+                "axis {n}: {longer} times as far"
+            );
             for pair in flight.points.windows(2) {
                 for step in 0..=300 {
-                    let at = space.grid().between(pair[0], pair[1], f64::from(step) / 300.0);
+                    let at = space
+                        .grid()
+                        .between(pair[0], pair[1], f64::from(step) / 300.0);
                     for (middle, half, turn) in &walls {
                         let off = (turn.inverse() * (at - middle)).abs() - half.as_dvec3();
                         assert!(off.max_element() > 0.4, "axis {n}: {at} is at {off}");

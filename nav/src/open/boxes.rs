@@ -158,7 +158,10 @@ impl Cut {
         let ground = |at: i32, other: i32| {
             let (x, z) = if axis == 0 { (at, other) } else { (other, at) };
             let runs = &self.runs[column(x, z)];
-            let top = runs.iter().rev().find(|run| run[0] < high[1] && run[1] > low[1]);
+            let top = runs
+                .iter()
+                .rev()
+                .find(|run| run[0] < high[1] && run[1] > low[1]);
             top.map_or(high[1], |run| run[0].max(low[1]))
         };
         let size = high[axis] - low[axis];

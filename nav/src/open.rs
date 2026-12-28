@@ -14,11 +14,13 @@
 //! whoever asked has them built and looks again.
 
 mod boxes;
+mod flock;
 mod raster;
 mod search;
 mod space;
 mod tile;
 
+pub use flock::{Flock, Flyer};
 pub use search::{Flight, NoFlight};
 pub use space::OpenSpace;
 pub use tile::{Depths, OpenTile};

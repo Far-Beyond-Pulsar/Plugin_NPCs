@@ -78,7 +78,9 @@ impl OpenSpace {
         if from != start {
             points.insert(0, from);
         }
-        let length = points.windows(2).map(|pair| grid.distance(pair[0], pair[1]));
+        let length = points
+            .windows(2)
+            .map(|pair| grid.distance(pair[0], pair[1]));
         Ok(Flight {
             length: length.sum(),
             lacks: self.lacks(&points),
@@ -114,7 +116,10 @@ impl OpenSpace {
                 done: false,
             },
         );
-        open.push((Reverse(Estimate(self.grid.distance(start, end))), Turn(first)));
+        open.push((
+            Reverse(Estimate(self.grid.distance(start, end))),
+            Turn(first),
+        ));
         let (mut nearest, mut least) = (first, f64::INFINITY);
         let (mut looked_at, mut found) = (0, false);
         while let Some((_, Turn(node))) = open.pop() {
@@ -160,7 +165,11 @@ impl OpenSpace {
                 open.push((Reverse(Estimate(hope)), Turn(next)));
             });
         }
-        points.push(if found { end } else { self.inside(nearest, end) });
+        points.push(if found {
+            end
+        } else {
+            self.inside(nearest, end)
+        });
         let mut at = Some(nearest);
         while let Some(came) = at.and_then(|node| came.get(&node)) {
             points.push(came.at);
@@ -196,7 +205,12 @@ impl OpenSpace {
         let origin = node.key.origin(&self.grid);
         let (cell, rise) = (f64::from(self.grid.cell), f64::from(self.grid.rise));
         [it.low, it.high].map(|[x, y, z]| {
-            origin + DVec3::new(f64::from(x) * cell, f64::from(y) * rise, f64::from(z) * cell)
+            origin
+                + DVec3::new(
+                    f64::from(x) * cell,
+                    f64::from(y) * rise,
+                    f64::from(z) * cell,
+                )
         })
     }
 
@@ -340,4 +354,3 @@ impl Ord for Turn {
         self.number().cmp(&other.number())
     }
 }
-

@@ -58,10 +58,8 @@ impl Raster {
                 let corners = [a, b, c].map(|at| solid.origin + at.as_dvec3());
                 let least = corners[0].min(corners[1]).min(corners[2]);
                 let most = corners[0].max(corners[1]).max(corners[2]);
-                let is_in = least.x <= high.x
-                    && most.x >= low.x
-                    && least.z <= high.y
-                    && most.z >= low.y;
+                let is_in =
+                    least.x <= high.x && most.x >= low.x && least.z <= high.y && most.z >= low.y;
                 if is_in {
                     self.triangle(corners, solid.filled, add);
                 }

@@ -126,7 +126,9 @@ impl OpenSpace {
             if let Some(held) = held {
                 let joins = &held.across[side];
                 let from = joins.partition_point(|&(own, _)| own < node.number);
-                let own = joins[from..].iter().take_while(|&&(own, _)| own == node.number);
+                let own = joins[from..]
+                    .iter()
+                    .take_while(|&&(own, _)| own == node.number);
                 own.for_each(|&(_, number)| visit(Node { key, number }));
             } else {
                 let boxes = other.tile.boxes.iter().enumerate();
@@ -321,7 +323,9 @@ impl OpenSpace {
         let mut lacks = Vec::new();
         let step = self.grid.tile_size() * 0.25;
         for pair in points.windows(2) {
-            let steps = (self.grid.distance(pair[0], pair[1]) / step).ceil().max(1.0) as u32;
+            let steps = (self.grid.distance(pair[0], pair[1]) / step)
+                .ceil()
+                .max(1.0) as u32;
             for at in 0..=steps {
                 let share = f64::from(at) / f64::from(steps);
                 let at = self.grid.between(pair[0], pair[1], share);
@@ -351,9 +355,8 @@ const BEND: f64 = 0.25;
 /// Whether one of `open` has all between two heights.
 fn holds(open: &[Run], heights: [f64; 2]) -> bool {
     let hair = HAIR * (1.0 + heights[1].abs());
-    open.iter().any(|run| {
-        f64::from(run[0]) <= heights[0] + hair && heights[1] - hair <= f64::from(run[1])
-    })
+    open.iter()
+        .any(|run| f64::from(run[0]) <= heights[0] + hair && heights[1] - hair <= f64::from(run[1]))
 }
 
 /// The boxes of a tile that share a side with one of another, each tile with
@@ -368,7 +371,9 @@ fn joined([one, other]: [(&OpenTile, usize); 2], turned: bool) -> Vec<(u16, u16)
     let mut there = at_side(other);
     if turned {
         let ends = SIDE as i32;
-        there.iter_mut().for_each(|(.., [low, high])| (*low, *high) = (ends - *high, ends - *low));
+        there
+            .iter_mut()
+            .for_each(|(.., [low, high])| (*low, *high) = (ends - *high, ends - *low));
     }
     let mut joins = Vec::new();
     for (a, it, along) in at_side(one) {
