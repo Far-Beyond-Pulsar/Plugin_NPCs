@@ -55,10 +55,11 @@ fn cross(walls: &[[f64; 4]], ends: &[(DVec3, DVec3)], seconds: f32) -> (f32, f64
             nearest[index] = nearest[index].min(place.distance(ends[index].1));
         }
     }
-    // Whoever stands there is pushed aside by those who pass.
+    // Whoever stands there is pushed aside by those who pass, and whoever finds
+    // it taken stops beside it.
     for (&(_, agent), nearest) in all.iter().zip(nearest) {
         assert_eq!(agent::status(&game.world, agent), Status::Arrived);
-        assert!(nearest < 1.5, "came no nearer than {nearest} m");
+        assert!(nearest < 1.65, "came no nearer than {nearest} m");
     }
     (took, closest)
 }
@@ -141,6 +142,23 @@ fn a_crowd_far_from_the_player_arrives_as_soon_as_one_beside_them() {
     println!("{near:.1} s in {all} steps beside the player, {far:.1} s in {few} far off");
     assert!((near - far).abs() < 1.0, "{near:.1} s and {far:.1} s");
     assert!(few * 5 < all, "{few} of {all} steps");
+}
+
+#[test]
+fn fifty_clear_a_door_however_they_come_to_it() {
+    let walls = [[-0.3, -24.0, 0.3, -1.2], [-0.3, 1.2, 0.3, 24.0]];
+    let mut any = numbers();
+    for apart in [0.9, 1.0, 1.1, 1.2, 1.3, 1.5] {
+        let mut ends = both_ways(5, 5, apart);
+        for (from, _) in &mut ends {
+            *from += DVec3::new(any() - 0.5, 0.0, any() - 0.5) * 0.2;
+        }
+        let (took, closest) = cross(&walls, &ends, 60.0);
+        println!("{apart} m apart: {took:.1} s, closest {closest:.2} m");
+        // The last walk ten metres on from the door.
+        assert!(took < 45.0, "{took} s from {apart} m apart");
+        assert!(closest > 0.3, "walked through each other: {closest} m");
+    }
 }
 
 /// What a frame costs with ten thousand on their way.
