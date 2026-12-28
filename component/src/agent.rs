@@ -15,11 +15,14 @@ use engine_class_derive::{engine_class, world_component};
 use glam::{DVec2, DVec3, Vec3};
 use npcs_nav::avoid::{Mover, patience};
 use npcs_nav::crowd::{Ask, Crowd, OnBall, One, Steered};
+use npcs_nav::tile::SWUM;
 use npcs_nav::walk::{Onward, Route, WALL};
+use npcs_nav::water::FLOATS;
 use npcs_nav::{Navmesh, PathProblem, Place, Search, TileKey};
 use physics_api::character::CharacterController;
 use pulsar_class::replication::{Copied, Replicated, has_authority};
 use pulsar_events::gamma::{DynValue, EventDescriptor, FieldType};
+use pulsar_liquids::Liquids;
 use pulsar_reflection::Reflectable;
 use pulsar_scene_model::attachments::{self, ComponentAttachments, ComponentMeta, ComponentOwner};
 use pulsar_scene_model::hierarchy_transform::{
@@ -67,6 +70,12 @@ const LOOK_AROUND: f32 = 0.5;
 const REACT: f64 = 0.05;
 /// Seconds of its way that an agent tells its animation.
 const TOLD: f64 = 4.0;
+/// Metres that a surface may be from where the navmesh has it until that is
+/// built again, metres a second that a swimmer follows it with, and how far
+/// down there may be ground when all of the water goes.
+const WAVES: f64 = 1.0;
+const SINKS: f64 = 4.0;
+const DRAINED: f64 = 100.0;
 /// Agents that one core takes at a time.
 const TOGETHER: usize = 256;
 
@@ -105,6 +114,10 @@ pub struct NavAgentComponent {
     pub run_speed: f32,
     #[property]
     pub running: bool,
+    /// Metres per second where it walks into water too deep to stand in and
+    /// swims, running or not.
+    #[property(min = 0.0, max = 100.0, step = 0.1)]
+    pub swim_speed: f32,
     /// How fast it gets to its speed, to a stop and to another direction,
     /// metres per second squared. A character does at its own rate.
     #[property(min = 0.1, max = 1000.0, step = 0.5)]
@@ -142,6 +155,7 @@ impl Default for NavAgentComponent {
             walk_speed: 1.6,
             run_speed: 4.5,
             running: false,
+            swim_speed: 1.0,
             acceleration: 20.0,
             stop_within: 0.3,
             avoids_others: true,
@@ -162,6 +176,15 @@ impl NavAgentComponent {
             self.walk_speed
         };
         speed.max(0.0)
+    }
+
+    /// Metres per second that it goes at now.
+    fn pace(&self, going: &Going) -> f32 {
+        if going.swims {
+            self.swim_speed.max(0.0)
+        } else {
+            self.speed(going.trip.running.unwrap_or(self.running))
+        }
     }
 }
 
@@ -194,12 +217,20 @@ impl NavAgentComponent {
     fn is_moving(world: &World, entity: Entity) -> Result<bool, String> {
         Ok(status(world, entity) == Status::Moving)
     }
+
+    /// Whether it is in water too deep to stand in.
+    #[world_method(category = "NPCs")]
+    fn is_swimming(world: &World, entity: Entity) -> Result<bool, String> {
+        Ok(swims(world, entity))
+    }
 }
 
 // ── Events ──────────────────────────────────────────────────────────────────
 
 const ARRIVED: &str = "NavAgentComponent.arrived";
 const COULD_NOT_REACH: &str = "NavAgentComponent.could_not_reach";
+const STARTED_SWIMMING: &str = "NavAgentComponent.started_swimming";
+const STOPPED_SWIMMING: &str = "NavAgentComponent.stopped_swimming";
 const LINK_USED: &str = "NavLinkComponent.used";
 const LINK_WAITING: &str = "NavLinkComponent.waiting";
 
@@ -212,6 +243,22 @@ pulsar_world_registry::inventory::submit! {
         class_name: NAV_AGENT_CLASS_NAME,
         descriptor: || event(ARRIVED, &[]),
         declaration: || EventDecl { name: ARRIVED.into(), fields: Vec::new() },
+    }
+}
+
+pulsar_world_registry::inventory::submit! {
+    ComponentEventRegistration {
+        class_name: NAV_AGENT_CLASS_NAME,
+        descriptor: || event(STARTED_SWIMMING, &[]),
+        declaration: || EventDecl { name: STARTED_SWIMMING.into(), fields: Vec::new() },
+    }
+}
+
+pulsar_world_registry::inventory::submit! {
+    ComponentEventRegistration {
+        class_name: NAV_AGENT_CLASS_NAME,
+        descriptor: || event(STOPPED_SWIMMING, &[]),
+        declaration: || EventDecl { name: STOPPED_SWIMMING.into(), fields: Vec::new() },
     }
 }
 
@@ -305,6 +352,10 @@ struct Going {
     place: Option<Place>,
     /// Height of the object's origin over the ground.
     lift: f64,
+    /// It swims, and how much higher than that it is while it does: the
+    /// surface is not always where it was when the navmesh was built.
+    swims: bool,
+    bob: f64,
     before: Option<DVec3>,
     /// How fast it got on, and how much of that was its own.
     went: DVec2,
@@ -368,6 +419,11 @@ impl Going {
         (self.since, self.stands, self.is_stage) = (LOOK_AGAIN, false, false);
         (self.wanted, self.chosen, self.pace) = (DVec2::ZERO, DVec2::ZERO, DVec2::ZERO);
         (self.shove, self.shoved) = (DVec2::ZERO, DVec2::ZERO);
+    }
+
+    /// How high its object is over its place on the navmesh.
+    fn raised(&self) -> f64 {
+        self.lift + self.bob
     }
 
     /// What it knows of ways over the ground at `from` holds at `to`.
@@ -472,6 +528,14 @@ pub fn status(world: &World, instance: Entity) -> Status {
         .unwrap_or_default()
 }
 
+/// Whether the agent of `instance` is in water too deep to stand in.
+pub fn swims(world: &World, instance: Entity) -> bool {
+    let agent = world.get::<NavAgentComponent>(instance);
+    let going = world.get::<OnItsWay>(instance);
+    agent.is_some_and(|agent| agent.movement == Movement::Swimming)
+        || going.is_some_and(|going| going.0.borrow().swims)
+}
+
 pub(crate) fn is_moving(world: &World, instance: Entity) -> bool {
     let going = world.get::<OnItsWay>(instance);
     going.is_some_and(|going| going.0.borrow().status == Status::Moving)
@@ -550,6 +614,10 @@ struct Walker<'w> {
     position: DVec3,
     radius: f64,
     height: f64,
+    /// It began or ceased to swim.
+    changed: Option<bool>,
+    /// It is higher or lower in the water than it was.
+    bobs: bool,
 }
 
 /// What to do to an object.
@@ -622,6 +690,7 @@ fn go_on(world: &World, navigation: &Navigation, seconds: f32) -> Vec<Done> {
     let (turns, shared) = (&mut together.turns, &mut together.shared);
     turns.follow(world);
     let mut walkers = gather(world, navigation, turns, f64::from(seconds));
+    float(world, &mut walkers);
     let slots = &turns.slots;
     let doing = slots.iter().map(|slot| slot.doing).collect();
     let others = &mut together.others;
@@ -654,7 +723,7 @@ fn say_courses(world: &mut World) {
             if !attachments::is_enabled(world, instance) {
                 return None;
             }
-            let speed = agent.speed(going.trip.running.unwrap_or(agent.running));
+            let speed = agent.pace(&going);
             if let Some(afloat) = &going.afloat {
                 going.goal?;
                 return Some((afloat.ahead(), speed, agent.acceleration));
@@ -669,8 +738,8 @@ fn say_courses(world: &mut World) {
                 is_near
             };
             let over = |to: DVec3| match &going.round {
-                None => to + DVec3::Y * going.lift,
-                Some(round) => to + round.ground.up(to) * going.lift,
+                None => to + DVec3::Y * going.raised(),
+                Some(round) => to + round.ground.up(to) * going.raised(),
             };
             let way = route.ahead().map(over).take_while(near);
             let way: Vec<_> = way.map(|to| going.to_world(to)).collect();
@@ -791,7 +860,8 @@ fn go_on_as_before(world: &World, navigation: &Navigation, slot: &mut Slot, seco
     // Something else moved it, or its ground is not there any more: its next
     // turn sees to that.
     let then = going.then(&pose, ground);
-    let is_there = (ground.over(here, going.lift)).abs_diff_eq(on_its_ground(then, &pose), 1e-4);
+    let is_there =
+        (ground.over(here, going.raised())).abs_diff_eq(on_its_ground(then, &pose), 1e-4);
     if !link.is_enabled() || !is_there || !mesh.is_valid(here.polygon) {
         return;
     }
@@ -799,7 +869,7 @@ fn go_on_as_before(world: &World, navigation: &Navigation, slot: &mut Slot, seco
     let moved = mesh.walk(here, ground.grid.stepped(here.point, way * seconds));
     let moved = moved.place;
     going.place = Some(moved);
-    let at = ground.over(moved, going.lift);
+    let at = ground.over(moved, going.raised());
     let most = agent.turn_rate.max(0.0) * seconds as f32;
     if let Some(on) = &mut slot.seen.on {
         let way = ground.grid.turned(here.point, moved.point, way);
@@ -914,7 +984,7 @@ impl<'w> Walker<'w> {
         if going.before.is_none() || going.kept == 0.0 {
             going.is_character = has_class(world, owner, CHARACTER);
         }
-        let speed = agent.speed(going.trip.running.unwrap_or(agent.running));
+        let speed = agent.pace(&going);
         let close = going.trip.stop_within.unwrap_or(agent.stop_within);
         let nowhere = TransformValue {
             position: [f64::NAN; 3],
@@ -955,6 +1025,8 @@ impl<'w> Walker<'w> {
             position: on_its_ground(then, &pose),
             radius,
             height,
+            changed: None,
+            bobs: false,
         }
     }
 
@@ -968,7 +1040,7 @@ impl<'w> Walker<'w> {
                 radius: self.radius,
                 gives_way: self.agent.avoids_others && going.crossing.is_none(),
             },
-            floor: self.ground.height(self.position) - going.lift,
+            floor: self.ground.height(self.position) - going.raised(),
             height: self.height,
         };
         let one = Seen::new(one, self.ground, self.position);
@@ -998,7 +1070,7 @@ impl<'w> Walker<'w> {
             let left = going.place.filter(|place| {
                 // Through a planet's frame and back it is not the last digit.
                 let slack = if ground.planet.is_some() { 1e-5 } else { 0.0 };
-                let put = ground.over(*place, going.lift);
+                let put = ground.over(*place, going.raised());
                 put.abs_diff_eq(self.position, slack) && mesh.is_valid(place.polygon)
             });
             // Where it was put, unless something else moved it.
@@ -1014,11 +1086,71 @@ impl<'w> Walker<'w> {
                 going.place = None;
                 if !is_early {
                     going.place = place(mesh, known, at, self.height);
+                    if going.place.is_none() && going.swims {
+                        // The water went from under it.
+                        going.place = mesh.nearest(at, REACH, DRAINED);
+                    }
                 }
                 if let Some(place) = going.place {
-                    going.lift = at.y - place.point.y;
+                    let raised = at.y - place.point.y;
+                    if going.swims || going.bob != 0.0 || is_swum(mesh, place) {
+                        going.bob = raised - going.lift;
+                    } else {
+                        going.lift = raised;
+                    }
                 }
             }
+            if let Some(place) = going.place {
+                let swims = is_swum(mesh, place);
+                if std::mem::replace(&mut going.swims, swims) != swims {
+                    self.changed = Some(swims);
+                    self.speed = self.agent.pace(going).into();
+                }
+            }
+        }
+    }
+}
+
+/// Whether those at a place on `mesh` swim there.
+fn is_swum(mesh: &Navmesh, at: Place) -> bool {
+    mesh.ground(at.polygon) == Some(SWUM)
+}
+
+/// Have those who swim as deep in the water as they float, wherever its
+/// surface is by now, and those who come out of it on the ground. Characters
+/// see to that themselves.
+fn float(world: &World, walkers: &mut [Vec<Walker>]) {
+    let is_afloat = |walker: &&mut Walker| {
+        let going = &*walker.going;
+        let is_wet = going.swims || going.bob != 0.0;
+        is_wet && !going.is_character && going.crossing.is_none() && going.place.is_some()
+    };
+    let all = walkers.iter_mut().flatten();
+    let all: Vec<&mut Walker> = all.filter(is_afloat).collect();
+    if all.is_empty() {
+        return;
+    }
+    profiling::profile_scope!("NPCs::Float");
+    let feet = |walker: &&mut Walker| {
+        let at = walker
+            .going
+            .place
+            .map(|place| walker.ground.over(place, 0.0));
+        walker.ground.to_world(at.unwrap_or(walker.position))
+    };
+    let points: Vec<DVec3> = all.iter().map(feet).collect();
+    let mut wet = vec![None; points.len()];
+    Liquids::of(world).read(&points, &mut wet);
+    for (walker, wet) in all.into_iter().zip(wet) {
+        let going = &mut *walker.going;
+        let over = wet.filter(|_| going.swims).map_or(0.0, |wet| {
+            (wet.depth - walker.height * FLOATS).clamp(-WAVES, WAVES)
+        });
+        let most = SINKS * walker.seconds;
+        let off = over - going.bob;
+        walker.bobs = off.abs() > if going.swims { 1e-3 } else { 0.0 };
+        if walker.bobs {
+            going.bob += off.clamp(-most, most);
         }
     }
 }
@@ -1198,6 +1330,7 @@ struct Walk {
     owner: Entity,
     velocity: DVec3,
     speed: f64,
+    swims_at: f32,
     in_crowd: bool,
 }
 
@@ -1313,6 +1446,7 @@ fn step(
                     owner: walker.owner,
                     velocity: way,
                     speed,
+                    swims_at: walker.agent.swim_speed.max(0.0),
                     in_crowd: walker.agent.avoids_others,
                 });
             }
@@ -1328,7 +1462,7 @@ fn step(
         }
         let (mut one, doing) = walker.seen();
         one.go(ground, velocity);
-        let is_going = walker.going.goal.is_some() || velocity != DVec2::ZERO;
+        let is_going = walker.going.goal.is_some() || velocity != DVec2::ZERO || walker.bobs;
         let mut pause = Pause::default();
         if !walker.going.is_character {
             let at = DVec3::from_array(walker.pose.position);
@@ -1448,6 +1582,9 @@ fn aim(
                         done.montages.push((walker.owner, montage.to_owned()));
                     }
                     going.waits_at = None;
+                    if std::mem::take(&mut going.swims) {
+                        walker.changed = Some(false);
+                    }
                     route.crossed();
                     going.crossing = Some(Crossing {
                         from: position,
@@ -1520,12 +1657,12 @@ fn step_on(
             speed: walker.speed,
         };
     }
-    if velocity == DVec2::ZERO && going.shove == DVec2::ZERO {
+    if velocity == DVec2::ZERO && going.shove == DVec2::ZERO && !walker.bobs {
         return Act::Nothing;
     }
     going.place = Some(moved);
     going.turn(ground, here, moved);
-    let at = ground.over(moved, going.lift);
+    let at = ground.over(moved, going.raised());
     let facing = if wanted == DVec2::ZERO {
         DVec3::ZERO
     } else {
@@ -1555,8 +1692,14 @@ fn end_of_way(going: &mut Going, is_coming: bool) {
     });
 }
 
-/// Say how it ended, the frame it does: a moving agent has a goal.
+/// Say how it ended, the frame it does: a moving agent has a goal. And whether
+/// it began or ceased to swim.
 fn report(walker: &mut Walker, events: &mut Vec<Event>) {
+    match walker.changed.take() {
+        Some(true) => events.push((walker.instance, STARTED_SWIMMING, Vec::new())),
+        Some(false) => events.push((walker.instance, STOPPED_SWIMMING, Vec::new())),
+        None => {}
+    }
     if walker.going.goal.is_none() && !std::mem::replace(&mut walker.going.reported, true) {
         match &walker.going.status {
             Status::Arrived => events.push((walker.instance, ARRIVED, Vec::new())),
@@ -1611,6 +1754,7 @@ fn ask_to_walk(world: &mut World, characters: Character, walk: &Walk) {
     // The character walks at its own speed: this one's, while it is sent
     // somewhere.
     characters.walk_speed.set(world, character, speed as f32);
+    characters.swim_speed.set(world, character, walk.swims_at);
     characters
         .world_input
         .set(world, character, share.to_array());

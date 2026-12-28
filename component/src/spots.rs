@@ -67,6 +67,9 @@ pub fn find(
         .nearest(here, REACH, height)
         .ok_or("the NPC is not on the navmesh")?;
 
+    // Nobody goes for a swim unasked.
+    let swims = body.is_swum(start);
+
     let threat = match want {
         Want::Any => None,
         Want::Hidden(from) | Want::Away(from) | Want::View(from) => Some(from),
@@ -96,6 +99,9 @@ pub fn find(
             let way = way_around(up_around, angle * std::f64::consts::TAU);
             let place =
                 body.nearest(around + way * range * part.sqrt(), HERE, range.max(height))?;
+            if body.is_swum(place) && !swims {
+                return None;
+            }
             let at = body.place(place);
             (at.distance(here) > HERE && mesh.is_joined(start, place)).then_some(at)
         })

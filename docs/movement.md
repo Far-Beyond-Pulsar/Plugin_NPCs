@@ -11,6 +11,14 @@ ask the agent to go to a goal, and read back the same `Idle`, `Moving`,
 NPC's body says how it moves, not its behavior. So a behavior written for a
 guard on foot runs unchanged on a driver.
 
+## Walking into water
+
+An NPC on foot swims where the water is too deep to stand in, and walks out
+again. It is still *Walking*: deep water is part of its navmesh, as far under
+the surface as a swimmer's feet are (`nav/src/water.rs`,
+`component/src/waters.rs`). A body type says whether it swims, stays out or
+walks on along the bed. Give a vehicle one that stays out.
+
 ## Flying and swimming
 
 **Movement** on the Nav Agent is *Walking*, *Flying* or *Swimming*. This plugin

@@ -4,12 +4,26 @@ use std::path::PathBuf;
 
 use npcs_nav::Body;
 use npcs_nav::path::Costs;
+use npcs_nav::tile::SWUM;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 /// Where the file is, in the project. Without it the defaults apply.
 pub const FILE: &str = "Navigation.navtypes";
 pub const VERSION: u32 = 1;
+
+/// What a body does where water is too deep to stand in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InWater {
+    /// It swims at the surface.
+    #[default]
+    Swims,
+    /// It goes no deeper than it can stand.
+    StaysOut,
+    /// It walks on along the bed, as if there were none.
+    Walks,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -19,6 +33,8 @@ pub struct NavTypes {
     /// Kinds of ground besides the plain one. A navmesh stores a kind by its
     /// place in this list.
     pub grounds: Vec<GroundType>,
+    /// What deep water costs those who swim, as the grounds have it.
+    pub swim_cost: f32,
     /// What a newer version or a disabled plugin wrote, kept.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -32,6 +48,7 @@ pub struct BodyType {
     pub height: f32,
     pub step: f32,
     pub slope: f32,
+    pub in_water: InWater,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -57,6 +74,7 @@ impl Default for BodyType {
             height: body.height,
             step: body.step,
             slope: body.slope,
+            in_water: InWater::default(),
             extra: Map::new(),
         }
     }
@@ -89,6 +107,7 @@ impl Default for NavTypes {
                 ground("Water", 6.0, "#4a8db0"),
                 ground("Road", 0.6, "#c9ccd1"),
             ],
+            swim_cost: 3.0,
             extra: Map::new(),
         }
     }
@@ -160,11 +179,11 @@ impl NavTypes {
     }
 
     pub fn costs(&self) -> Costs {
-        Costs(
-            std::iter::once(1.0)
-                .chain(self.grounds.iter().map(|ground| ground.cost))
-                .collect(),
-        )
+        let own = self.grounds.iter().map(|ground| ground.cost);
+        let mut costs: Vec<f32> = std::iter::once(1.0).chain(own).collect();
+        costs.resize(usize::from(SWUM), 1.0);
+        costs.push(self.swim_cost);
+        Costs(costs)
     }
 }
 
@@ -177,6 +196,7 @@ mod tests {
         let text = r#"{ "version": 1, "bodies": [{ "name": "Dog", "radius": 0.3, "tail": true }], "teams": ["a"] }"#;
         let types = NavTypes::parse(text).unwrap();
         assert_eq!(types.bodies[0].height, Body::default().height);
+        assert_eq!(types.bodies[0].in_water, InWater::Swims);
         let again = NavTypes::parse(&types.to_text()).unwrap();
         assert_eq!(again, types);
         assert_eq!(again.extra["teams"][0], "a");
@@ -194,6 +214,8 @@ mod tests {
             ),
             (Some(0), Some(2), None)
         );
-        assert_eq!(types.costs().0, [1.0, 3.0, 6.0, 0.6]);
+        let costs = types.costs().0;
+        assert_eq!(costs[..5], [1.0, 3.0, 6.0, 0.6, 1.0]);
+        assert_eq!(costs[usize::from(SWUM)], 3.0);
     }
 }

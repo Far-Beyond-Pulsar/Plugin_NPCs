@@ -68,6 +68,7 @@ pub mod squad;
 pub mod tasks;
 pub mod types;
 pub mod unread;
+mod waters;
 pub mod watch;
 
 pub use activity::ActivitySpotComponent;

@@ -50,6 +50,9 @@ impl TileKey {
 
 /// Ordinary ground. Other kinds are numbered from 1 by whoever builds.
 pub const PLAIN_GROUND: u8 = 0;
+/// The kind of ground that is the surface of water, for those who swim
+/// ([`crate::water`]). A project's own are the numbers between.
+pub const SWUM: u8 = 254;
 
 /// No polygon on the other side of an edge.
 pub const NO_POLYGON: u16 = u16::MAX;
