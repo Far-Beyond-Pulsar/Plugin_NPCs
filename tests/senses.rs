@@ -2,6 +2,7 @@
 
 mod game;
 
+use std::any::Any;
 use std::time::{Duration, Instant};
 
 use audio_api::{Cause, Made, Noises};
@@ -13,6 +14,7 @@ use npcs_plugin::npcs_component::senses::{self, Noise};
 use npcs_plugin::npcs_component::{NoticeableComponent, SensesComponent, build};
 use pulsar_scene_model::attachments::{self, NewInstance};
 use pulsar_scenedb::Entity;
+use pulsar_world_registry::component_id_for_class;
 
 /// Someone of a team who senses all around.
 fn person(game: &mut Game, team: &str, at: DVec3) -> Entity {
@@ -39,7 +41,8 @@ fn person_with(game: &mut Game, team: &str, at: DVec3, senses: SensesComponent) 
 fn wait(game: &mut Game, seconds: f32) {
     for _ in 0..(seconds / FRAME) as u32 {
         build::play(&mut game.world);
-        senses::look(&mut game.world, FRAME);
+        senses::look(&game.world, FRAME);
+        senses::notice(&mut game.world);
     }
 }
 
@@ -79,7 +82,8 @@ fn ground_hides_until_it_is_dug_away() {
     while known(&game, one, "seen") != Value::Object(two.bits()) {
         assert!(dug.elapsed() < Duration::from_secs(5), "it sees nobody");
         game.frame();
-        senses::look(&mut game.world, FRAME);
+        senses::look(&game.world, FRAME);
+        senses::notice(&mut game.world);
     }
     println!("it sees through after {:?}", dug.elapsed());
 }
@@ -175,6 +179,40 @@ fn who_is_an_enemy_is_as_the_level_says() {
 }
 
 #[test]
+fn what_happens_between_a_look_and_noticing_it_is_kept() {
+    let mut game = Game::new(60.0, &[]);
+    let guard = person(&mut game, "guards", DVec3::ZERO);
+    let thief = person(&mut game, "thieves", DVec3::new(0.0, 0.0, -5.0));
+    let behind = person(&mut game, "thieves", DVec3::new(0.0, 0.0, 40.0));
+    let on = |class: &str| {
+        let its = attachments::instances(&game.world, guard);
+        let id = component_id_for_class(class).unwrap();
+        let one = its
+            .into_iter()
+            .find(|&one| game.world.has_component(one, id));
+        (one.unwrap(), id)
+    };
+    let (noticeable, senses) = (on("NoticeableComponent"), on("SensesComponent"));
+    let mut then = |(on, class), method: &str, by: Option<Entity>| {
+        // Whatever frame it looks in, this comes in between.
+        for _ in 0..30 {
+            senses::look(&game.world, FRAME);
+            let args = by.map(|by| Box::new(by) as Box<dyn Any>);
+            let mut args: Vec<_> = args.into_iter().collect();
+            game.world
+                .call_component_method(on, class, method, &mut args)
+                .unwrap();
+            senses::notice(&mut game.world);
+        }
+        ["attacker", "seen"].map(|sense| known(&game, guard, sense))
+    };
+    let hurt = then(noticeable, "report_damage", Some(behind));
+    let [by, seen] = [behind, thief].map(|who| Value::Object(who.bits()));
+    assert_eq!(hurt, [by, seen], "it is hurt, and sees on");
+    assert_eq!(then(senses, "forget", None), [Value::None, Value::None]);
+}
+
+#[test]
 fn everyone_in_a_mob_is_seen() {
     let mut game = Game::new(60.0, &[]);
     let guard = person(&mut game, "guards", DVec3::ZERO);
@@ -231,7 +269,8 @@ fn ten_thousand() {
     let mut took: Vec<Duration> = (0..240)
         .map(|_| {
             let started = Instant::now();
-            senses::look(&mut game.world, FRAME);
+            senses::look(&game.world, FRAME);
+            senses::notice(&mut game.world);
             started.elapsed()
         })
         .skip(60)
