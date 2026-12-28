@@ -164,6 +164,15 @@ impl Known {
         true
     }
 
+    /// Note where its frame is, if it is in one that is not its planet.
+    fn stands_in_frame(&mut self, world: &World, planets: &Planets) {
+        let frame = frame_of(world, self.owner).filter(|it| Some(*it) != self.planet);
+        self.frame = frame.and_then(|frame| {
+            let placed = solids::placed(world, frame)?;
+            Some((frame, on_ground(planets, placed)))
+        });
+    }
+
     /// Whether the frame it was read under stands elsewhere on its ground by now,
     /// or is gone.
     fn is_left_behind(&self, world: &World, planets: &Planets) -> bool {
@@ -886,11 +895,7 @@ impl NavmeshBuilder {
                     });
                     (known.collider, known.owner) = (collider, owner);
                     known.is_moved(&self.planets, placed);
-                    let frame = frame_of(world, owner).filter(|it| Some(*it) != known.planet);
-                    known.frame = frame.and_then(|frame| {
-                        let placed = solids::placed(world, frame)?;
-                        Some((frame, on_ground(&self.planets, placed)))
-                    });
+                    known.stands_in_frame(world, &self.planets);
                     known.waits = solids::shows(&known.collider);
                     if known.waits {
                         known.since = Instant::now();
@@ -1016,6 +1021,8 @@ impl NavmeshBuilder {
                     }
                 }
                 known.shown = triangles.clone();
+                // They are where the object is now, not where it was read.
+                known.stands_in_frame(world, &self.planets);
                 known.waits = known.shown.is_none() || is_loading || *lacks;
                 remake.insert(instance);
             }
@@ -1389,8 +1396,7 @@ fn tiles_in<'a>(
     })
 }
 
-/// Do `work` off the frame: as a task of the editor, or among a game's own
-/// background work.
+/// Do `work` off the frame, as a task of the editor.
 #[cfg(feature = "editor")]
 fn build_as_task(work: Vec<Work>, job: Job) {
     use editor_task_queue::{TaskDescription, TaskDuration};

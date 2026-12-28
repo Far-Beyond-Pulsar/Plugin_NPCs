@@ -71,8 +71,10 @@ impl Lanes {
             let make = std::panic::AssertUnwindSafe(|| {
                 make_and_send(&work, &job.bodies, &job.ground, &job.send)
             });
-            if let Ok(Err(error)) = std::panic::catch_unwind(make) {
-                tracing::warn!("{error}");
+            match std::panic::catch_unwind(make) {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::warn!("{error}"),
+                Err(_) => tracing::warn!("a tile of a navmesh could not be built"),
             }
         }
     }
