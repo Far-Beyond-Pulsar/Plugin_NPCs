@@ -13,6 +13,7 @@ use npcs_component::{
     SpotSearchComponent, SquadComponent, agent, build as navmesh, controller, group, navigation,
     schedule, senses, spawner, watch,
 };
+use pulsar_class::replication::SharedStateRegistration;
 use pulsar_settings::project::ProjectSettingsRegistration;
 use pulsar_world_registry::systems::COMPONENTS;
 use pulsar_world_registry::{Presentation, System};
@@ -48,10 +49,7 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         })
         .class::<ActivitySpotComponent>(ClassSpec::default())
         .class::<ScheduleComponent>(ClassSpec::default())
-        .class::<DayClockComponent>(ClassSpec {
-            one_server: true,
-            ..ClassSpec::default()
-        })
+        .class::<DayClockComponent>(ClassSpec::default())
         .class::<SpotSearchComponent>(ClassSpec::default())
         .class::<SquadComponent>(ClassSpec::default())
         .class::<SensesComponent>(ClassSpec::default())
@@ -94,6 +92,13 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         origin: p.origin(),
         name: "npcs.activities",
         run: |world, _, seconds| schedule::run(world, seconds),
+    });
+    p.add(SharedStateRegistration {
+        origin: p.origin(),
+        name: "npcs.day",
+        class: Some(schedule::DAY_CLOCK_CLASS_NAME),
+        now: schedule::now,
+        hear: schedule::hear,
     });
     // NPCs decide where scripts run: a task graph starts in the frame it is
     // chosen, and a condition graph answers at once.

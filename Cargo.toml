@@ -33,6 +33,8 @@ npcs_component = { workspace = true }
 # The engine seams the plugin registers into.
 engine_backend = { path = "../../../crates/core/engine_backend", default-features = false }
 pulsar_world_registry = { workspace = true }
+# What all servers of a world share: the time of day.
+pulsar_class = { workspace = true }
 # How long NPCs may take of a frame: the project's.
 pulsar_settings = { workspace = true }
 # The keys of a running game, and whether it is a project's.
@@ -53,7 +55,6 @@ npcs_api = { path = "api" }
 # The noises that the level's sounds make.
 audio_api = { workspace = true }
 engine_state = { workspace = true }
-pulsar_class = { workspace = true }
 pulsar_scene_model = { workspace = true }
 pulsar_scenedb = { workspace = true }
 pulsar_solids = { workspace = true }
