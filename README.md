@@ -50,6 +50,9 @@ A task is a graph inside the behavior, with parameters each card fills in:
   set: ground is built around the people on a planet and along their ways, and goes along when the planet moves and turns.
 - **Long routes**: an NPC is sent across the whole level like across a room. A kilometre is planned in about half a
   millisecond, a goal nobody can reach is known before it is looked for, and NPCs who go to one place share the way.
+- **Water**: an NPC on foot walks into a lake, swims where it cannot stand and walks out on the other side, by itself,
+  in whatever answers the engine's `pulsar_liquids`. It goes round when that is not much further, and what a metre of
+  deep water costs is set with the grounds. Ten thousand swim for about what they cost on land.
 - **Flying and swimming**: an NPC whose *Movement* is Flying or Swimming goes over and round what is in its way, with no
   navmesh, on planets too, and one that swims stays under water. A thousand take about 3 ms of a frame.
 - **Driving**: an NPC on a vehicle drives it instead of walking, with the same behaviors (`docs/movement.md`).

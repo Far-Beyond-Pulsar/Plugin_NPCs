@@ -8,10 +8,10 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use glam::DVec3;
+use glam::{DQuat, DVec3};
 use npcs_nav::water::Water;
 use npcs_nav::{Columns, Grid, TileKey};
-use pulsar_liquids::{Liquids, Pool, Surface};
+use pulsar_liquids::{Basin, Liquids, Pool, Surface};
 use pulsar_scenedb::{Entity, World};
 use pulsar_solids::{Placement, Region};
 
@@ -32,6 +32,8 @@ const SAMPLES: u32 = 8;
 #[derive(Default)]
 pub(crate) struct Waters {
     pub now: Arc<Liquids>,
+    /// The planets as they were then, for they take their seas along.
+    pub planets: Planets,
     /// Those that lie still, by what tiles are built from.
     known: Option<Vec<Pool>>,
     looked: Option<Instant>,
@@ -60,7 +62,10 @@ impl Waters {
             everywhere(planets, changed);
         }
         self.moves |= !liquids.live.is_empty();
-        let pools: Vec<Pool> = liquids.still.iter().map(rounded).collect();
+        self.planets = planets.clone();
+        let pools: Vec<Pool> = { liquids.still.iter() }
+            .map(|pool| rounded(pool, planets))
+            .collect();
         self.now = Arc::new(liquids);
         let Some(known) = &self.known else {
             self.known = Some(pools);
@@ -110,21 +115,35 @@ fn everywhere(planets: &Planets, changed: &mut Vec<(Option<Entity>, Region)>) {
 }
 
 /// `pool` as far as a tile tells it from another.
-fn rounded(pool: &Pool) -> Pool {
+fn rounded(pool: &Pool, planets: &Planets) -> Pool {
     let round = |metres: f64| (metres / STEP).round() * STEP;
+    // A planet moves and takes its lakes along.
+    let around = |centre: DVec3| {
+        let mut all = planets.all().iter().map(|planet| planet.at);
+        all.find(|at| at.position.distance(centre) < STEP)
+    };
+    let on_planet = |basin: Basin, centre: DVec3| {
+        let at = around(centre)?;
+        let turned = at.rotation.inverse() * basin.rotation;
+        let turned = turned.to_array().map(|part| (part * 1e3).round());
+        Some(Basin {
+            middle: at.to_local(basin.middle).to_array().map(round).into(),
+            rotation: DQuat::from_array(turned),
+            half: basin.half,
+        })
+    };
     Pool {
         object: Entity::DANGLING,
         surface: match pool.surface {
             Surface::Flat(height) => Surface::Flat(round(height)),
             Surface::Round { radius, .. } => Surface::Round {
-                // A planet moves and takes its sea along.
                 centre: DVec3::ZERO,
                 radius: round(radius),
             },
         },
         basin: match pool.surface {
             Surface::Flat(_) => pool.basin,
-            Surface::Round { .. } => None,
+            Surface::Round { centre, .. } => pool.basin.and_then(|basin| on_planet(basin, centre)),
         },
         flow: DVec3::ZERO,
         density: 0.0,
@@ -195,7 +214,6 @@ impl Near {
                 continue;
             }
             let round = |number: f64| (number / STEP).round() as i64;
-            let known = near.numbers.len();
             near.levels.push(level);
             near.numbers.push(round(level));
             if let Some(basin) = pool.basin {
@@ -207,7 +225,6 @@ impl Near {
                     near.numbers.extend(to_space(corner).to_array().map(round));
                 }
             }
-            debug_assert!(near.numbers.len() > known);
         }
         if !liquids.live.is_empty() {
             let mut points = Vec::new();

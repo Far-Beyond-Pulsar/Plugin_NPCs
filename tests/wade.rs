@@ -256,3 +256,63 @@ fn two_crowds_cross_through_each_other() {
         assert_eq!(status, Status::Arrived, "at {}, to {goal}", game.at(object));
     }
 }
+
+/// What a frame costs with ten thousand on their way, on land and in water
+/// that lies still and that moves, and what the navmesh costs there:
+/// `cargo test --release -p npcs_plugin --test wade -- --ignored --nocapture`
+#[test]
+#[ignore = "a measurement, for a release build"]
+fn ten_thousand_in_the_water() {
+    for (title, level, moves) in [
+        ("on land", -9.0, false),
+        ("in still water", 2.0, false),
+        ("in water that moves", 2.0, true),
+    ] {
+        let mut game = Game::without_navmesh();
+        game.field.load();
+        let lake = Lake::fill(&mut game.world, level, moves);
+        let navmesh = NavmeshComponent {
+            size: [320.0, 20.0, 320.0],
+            ..NavmeshComponent::default()
+        };
+        game.object(DVec3::ZERO, navmesh);
+        let started = std::time::Instant::now();
+        game.settle();
+        let built = started.elapsed();
+        let mut seed = 3;
+        let mut any = || f64::from(random(&mut seed)) * 300.0 - 150.0;
+        let high = (level - DEEP).max(0.0);
+        let agents: Vec<Entity> = (0..10_000)
+            .map(|_| game.object(DVec3::new(any(), high, any()), person()).1)
+            .collect();
+        for &agent in &agents {
+            send(&mut game, agent, DVec3::new(any(), high, any()));
+        }
+        // Until all have a way.
+        for _ in 0..600 {
+            game.step();
+        }
+        let mut frames = Vec::new();
+        for frame in 0..300 {
+            if moves {
+                lake.set(level + 0.3 * (f64::from(frame) * 0.05).sin());
+            }
+            let started = std::time::Instant::now();
+            game.step();
+            frames.push(started.elapsed());
+        }
+        frames.sort();
+        let swim = agents.iter().filter(|&&one| agent::swims(&game.world, one));
+        println!(
+            "{title}: navmesh in {built:.1?}, {} swim, a frame takes {:.2?}, one in 20 {:.2?} or more",
+            swim.count(),
+            frames[150],
+            frames[285],
+        );
+    }
+}
+
+fn random(state: &mut u32) -> f32 {
+    *state = state.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+    (*state >> 8) as f32 / 16_777_216.0
+}

@@ -190,7 +190,8 @@ struct Work {
     before: Option<u64>,
     solids: Vec<Arc<Solid>>,
     within: Vec<(DVec3, DVec3)>,
-    /// Where its planet is, for the liquids: they are told in the world.
+    /// Where its planet was when the liquids were looked at, which are told in
+    /// the world.
     at: Option<Placement>,
 }
 
@@ -1130,7 +1131,9 @@ impl NavmeshBuilder {
                         solids: solids.into_iter().map(|(_, solid)| solid).collect(),
                         within,
                         at: planet.and_then(|planet| {
-                            let mut all = self.planets.all().iter();
+                            // One that is new has no sea yet.
+                            let (then, now) = (&self.waters.planets, &self.planets);
+                            let mut all = then.all().iter().chain(now.all());
                             Some(all.find(|on| on.object == planet)?.at)
                         }),
                     });
