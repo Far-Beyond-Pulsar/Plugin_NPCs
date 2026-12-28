@@ -7,7 +7,7 @@ use glam::DVec3;
 
 use crate::mesh::{Navmesh, Place, PolygonId};
 use crate::path::Costs;
-use crate::tile::{NO_POLYGON, Tile, TileKey};
+use crate::tile::{NO_POLYGON, Tile, TileKey, room};
 
 /// The parts of a tile, each hanging together inside it, and the island each
 /// belongs to.
@@ -55,6 +55,11 @@ impl Parts {
             islands: vec![0; usize::from(count)],
             ties: Vec::new(),
         }
+    }
+
+    /// The heap memory they hold.
+    pub fn bytes(&self) -> usize {
+        room(&self.of) + room(&self.islands) + room(&self.ties)
     }
 }
 
@@ -129,19 +134,20 @@ impl Navmesh {
             let ground = self.ground(id);
             ground.is_some_and(|ground| self.costs().of(ground).is_finite())
         };
-        for (polygon, links) in loaded.links.iter().enumerate() {
-            for link in links {
+        for polygon in 0..loaded.tile.polygons.len() as u16 {
+            for link in loaded.links.of(polygon) {
                 // A border is told of from both sides.
                 if link.crossing.is_none() && link.to.slot < slot
                     || !walked(link.to)
-                    || !walked(self.id(slot, polygon as u16))
+                    || !walked(self.id(slot, polygon))
                 {
                     continue;
                 }
-                let part = |slot, polygon: usize| Some(self.loaded(slot)?.parts.of[polygon]);
-                let to = part(link.to.slot, usize::from(link.to.polygon));
+                let part =
+                    |slot, polygon: u16| Some(self.loaded(slot)?.parts.of[usize::from(polygon)]);
+                let to = part(link.to.slot, link.to.polygon);
                 ties.extend(to.map(|to| Tie {
-                    part: loaded.parts.of[polygon],
+                    part: loaded.parts.of[usize::from(polygon)],
                     slot: link.to.slot,
                     to,
                 }));

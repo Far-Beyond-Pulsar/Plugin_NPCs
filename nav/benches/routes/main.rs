@@ -43,9 +43,11 @@ fn mesh() -> Navmesh {
             .collect()
     });
     let mut mesh = Navmesh::new(grid, Costs::default());
+    let started = Instant::now();
     for (key, tile) in tiles {
         mesh.set_tile(key, tile);
     }
+    println!("all tiles put in place in {:.1?}", started.elapsed());
     mesh
 }
 
@@ -66,6 +68,7 @@ fn main() {
     let started = Instant::now();
     mesh.settle();
     println!("islands found in {:.1?}:", started.elapsed());
+    println!("{:.1} MB of memory held", mesh.bytes() as f64 / 1e6);
     ends.iter().for_each(|ends| routes(&mesh, ends));
     println!("1,000 to one place, each alone and sharing their ways:");
     crowd(&mesh, 40.0);
