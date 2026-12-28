@@ -82,19 +82,17 @@ pub fn claim(world: &mut World, holder: Entity, key: Key, room: usize) -> bool {
 
 /// Give up what `holder` holds of `what`.
 pub fn release(world: &mut World, holder: Entity, what: What) {
+    if world.query::<&Book>().next().is_none() {
+        return;
+    }
     change(world, |book| book.release(holder, what));
 }
 
 /// Give up all of it: when its behavior ends.
 pub fn release_all(world: &mut World, holder: Entity) {
-    if world.query::<&Book>().next().is_none() {
-        return;
+    for what in [What::Spot, What::Role, What::Target] {
+        release(world, holder, what);
     }
-    change(world, |book| {
-        for what in [What::Spot, What::Role, What::Target] {
-            book.release(holder, what);
-        }
-    });
 }
 
 /// How many hold `key`, not counting `but`.
