@@ -6,6 +6,7 @@ use glam::{DVec2, DVec3};
 use pulsar_scenedb::{Entity, World};
 
 use super::{Goal, Going, LOOK_AGAIN, NavAgentComponent, OnItsWay, show_to_players};
+use crate::open::Movement;
 use crate::planets::Ground;
 
 /// Seconds it is away before it goes back: those who push it pass.
@@ -56,12 +57,14 @@ pub(super) fn keep(
 const SLACK: f64 = 0.1;
 
 /// Have those that go back to their place among the walkers from the start:
-/// one that was never sent anywhere is pushed too.
+/// one that was never sent anywhere is pushed too. So are those that fly or swim,
+/// who get out of the way of others from the start.
 pub(super) fn follow(world: &mut World) {
     let new: Vec<Entity> = world
         .query::<&NavAgentComponent>()
         .filter(|(instance, agent)| {
-            agent.returns_to_place && world.get::<OnItsWay>(*instance).is_none()
+            let joins = agent.returns_to_place || agent.movement != Movement::Walking;
+            joins && world.get::<OnItsWay>(*instance).is_none()
         })
         .map(|(instance, _)| instance)
         .collect();

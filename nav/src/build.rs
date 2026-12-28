@@ -233,7 +233,7 @@ fn gather<'a, 'c>(
 /// The triangles of a solid near a tile of a ball, as they lie on its map.
 /// Straight sides are bent there, so long ones are cut up first. Whether it
 /// is near at all.
-fn gather_around(
+pub(crate) fn gather_around(
     grid: &Grid,
     key: TileKey,
     solid: &Solid,

@@ -52,6 +52,10 @@ plugin_manager = { workspace = true, optional = true }
 [dev-dependencies]
 # A mover of the tests' own.
 npcs_api = { path = "api" }
+# What an NPC that flies has not.
+character_api = { workspace = true }
+# A lake of the tests' own.
+pulsar_liquids = { workspace = true }
 # The noises that the level's sounds make.
 audio_api = { workspace = true }
 engine_state = { workspace = true }

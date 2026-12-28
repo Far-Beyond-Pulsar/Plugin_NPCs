@@ -63,7 +63,8 @@ pub struct Order {
     pub next: DVec3,
     /// And here after it, to slow for the bend; `next` again at the end.
     pub then: DVec3,
-    /// Metres of the way that are left, seen from above.
+    /// Metres of the way that are left, seen from above; for a way through open
+    /// space, as long as it is.
     pub left: f64,
     /// Metres per second to go at, where the body can.
     pub speed: f32,

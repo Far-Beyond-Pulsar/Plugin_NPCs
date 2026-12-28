@@ -50,6 +50,8 @@ A task is a graph inside the behavior, with parameters each card fills in:
   set: ground is built around the people on a planet and along their ways, and goes along when the planet moves and turns.
 - **Long routes**: an NPC is sent across the whole level like across a room. A kilometre is planned in about half a
   millisecond, a goal nobody can reach is known before it is looked for, and NPCs who go to one place share the way.
+- **Flying and swimming**: an NPC whose *Movement* is Flying or Swimming goes over and round what is in its way, with no
+  navmesh, on planets too, and one that swims stays under water. A thousand take about 3 ms of a frame.
 - **Driving**: an NPC on a vehicle drives it instead of walking, with the same behaviors (`docs/movement.md`).
 - **Crowds**: thousands walk at once and keep out of each other's way. Corridors and doors full of people clear, steered by
   a small network trained for it; nothing has to be set up.
@@ -66,7 +68,7 @@ A task is a graph inside the behavior, with parameters each card fills in:
 | Component | What |
 |---|---|
 | `AiControllerComponent` | Runs a behavior on its object |
-| `NavAgentComponent` | Walks its object along the navmesh. Works without a behavior |
+| `NavAgentComponent` | Walks its object along the navmesh, or flies or swims it. Works without a behavior |
 | `SensesComponent` | Sees, hears and notices damage |
 | `NoticeableComponent` | Can be seen and heard, and is on a side |
 | `PatrolRouteComponent` | The points of a patrol |
@@ -79,7 +81,7 @@ A task is a graph inside the behavior, with parameters each card fills in:
 
 | Crate | Path | What |
 |---|---|---|
-| `npcs_nav` | `nav/` | Walkable tiles built from solid geometry, paths across them, the `.navmesh` file. No engine crate |
+| `npcs_nav` | `nav/` | Walkable tiles built from solid geometry, paths across them and through open space, the `.navmesh` file. No engine crate |
 | `npcs_behavior` | `behavior/` | The `.behavior` file, what a tree decides, and its task graphs |
 | `npcs_api` | `api/` | The contract a plugin implements to move NPCs that do not walk (a vehicle) |
 | `npcs_component` | `component/` | The components, movement, senses, running behaviors, and the navmesh builder |

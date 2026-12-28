@@ -20,10 +20,11 @@ use pulsar_world_registry::queue_component_event;
 
 use super::search::LOOK_AGAIN;
 use super::{
-    ARRIVED, COULD_NOT_REACH, Event, Goal, Going, NavAgentComponent, OnItsWay, Status, is_own,
-    position,
+    ARRIVED, COULD_NOT_REACH, Event, Goal, Going, MoverPath, NavAgentComponent, OnItsWay, Status,
+    is_own, position,
 };
 use crate::navigation::Navigation;
+use crate::open::Movement;
 
 /// How far a goal moves before the way to it is found again, metres.
 const MOVED: f64 = 2.0;
@@ -39,7 +40,8 @@ pub(super) struct Plan {
     goal: DVec3,
     /// It only leads near the goal.
     partial: bool,
-    /// The navmeshes it was found in; 0 for a straight line.
+    /// What it was found in, the navmeshes or open space, as it was then; 0 for
+    /// a straight line.
     level: u64,
 }
 
@@ -49,8 +51,9 @@ pub(super) struct Driver {
     agents: Vec<(Entity, Body)>,
 }
 
-/// Note which agents have a body that is moved for them, this frame.
-pub(super) fn mark(world: &World) -> Vec<Driver> {
+/// Note which agents have a body that is moved for them, this frame, and which
+/// of the others fly or swim.
+pub(super) fn mark(world: &World) -> (Vec<Driver>, Vec<Entity>) {
     let mut claimed = HashSet::new();
     let mut drivers = Vec::new();
     let mut bodies = Vec::new();
@@ -73,14 +76,23 @@ pub(super) fn mark(world: &World) -> Vec<Driver> {
         }
         drivers.push(Driver { mover, agents });
     }
-    for (instance, going) in world.query::<&OnItsWay>() {
-        let is_driven = claimed.contains(&instance);
+    let mut afloat = Vec::new();
+    for (instance, (going, agent)) in world.query::<(&OnItsWay, &NavAgentComponent)>() {
+        let is_claimed = claimed.contains(&instance);
+        let is_afloat = !is_claimed && agent.movement != Movement::Walking;
+        if is_afloat {
+            afloat.push(instance);
+        }
+        let is_driven = is_claimed || is_afloat;
         let mut going = going.0.borrow_mut();
         if going.driven != is_driven {
             going.set_driven(is_driven);
         }
+        if !is_afloat && going.afloat.is_some() {
+            going.set_driven(is_driven);
+        }
     }
-    drivers
+    (drivers, afloat)
 }
 
 impl Going {
@@ -89,6 +101,7 @@ impl Going {
         self.driven = driven;
         (self.route, self.search, self.crossing, self.plan) = (None, None, None, None);
         (self.place, self.before, self.post) = (None, None, None);
+        (self.point, self.afloat) = (None, None);
         self.waits_at = None;
         (self.since, self.stands, self.is_stage) = (LOOK_AGAIN, false, false);
         (self.returning, self.revision) = (false, 0);
@@ -188,9 +201,18 @@ fn order(
     let at = position(world, body.object)?;
     let up = navigation.map_or(DVec3::Y, |navigation| navigation.planets.up(at));
     let near = f64::from(body.reach).max(NEAR);
-    let straight = agent.mover_path == super::MoverPath::Straight;
-    let level = match (straight, navigation) {
-        (false, Some(navigation)) => navigation.level(),
+    let open = || {
+        let navigation = navigation?;
+        let number = navigation.open_at(&agent.body, false, at)?;
+        Some(&navigation.open[number])
+    };
+    let (open, up) = match agent.mover_path {
+        MoverPath::Open => (open(), DVec3::ZERO),
+        _ => (None, up),
+    };
+    let level = match (agent.mover_path, navigation) {
+        (MoverPath::Navmesh, Some(navigation)) => navigation.level(),
+        (MoverPath::Open, _) => open.map_or(0, |open| open.version),
         _ => 0,
     };
     going.since += seconds;
@@ -201,8 +223,25 @@ fn order(
     });
     if is_stale && going.since >= LOOK_AGAIN {
         going.since = 0.0;
-        let found = if straight {
+        let found = if agent.mover_path == MoverPath::Straight {
             Way::new(vec![at, goal]).map(|way| (way, false))
+        } else if agent.mover_path == MoverPath::Open {
+            // It is built around it in a moment.
+            let open = open?;
+            let ground = &open.ground;
+            let [from, to] = [at, goal].map(|at| open.middle(ground.to_space(at)));
+            match open.space.flight(from, to) {
+                Ok(flight) => {
+                    let points = flight.points.iter();
+                    let points = points.map(|&at| ground.to_world(open.foot(at)));
+                    Way::new(points.collect()).map(|way| (way, flight.partial))
+                }
+                Err(why) => {
+                    let why = Status::Failed(why.to_string());
+                    finish(&mut going, instance, why, events);
+                    return None;
+                }
+            }
         } else {
             let route = navigation.map(|navigation| navigation.route(&agent.body, at, goal));
             match route {

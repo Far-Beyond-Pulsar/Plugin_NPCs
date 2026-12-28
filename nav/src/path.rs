@@ -103,7 +103,7 @@ pub enum PathProblem {
 pub(crate) type Opening = (PolygonId, [DVec3; 2], Option<u64>);
 
 #[derive(Clone, Copy, PartialEq)]
-struct Estimate(f64);
+pub(crate) struct Estimate(pub f64);
 
 impl Eq for Estimate {}
 
