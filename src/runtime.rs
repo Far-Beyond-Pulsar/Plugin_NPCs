@@ -1,6 +1,8 @@
 //! What the NPC plugin registers for a game (and the editor): every runtime
 //! contribution, grouped by the engine seam it plugs into.
 
+use std::ops::ControlFlow;
+
 use engine_backend::scene::game_hooks::{
     AssetChangedRegistration, ScriptPhaseRegistration, TickPhaseRegistration,
 };
@@ -82,7 +84,12 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     p.add(TickPhaseRegistration {
         origin: p.origin(),
         name: "npcs.navigation",
-        before_systems: Some(|world, _delta_seconds| navmesh::play(world)),
+        before_systems: Some(|_delta_seconds| {
+            Box::new(|world| {
+                navmesh::play(world);
+                ControlFlow::Break(())
+            })
+        }),
         after_scripts: None,
     });
 
