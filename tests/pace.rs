@@ -51,3 +51,31 @@ fn a_runner_speeds_up_says_its_way_around_the_corner_and_brakes() {
     let end = game.at(runner);
     assert!(end.distance(goal) < 0.5 && speed == 0.0, "{end}");
 }
+
+#[test]
+fn who_follows_an_object_that_goes_away_says_so() {
+    let mut game = Game::new(48.0, &[]);
+    game.field.load();
+    game.settle();
+    // One is on its way when what it follows goes, the other has no way yet.
+    for seconds in [1.0, 0.0] {
+        let (walker, agent) =
+            game.object(DVec3::new(-6.0, 0.0, 0.0), NavAgentComponent::default());
+        let (target, _) = game.object(DVec3::new(6.0, 0.0, 0.0), Course::default());
+        agent::move_to(&mut game.world, agent, Goal::Object(target)).unwrap();
+        for _ in 0..(seconds / FRAME) as usize {
+            agent::drive(&mut game.world, FRAME);
+        }
+        let from = game.at(walker);
+        assert_eq!(from.x > -5.5, seconds > 0.0, "{from}");
+        game.world.despawn(target);
+        for _ in 0..(8.0 / FRAME) as usize {
+            agent::drive(&mut game.world, FRAME);
+        }
+        let status = agent::status(&game.world, agent);
+        assert_eq!(status, Status::Failed("what it follows is gone".into()));
+        let went = game.at(walker).distance(from);
+        assert!(went < 1.0, "it stops: {went} m");
+        game.world.despawn(walker);
+    }
+}

@@ -158,7 +158,7 @@ fn search_due(
         Goal::Object(object) => position(world, object).map(|at| ground.to_space(at)),
     };
     let Some(target) = target else {
-        going.search = None;
+        going.end(Status::Failed("what it follows is gone".into()));
         return None;
     };
     let is_far = ground.is_far(walker.position, target);
