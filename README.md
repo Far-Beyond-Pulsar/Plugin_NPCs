@@ -24,6 +24,8 @@ A task is a graph inside the behavior, with parameters each card fills in:
 - **Ready-made behaviors**: `Wander`, `Patrol`, `Guard`, `Chase`, `Flee` and `ArmedGuard`, in `plugins/NPCs/behaviors/`. Use one as it is, or
   copy it into the project and change it.
 - **An example level** of an NPC that plans, `examples/armed_guard`: a guard with no weapon fetches one, then attacks.
+- **An example level** of a Task Network, `examples/locked_armoury`: the weapon is behind a locked door, and the guard
+  runs out of ammunition.
 - **Watching**: F9 while playing draws, over the nearest NPCs, the way each goes, what it sees and hears, and which part of its
   behavior runs. The editor shows the same for what is selected. Build & Run has it too; the game players get does not.
 - **Watching one think**: *Watch* in the behavior editor lights up the cards one NPC runs, in a level that plays or in a

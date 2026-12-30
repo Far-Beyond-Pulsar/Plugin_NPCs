@@ -53,6 +53,9 @@ pub struct Thoughts {
     pub planning: Vec<String>,
     /// Why it does nothing that comes first.
     pub not_yet: Vec<String>,
+    /// Why its Task Networks took no way that comes before the one they took.
+    #[serde(default)]
+    pub passed_over: Vec<String>,
     /// What it decided since it is looked at ([`look`]): when, by its own
     /// clock, and what.
     pub decided: Vec<(f64, String)>,
@@ -141,11 +144,16 @@ fn thoughts_after(world: &World, instance: Entity, noted: u64) -> Option<Thought
     let tree = runner.tree();
     let cards = tree.cards.iter().enumerate();
     let active = cards.filter(|(card, _)| runner.is_active(*card));
+    // The step of a Task Network says little without what led to it.
+    let active = active.flat_map(|(n, card)| {
+        let way = runner.network_way_of(n).into_iter();
+        [card.id.clone()].into_iter().chain(way.map(str::to_owned))
+    });
     let memory = tree.memory[..tree.own].iter().zip(runner.memory());
     let decided = runner.decisions_after(noted);
     Some(Thoughts {
         noted: runner.noted(),
-        cards: active.map(|(_, card)| card.id.clone()).collect(),
+        cards: active.collect(),
         doing: brain.branch(),
         plans: brain.plans(),
         scores: why::scores(runner),
@@ -166,6 +174,7 @@ fn thoughts_after(world: &World, instance: Entity, noted: u64) -> Option<Thought
             })
             .collect(),
         not_yet: why::not_yet(runner, &object),
+        passed_over: Vec::new(),
         decided: decided
             .map(|it| (it.at, why::say(tree, it, &object)))
             .collect(),
@@ -180,7 +189,18 @@ pub fn look(world: &mut World, id: &str) -> Option<Thoughts> {
     if !world.get::<Brain>(instance)?.is_looked_at {
         world.get_mut::<Brain>(instance)?.is_looked_at = true;
     }
-    thoughts(world, instance)
+    looked_at(world, instance)
+}
+
+/// [`thoughts`], with what is too dear to find for each NPC that is recorded.
+fn looked_at(world: &World, instance: Entity) -> Option<Thoughts> {
+    let mut thoughts = thoughts(world, instance)?;
+    // It searches again to say so.
+    if let Some(runner) = &world.get::<Brain>(instance)?.runner {
+        let object = |bits: u64| name(world, Entity::from_bits(bits));
+        thoughts.passed_over = why::passed_over(runner, &object);
+    }
+    Some(thoughts)
 }
 
 /// The id and name of up to `most` NPCs that run `file`, each as [`look`]
@@ -277,7 +297,7 @@ pub fn debug(world: &mut World, id: &str, asked: &Debugging) -> Option<Thoughts>
             }
         }
     }
-    thoughts(world, instance)
+    looked_at(world, instance)
 }
 
 /// The memory slots `acts` write, and what; nothing for an NPC with no mind.

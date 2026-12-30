@@ -4,12 +4,14 @@
 //! The tree arranges itself. A card's place follows from its order
 //! ([`place`]), and moving a card is changing its order ([`take`]).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use serde_json::Value as Json;
 
 use crate::document::{
-    Behavior, Condition, Does, Effect, GraphKind, Input, Is, Made, Node, TaskGraph,
+    Behavior, Condition, Does, Effect, GraphKind, Input, Is, Made, MemoryValue, Node, Param,
+    TaskGraph,
 };
 use crate::kinds::{self, Holds};
 use crate::library;
@@ -112,6 +114,82 @@ fn is_under(above: &BTreeMap<&str, &str>, card: &str, of: &str) -> bool {
 
 pub fn holds_branches(node: &Node) -> bool {
     kinds::kind(&node.kind).is_some_and(|kind| kind.group == kinds::Group::Order)
+}
+
+// ── Task Networks ───────────────────────────────────────────────────────────
+
+/// The card that leads to `card`.
+pub fn parent<'b>(behavior: &'b Behavior, card: &str) -> Option<(&'b str, &'b Node)> {
+    let mut nodes = behavior.nodes.iter();
+    let (id, node) = nodes.find(|(_, node)| node.children.iter().any(|child| child == card))?;
+    Some((id, node))
+}
+
+/// Whether `card` is a step of a method of a Task Network.
+pub fn is_step(behavior: &Behavior, card: &str) -> bool {
+    parent(behavior, card).is_some_and(|(_, over)| over.kind == kinds::METHOD)
+}
+
+/// The Task of a Task Network that `card` is, or is part of.
+pub fn task_of<'b>(behavior: &'b Behavior, card: &str) -> Option<&'b Node> {
+    let mut at = behavior.nodes.get_key_value(card)?;
+    // No deeper than a step under a method under its Task.
+    for _ in 0..3 {
+        if at.1.kind == kinds::COMPOUND {
+            return Some(at.1);
+        }
+        let (id, _) = parent(behavior, at.0)?;
+        at = behavior.nodes.get_key_value(id)?;
+    }
+    None
+}
+
+/// The memory a card can name: the behavior's, and the parameters of the Task
+/// it is part of.
+fn known_to(behavior: &Behavior, card: &str) -> Option<Vec<MemoryValue>> {
+    let params = &task_of(behavior, card)?.task_params;
+    if params.is_empty() {
+        return None;
+    }
+    let as_memory = |param: &Param| MemoryValue {
+        id: param.id.clone(),
+        name: param.name.clone(),
+        value_type: param.value_type,
+        ..MemoryValue::default()
+    };
+    let params = params.iter().map(as_memory);
+    Some(behavior.memory.iter().cloned().chain(params).collect())
+}
+
+/// `behavior` as `card` sees it, to choose from and to name things by. Not to
+/// be saved.
+pub fn in_scope<'b>(behavior: &'b Behavior, card: &str) -> Cow<'b, Behavior> {
+    match known_to(behavior, card) {
+        None => Cow::Borrowed(behavior),
+        Some(memory) => Cow::Owned(Behavior {
+            memory,
+            ..behavior.clone()
+        }),
+    }
+}
+
+/// The Tasks that a Do card of `behavior` can stand for, as it names them.
+pub fn tasks(behavior: &Behavior) -> impl Iterator<Item = (&String, &Node)> {
+    let nodes = behavior.nodes.iter();
+    nodes.filter(|(_, node)| node.kind == kinds::COMPOUND)
+}
+
+/// A parameter for a Task that has none of its id or its name yet, nor a
+/// memory value of its id.
+pub fn fresh_task_param(behavior: &Behavior, held: &[Param]) -> Param {
+    let in_memory = |id: &str| behavior.memory.iter().any(|value| value.id == id);
+    Param {
+        id: fresh_id("p", |id| {
+            in_memory(id) || held.iter().any(|param| param.id == id)
+        }),
+        name: fresh_id("Value ", |name| held.iter().any(|param| param.name == name)),
+        ..Param::default()
+    }
 }
 
 /// A new card of a kind, or of a task graph of this behavior.
@@ -281,12 +359,43 @@ pub fn kind_title(behavior: &Behavior, node: &Node) -> String {
         let named = named.or_else(|| id.and_then(library::placeholder));
         return named.unwrap_or_else(|| "A task that is gone".into());
     }
+    if let Some(of) = node.of.as_deref().filter(|_| node.kind == kinds::USE) {
+        let known = behavior.nodes.get(of).map(|task| title(behavior, task));
+        let known = known.or_else(|| {
+            let (file, _) = library::split(of)?;
+            Some(format!("a Task of {}", library::stem(file)))
+        });
+        return format!("Do {}", known.as_deref().unwrap_or("a Task that is gone"));
+    }
     kinds::kind(&node.kind).map_or_else(|| node.kind.clone(), |kind| kind.title.to_owned())
 }
 
-/// A card's lines: when it runs, what it does with its real values, its
-/// limits, and what goes on beside it.
-pub fn lines(behavior: &Behavior, node: &Node) -> Vec<String> {
+/// The lines of the card `id`: when it runs, what it does with its real
+/// values, its limits, and what goes on beside it.
+pub fn lines(behavior: &Behavior, id: &str) -> Vec<String> {
+    let Some(node) = behavior.nodes.get(id) else {
+        return Vec::new();
+    };
+    let of = node.of.as_ref().and_then(|of| behavior.nodes.get(of));
+    let of = of.filter(|_| node.kind == kinds::USE);
+    let is_step = is_step(behavior, id);
+    let scoped;
+    let behavior = match known_to(behavior, id) {
+        None => behavior,
+        Some(memory) => {
+            // What the words below need of it.
+            let tasks = behavior.tasks.iter().map(|task| TaskGraph {
+                graph: Json::Null,
+                ..task.clone()
+            });
+            scoped = Behavior {
+                memory,
+                tasks: tasks.collect(),
+                ..Behavior::default()
+            };
+            &scoped
+        }
+    };
     let mut lines: Vec<String> = node
         .conditions
         .iter()
@@ -294,8 +403,10 @@ pub fn lines(behavior: &Behavior, node: &Node) -> Vec<String> {
         .collect();
     if node.kind == kinds::GRAPH {
         if let Some(task) = node.task.as_deref().and_then(|id| behavior.task(id)) {
-            lines.extend(params_text(behavior, task, &node.params));
+            lines.extend(params_text(behavior, &task.params, &node.params));
         }
+    } else if let Some(task) = of {
+        lines.extend(params_text(behavior, &task.task_params, &node.params));
     } else if let Some(kind) = kinds::kind(&node.kind).filter(|kind| !kind.line.is_empty()) {
         let mut line = kind.line.to_owned();
         for field in kind.fields {
@@ -325,11 +436,13 @@ pub fn lines(behavior: &Behavior, node: &Node) -> Vec<String> {
             .iter()
             .map(|effect| effect_text(behavior, effect))
             .collect();
-        lines.push(format!(
-            "then {}, costs {}",
-            effects.join(" and "),
-            action.cost
-        ));
+        let effects = effects.join(" and ");
+        // A Task Network goes by the order of its methods, not by cost.
+        if !is_step {
+            lines.push(format!("then {effects}, costs {}", action.cost));
+        } else if !effects.is_empty() {
+            lines.push(format!("then {effects}"));
+        }
     }
     if let Some(score) = &node.score {
         let value = input_text(behavior, &score.value);
@@ -372,10 +485,10 @@ pub fn lines(behavior: &Behavior, node: &Node) -> Vec<String> {
 
 fn params_text(
     behavior: &Behavior,
-    task: &TaskGraph,
+    params: &[Param],
     given: &BTreeMap<String, Input>,
 ) -> Option<String> {
-    let params = task.params.iter().map(|param| {
+    let params = params.iter().map(|param| {
         let value = given
             .get(&param.id)
             .cloned()
@@ -599,7 +712,7 @@ mod tests {
     fn a_card_says_what_it_does() {
         let behavior = behavior();
         assert_eq!(
-            lines(&behavior, &behavior.nodes["b"]),
+            lines(&behavior, "b"),
             [
                 "if Target is set",
                 "to Target, within 2.5 m, run",
@@ -627,5 +740,38 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_card_of_a_task_can_name_its_parameters() {
+        let behavior: Behavior = serde_json::from_value(json!({
+            "version": 1, "root": "n",
+            "memory": [{"id": "m1", "name": "Weapon", "type": "object"}, {"id": "p2", "name": "Odd", "type": "text"}],
+            "nodes": {
+                "n": {"kind": "network", "children": ["t", "r"]},
+                "t": {"kind": "compound", "name": "Fetch", "children": ["m"]},
+                "m": {"kind": "method", "children": ["u"]},
+                "u": {"kind": "use", "of": "r", "params": {"p1": {"memory": "m1"}}},
+                "r": {"kind": "compound", "name": "Reach", "children": ["w"],
+                      "task_params": [{"id": "p1", "name": "Thing", "type": "object"}]},
+                "w": {"kind": "method", "children": ["go"], "conditions": [{"value": "p1", "is": "set"}]},
+                "go": {"kind": "move_to", "settings": {"to": {"memory": "p1"}, "within": 1.0, "speed": "run"},
+                       "action": {"cost": 1, "effects": [{"value": "p1", "do": "clear"}]}}
+            }
+        }))
+        .unwrap();
+        assert_eq!(lines(&behavior, "w"), ["if Thing is set"]);
+        assert_eq!(
+            lines(&behavior, "go"),
+            ["to Thing, within 1 m, run", "then Thing is not set"]
+        );
+        assert_eq!(lines(&behavior, "u"), ["Thing: Weapon"]);
+        assert_eq!(kind_title(&behavior, &behavior.nodes["u"]), "Do Reach");
+        assert_eq!(in_scope(&behavior, "go").memory.len(), 3);
+        assert_eq!(in_scope(&behavior, "u").memory.len(), 2);
+        assert!(is_step(&behavior, "u") && !is_step(&behavior, "w"));
+        let held = &behavior.nodes["r"].task_params;
+        // `p2` is a memory value.
+        assert_eq!(fresh_task_param(&behavior, held).id, "p3");
     }
 }
