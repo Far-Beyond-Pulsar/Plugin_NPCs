@@ -6,6 +6,7 @@
 #![allow(dead_code)]
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -28,6 +29,8 @@ pub struct Field {
     now: Mutex<(Option<Vec<(DVec3, f64)>>, ChangeLog)>,
     /// Blocks 3 m high: their corners.
     walls: Vec<[f64; 4]>,
+    /// The next job that asks for the ground panics.
+    pub breaks: AtomicBool,
 }
 
 impl Field {
@@ -53,6 +56,9 @@ impl SolidSource for Field {
         let Some(holes) = self.now.lock().unwrap().0.clone() else {
             return Footing::Loading;
         };
+        if !area.is_empty() && self.breaks.swap(false, Ordering::Relaxed) {
+            panic!("the ground breaks");
+        }
         for (column, [x, z]) in area.centres() {
             let depth = |(at, radius): &(DVec3, f64)| {
                 let aside = (x - at.x).hypot(z - at.z);
