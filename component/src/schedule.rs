@@ -176,6 +176,22 @@ const MOST_MINUTES: f32 = 1e6;
 /// As many as [`DayClockComponent::day`] can count.
 const MOST_HOURS: f64 = u32::MAX as f64 * 24.0;
 
+/// The hour of the level's clock (`pulsar_air::clock`).
+pub fn hour(world: &World) -> Option<f32> {
+    let mut clocks = attachments::enabled_components::<DayClockComponent>(world);
+    clocks.next().map(|(_, _, clock)| clock.hour)
+}
+
+/// Set the level's clock, as its Set Hour does.
+pub fn set_level_hour(world: &mut World, hour: f32) {
+    let held = attachments::enabled_components::<DayClockComponent>(world)
+        .map(|(instance, ..)| instance)
+        .next();
+    if let Some(mut clock) = held.and_then(|held| world.get_mut::<DayClockComponent>(held)) {
+        clock.put(f64::from(hour));
+    }
+}
+
 /// The newest time that another server told of, beside the world: it may come
 /// before anything here asks for a clock.
 #[derive(Default)]
@@ -228,10 +244,7 @@ impl DayClockComponent {
         let mut clock = world
             .get_mut::<DayClockComponent>(entity)
             .ok_or("it is not a day clock")?;
-        // Also one that did not go yet is set, and not only different.
-        clock.notice();
-        clock.hour = hour.rem_euclid(24.0) as f32;
-        clock.notice();
+        clock.put(hour);
         Ok(())
     }
 
@@ -254,6 +267,14 @@ impl DayClockComponent {
 }
 
 impl DayClockComponent {
+    /// Make it `hour` of the day.
+    fn put(&mut self, hour: f64) {
+        // Also one that did not go yet is set, and not only different.
+        self.notice();
+        self.hour = hour.rem_euclid(24.0) as f32;
+        self.notice();
+    }
+
     /// The time now. What someone set since the clock last went is noticed.
     fn notice(&mut self) -> Time {
         let shows = |time: &Time| {
