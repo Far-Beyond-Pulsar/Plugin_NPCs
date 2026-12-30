@@ -26,6 +26,8 @@ rust-i18n = { workspace = true, optional = true }
 plugin_editor_api = { workspace = true, optional = true }
 # The plugin gate and the builder its registrations go through.
 pulsar_plugins = { workspace = true }
+# The clock that the sun may follow (`pulsar_air::clock`).
+pulsar_air = { workspace = true }
 # The behaviors that come with the plugin (`files.rs`).
 engine_fs = { workspace = true }
 # The plugin's crates.
