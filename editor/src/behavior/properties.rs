@@ -1,6 +1,7 @@
 //! Properties of the selected card or memory value.
 
 mod cases;
+mod network;
 mod plan;
 mod task;
 
@@ -11,7 +12,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use npcs_behavior::document::{
     Behavior, Condition, FilledBy, FromMemory, GraphKind, Input, Is, Meanwhile, NEAREST,
-    NEAREST_WITHIN, Node, OnChange, SENSES, TaskGraph, ValueType,
+    NEAREST_WITHIN, Node, OnChange, Param, SENSES, TaskGraph, ValueType,
 };
 use npcs_behavior::edit;
 use npcs_behavior::kinds::{self, GRAPH, Holds};
@@ -442,6 +443,7 @@ impl PropertiesPanel {
     ) -> AnyElement {
         let node = &behavior.nodes[id];
         let kind = kinds::kind(&node.kind);
+        let part = network::Part::of(behavior, id);
         let theme = cx.theme().clone();
         let name: Write = {
             let id = id.to_owned();
@@ -537,7 +539,7 @@ impl PropertiesPanel {
                 id,
                 "params",
                 behavior,
-                task,
+                &task.params,
                 &node.params,
                 |node| Some(&mut node.params),
                 window,
@@ -547,6 +549,17 @@ impl PropertiesPanel {
             }
         }
         panel = panel.when(any, |panel| panel.child(settings));
+        if node.kind == kinds::USE {
+            panel = panel.child(self.stands_for(id, node, behavior, window, cx));
+        }
+        if node.kind == kinds::NETWORK
+            && let Some(editor) = self.editor.upgrade()
+        {
+            panel = panel.children(self.try_network(id, &editor, window, cx));
+        }
+        if node.kind == kinds::COMPOUND {
+            panel = panel.child(self.task_params(id, node, window, cx));
+        }
 
         if node.kind == kinds::PLAN {
             panel = panel.child(self.goals(id, node, behavior, window, cx));
@@ -555,18 +568,32 @@ impl PropertiesPanel {
                 panel = panel.children(self.try_it(id, &editor, window, cx));
             }
         }
-        panel = panel.child(self.breakpoint(id, cx));
+        if part.runs() {
+            panel = panel.child(self.breakpoint(id, cx));
+        }
         if is_scored(behavior, id) {
             panel = panel.child(self.score(id, node, behavior, window, cx));
         }
         if plan::is_action(behavior, id) {
             panel = panel.child(self.action(id, node, behavior, window, cx));
         }
-        panel
-            .child(self.conditions(id, node, behavior, window, cx))
-            .child(self.limits(id, node, behavior, window, cx))
-            .children(self.meanwhile(id, node, behavior, window, cx))
-            .into_any_element()
+        if part == network::Part::Step {
+            let title = t!("Npcs.Behavior.Plan.Effects").to_string();
+            let effects = section(title, cx);
+            panel = panel.child(self.effects(effects, id, node, behavior, true, window, cx));
+        }
+        // What a card cannot have is shown where a file gives it some, so that
+        // it can be taken away.
+        if part.has_conditions() || !node.conditions.is_empty() {
+            panel = panel.child(self.conditions(id, node, behavior, part, window, cx));
+        }
+        if part.runs() || !node.limits.is_none() {
+            panel = panel.child(self.limits(id, node, behavior, part, window, cx));
+        }
+        if part.runs() || !node.meanwhile.is_empty() {
+            panel = panel.children(self.meanwhile(id, node, behavior, window, cx));
+        }
+        panel.into_any_element()
     }
 
     /// The switch that holds a watched NPC before this card.
@@ -639,21 +666,21 @@ impl PropertiesPanel {
         editor.map_or_else(String::new, |editor| editor.read(cx).own())
     }
 
-    /// The parameters a card gives a task graph.
+    /// The parameters a card gives a task graph or a Task.
     #[expect(clippy::too_many_arguments)]
     fn params(
         &mut self,
         card: &str,
         field: &str,
         behavior: &Behavior,
-        task: &TaskGraph,
+        wanted: &[Param],
         given: &BTreeMap<String, Input>,
         params: impl Fn(&mut Node) -> Option<&mut BTreeMap<String, Input>> + Clone + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<(String, AnyElement)> {
         let mut rows = Vec::new();
-        for param in &task.params {
+        for param in wanted {
             let (params, id) = (params.clone(), param.id.clone());
             let set: Set = Rc::new(move |node, input| {
                 let Some(params) = params(node) else { return };
@@ -686,6 +713,7 @@ impl PropertiesPanel {
         id: &str,
         node: &Node,
         behavior: &Behavior,
+        part: network::Part,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -815,7 +843,7 @@ impl PropertiesPanel {
                     id,
                     &format!("{field}/params"),
                     behavior,
-                    task,
+                    &task.params,
                     &condition.params,
                     params,
                     window,
@@ -824,8 +852,10 @@ impl PropertiesPanel {
                     row = row.child(line(label, control, cx));
                 }
             }
-            // A graph is asked when the card is reached, and not after.
-            if condition.graph.is_none() {
+            // A graph is asked when the card is reached, and not after. Inside a
+            // Task Network the planner watches what it needs.
+            let watched = !part.is_planned() || condition.on_change != OnChange::Nothing;
+            if condition.graph.is_none() && watched {
                 let changes = [
                     OnChange::Nothing,
                     OnChange::Stop,
@@ -889,6 +919,7 @@ impl PropertiesPanel {
         id: &str,
         node: &Node,
         behavior: &Behavior,
+        part: network::Part,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -927,6 +958,9 @@ impl PropertiesPanel {
                 |node, value| node.weight = value,
             ));
         }
+        // The planner decides what the end of a step means.
+        let planned = part.is_planned();
+        numbers.retain(|(field, _, now, _)| !planned || *field != "repeat" || now.is_some());
         for (field, label, now, put) in numbers {
             let card = id.to_owned();
             let write: Write = Rc::new(move |editor, text, cx| {
@@ -959,6 +993,9 @@ impl PropertiesPanel {
             ),
         ];
         for (field, label, on, turn) in switches {
+            if planned && !on {
+                continue;
+            }
             let card = id.to_owned();
             let switch = self.switch(format!("{id}/{field}"), on, move |editor, on, cx| {
                 editor.edit_card("Edit limits", &card, field, cx, |node| turn(node, on))
@@ -1058,7 +1095,7 @@ impl PropertiesPanel {
                     id,
                     &format!("{field}/params"),
                     behavior,
-                    task,
+                    &task.params,
                     &beside.params,
                     params,
                     window,
@@ -1244,6 +1281,16 @@ impl PropertiesPanel {
                 behavior.memory.retain(|value| value.id != id)
             });
         });
+        if value.filled_by.is_none() && !value.per_npc {
+            let owned = id.to_owned();
+            let outside = self.switch(key("outside"), value.from_outside, move |editor, on, cx| {
+                editor.edit_memory("Edit memory value", &owned, "outside", cx, |value| {
+                    value.from_outside = on
+                })
+            });
+            let label = t!("Npcs.Behavior.FromOutside").to_string();
+            panel = panel.child(line(label, outside, cx));
+        }
         panel
             .children(held_now)
             .child(line(t!("Npcs.Behavior.OnEachNpc").to_string(), per_npc, cx))
@@ -1356,7 +1403,10 @@ impl Render for PropertiesPanel {
                 )
                 .child(self.tests(&behavior, &editor, window, cx))
                 .into_any_element(),
-            Selected::Card(id) => self.card(id, &behavior, &problems, window, cx),
+            Selected::Card(id) => {
+                let behavior = edit::in_scope(&behavior, id);
+                self.card(id, &behavior, &problems, window, cx)
+            }
             Selected::Memory(id) => self.memory(id, &behavior, window, cx),
             Selected::Task(id) => self.task(id, &behavior, &problems, window, cx),
             Selected::Step { node, .. } => self.step(node, &editor, &problems, window, cx),

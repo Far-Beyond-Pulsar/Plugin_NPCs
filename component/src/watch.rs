@@ -53,6 +53,9 @@ pub struct Thoughts {
     pub planning: Vec<String>,
     /// Why it does nothing that comes first.
     pub not_yet: Vec<String>,
+    /// Why its Task Networks took no way that comes before the one they took.
+    #[serde(default)]
+    pub passed_over: Vec<String>,
     /// What it decided since it is looked at ([`look`]): when, by its own
     /// clock, and what.
     pub decided: Vec<(f64, String)>,
@@ -166,6 +169,7 @@ fn thoughts_after(world: &World, instance: Entity, noted: u64) -> Option<Thought
             })
             .collect(),
         not_yet: why::not_yet(runner, &object),
+        passed_over: Vec::new(),
         decided: decided
             .map(|it| (it.at, why::say(tree, it, &object)))
             .collect(),
@@ -180,7 +184,13 @@ pub fn look(world: &mut World, id: &str) -> Option<Thoughts> {
     if !world.get::<Brain>(instance)?.is_looked_at {
         world.get_mut::<Brain>(instance)?.is_looked_at = true;
     }
-    thoughts(world, instance)
+    let mut thoughts = thoughts(world, instance)?;
+    // It searches again to say so, so not for each one that is recorded.
+    if let Some(runner) = &world.get::<Brain>(instance)?.runner {
+        let object = |bits: u64| name(world, Entity::from_bits(bits));
+        thoughts.passed_over = why::passed_over(runner, &object);
+    }
+    Some(thoughts)
 }
 
 /// The id and name of up to `most` NPCs that run `file`, each as [`look`]

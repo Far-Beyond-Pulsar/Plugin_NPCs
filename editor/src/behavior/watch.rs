@@ -429,6 +429,10 @@ impl BehaviorEditor {
                 .when(!not_yet.is_empty(), |list| {
                     list.child(div().text_xs().text_color(muted).child(not_yet))
                 })
+                .children(
+                    (thoughts.passed_over.iter())
+                        .map(|way| div().text_xs().text_color(muted).child(way.clone())),
+                )
                 .children(decided)
                 .children(
                     thoughts

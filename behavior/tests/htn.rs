@@ -412,6 +412,45 @@ fn a_network_with_nothing_that_fits_says_so() {
     assert_eq!(*found, Err(NoPlan::NoWay));
 }
 
+#[test]
+fn what_nothing_changes_and_a_task_that_only_leads_to_itself_are_told() {
+    let told = |file: &Json| {
+        let (spec, problems) = compile(file.clone(), None);
+        assert!(spec.is_some(), "{problems:?}");
+        let told = problems
+            .into_iter()
+            .map(|it| (it.node.unwrap(), it.message));
+        told.collect::<Vec<_>>()
+    };
+    let mut file = guard();
+    let first = told(&file);
+    // A script sets these; `raised`, `armed` and the way to the armoury are
+    // changed by steps.
+    let names: Vec<bool> = ["has_key", "hall_open"]
+        .iter()
+        .map(|name| first.iter().any(|(_, message)| message.contains(name)))
+        .collect();
+    assert!(
+        !first
+            .iter()
+            .any(|(_, message)| message.contains("leads back"))
+    );
+    assert_eq!(names, [true, false], "{first:?}");
+    for value in file["memory"].as_array_mut().unwrap() {
+        if value["id"] == "has_key" {
+            value["from_outside"] = json!(true);
+        }
+    }
+    assert_eq!(told(&file), []);
+
+    // Nothing is changed by looking around, so it would go round for ever.
+    file["nodes"]["m_patrol"]["children"] = json!(["s_look", "u_again"]);
+    file["nodes"]["u_again"] = json!({ "kind": "use", "of": "t_guard" });
+    let again = told(&file);
+    assert_eq!(again.len(), 1, "{again:?}");
+    assert!(again[0].0 == "u_again" && again[0].1.contains("leads back"));
+}
+
 // ── Running ─────────────────────────────────────────────────────────────────
 
 /// Starts everything it is asked to and writes it down: a walk as `to` and
@@ -643,4 +682,40 @@ fn a_case_says_which_steps_are_planned() {
         "cards": ["s_thing"],
         "plan": ["s_thing", "s_pick", "s_to_target", "s_warn", "s_fire"] }]);
     assert_eq!(cases::run("main", &load(file), &|_| None), Ok(()));
+}
+
+#[test]
+fn whoever_watches_is_told_why_each_higher_way_was_passed_over() {
+    let mut npc = Npc::alarmed();
+    npc.put("armed", Value::YesNo(true));
+    npc.put("ammo", Value::Integer(0));
+    npc.go(0.0);
+    let told = |npc: &Npc| why::passed_over(&npc.runner, &|bits| bits.to_string());
+    assert_eq!(told(&npc), ["Attack, Shoot: needs ammo > 0"]);
+
+    // With no way to anything, every way has a reason.
+    let mut file = guard();
+    file["nodes"]["t_guard"]["children"] = json!(["m_fight"]);
+    file["nodes"]["m_hold"]["children"] = json!(["u_nothing"]);
+    file["nodes"]["u_nothing"] = json!({ "kind": "use", "of": "t_nothing" });
+    file["nodes"]["t_nothing"] = task("Nothing", &[]);
+    let nodes = &mut file["nodes"]["network"]["children"];
+    nodes.as_array_mut().unwrap().push(json!("t_nothing"));
+    let mut npc = Npc::of(file);
+    npc.put("target", Value::Object(9));
+    npc.put("armoury_open", Value::YesNo(false));
+    npc.put("hall_open", Value::YesNo(false));
+    npc.go(0.0);
+    let expected = [
+        "Attack, Shoot: needs armed is yes",
+        "Attack, Reload: needs armed is yes",
+        "Attack, Fetch one: needs weapon is set",
+        "Reach, Walk there: needs hall_open is yes",
+        "Reach, Unlock first: needs has_key is yes",
+        "Attack, Hold: it needs a Task that has no method",
+    ];
+    let told = told(&npc);
+    for line in expected {
+        assert!(told.iter().any(|told| told == line), "{line}: {told:?}");
+    }
 }
