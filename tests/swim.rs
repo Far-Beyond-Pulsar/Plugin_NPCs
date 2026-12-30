@@ -155,3 +155,69 @@ fn a_shoal_crosses_the_ridge_both_ways() {
     }
     assert!(nearest > 1.3, "{nearest}");
 }
+
+/// Seconds that a fish takes from the west to the east of a bowl, in a current
+/// along x, and the furthest that it is off the line.
+fn crosses(flow: DVec3, moves: bool) -> (f64, f64, Status) {
+    let mut game = Game::without_navmesh();
+    game.field.load();
+    game.field.dig(DVec3::ZERO, 20.0);
+    Lake::river(&mut game.world, -0.5, moves, flow);
+    let (object, agent) = game.object(DVec3::new(-10.0, -8.0, 0.0), fish());
+    // Until there is water to swim in.
+    for _ in 0..60 {
+        game.frame();
+    }
+    let start = game.at(object);
+    assert!(
+        start.distance(DVec3::new(-10.0, -8.0, 0.0)) < 0.1,
+        "{start}"
+    );
+    send(&mut game, agent, DVec3::new(10.0, -8.0, 0.0));
+    let (mut frames, mut off) = (0, 0.0_f64);
+    let status = until_there(&mut game, agent, 30.0, |game| {
+        frames += 1;
+        off = off.max(game.at(object).z.abs());
+    });
+    if status == Status::Arrived {
+        // It holds its place.
+        let end = game.at(object);
+        for _ in 0..90 {
+            game.frame();
+        }
+        let now = game.at(object);
+        assert!(now.distance(end) < 0.3, "{end} to {now}");
+    }
+    (f64::from(frames) * f64::from(FRAME), off, status)
+}
+
+#[test]
+fn a_current_carries_it() {
+    let (still, _, status) = crosses(DVec3::ZERO, false);
+    assert_eq!(status, Status::Arrived);
+    for moves in [false, true] {
+        // It swims at 3 m/s.
+        let (down, _, status) = crosses(DVec3::X, moves);
+        assert_eq!(status, Status::Arrived);
+        let (up, _, status) = crosses(DVec3::NEG_X, moves);
+        assert_eq!(status, Status::Arrived);
+        let (_, off, status) = crosses(DVec3::Z * 1.5, moves);
+        assert_eq!(status, Status::Arrived);
+        assert!(down < still * 0.85, "{down} down, {still} without");
+        assert!(up > still * 1.3, "{up} up, {still} without");
+        assert!(off < 0.3, "{off} m off its way");
+    }
+}
+
+#[test]
+fn a_current_that_is_too_strong_takes_it_along() {
+    let mut game = Game::without_navmesh();
+    game.field.load();
+    game.field.dig(DVec3::ZERO, 20.0);
+    Lake::river(&mut game.world, -0.5, false, DVec3::NEG_X * 4.0);
+    let (object, agent) = game.object(DVec3::new(0.0, -8.0, 0.0), fish());
+    send(&mut game, agent, DVec3::new(10.0, -8.0, 0.0));
+    let status = until_there(&mut game, agent, 30.0, |_| {});
+    assert_eq!(status, Status::Failed("the current is too strong".into()));
+    assert!(game.at(object).x < -5.0, "{}", game.at(object));
+}

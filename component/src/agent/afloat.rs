@@ -7,6 +7,7 @@
 use atomic_refcell::AtomicRefMut;
 use glam::{DQuat, DVec3};
 use npcs_nav::TileKey;
+use npcs_nav::current;
 use npcs_nav::follow::Way;
 use npcs_nav::open::{Flock, Flyer};
 use pulsar_events::gamma::DynValue;
@@ -107,6 +108,8 @@ struct Floater<'w> {
     /// How far under the surface its middle is to come up to at most, below
     /// where it is.
     sinks: f64,
+    /// How what it swims in flows, in space.
+    flow: DVec3,
     then: Placement,
     moved: Option<TransformValue>,
     event: Option<Event>,
@@ -196,6 +199,7 @@ impl<'w> Floater<'w> {
                 .max(0.05)
                 .into(),
             sinks: 0.0,
+            flow: DVec3::ZERO,
             then: Placement::IDENTITY,
             moved: None,
             event: None,
@@ -398,7 +402,7 @@ impl<'w> Floater<'w> {
         }
         let ahead = grid.between(at, aim.next, (1.0 / to.max(1e-9)).min(1.0));
         let way = (ahead - at).normalize_or_zero();
-        let wanted = way * most.max(LEAST).min(speed);
+        let wanted = way * most.max(LEAST).min(self.pace(way));
         // Not into what nobody has looked at yet.
         let soon = at + way * (wanted.length() * 0.5 + radius).min(to);
         if space.is_open(soon).is_none() {
@@ -420,6 +424,14 @@ impl<'w> Floater<'w> {
             }
         }
         wanted
+    }
+
+    /// How fast it gets along `way` at its speed.
+    fn pace(&self, way: DVec3) -> f64 {
+        if self.flow == DVec3::ZERO {
+            return self.speed;
+        }
+        current::pace(way, self.speed, self.flow).max(LEAST)
     }
 
     /// Go a frame on.
@@ -476,8 +488,10 @@ impl<'w> Floater<'w> {
         let known = |going: &Going| going.afloat.as_ref().map(|known| known.velocity);
         let before = known(&self.going).unwrap_or_default();
         let (mut chosen, mut shove) = (wanted, DVec3::ZERO);
+        let speed = self.speed.max(LEAST);
+        let fastest = speed + self.flow.length();
         if self.agent.avoids_others {
-            let most = self.speed.max(LEAST);
+            let most = fastest;
             let walls = || {
                 let [up, x, z] = ground.grid.frame(self.at);
                 let far = most.max(before.length());
@@ -489,6 +503,9 @@ impl<'w> Floater<'w> {
             let steered = everyone.steer(who, turn * wanted, most, walls);
             chosen = turn.inverse() * steered;
             shove = turn.inverse() * everyone.shove(who);
+        }
+        if self.flow != DVec3::ZERO {
+            chosen = current::carried(chosen, speed, self.flow);
         }
         let most = f64::from(self.agent.acceleration.max(0.1)) * seconds;
         let mut velocity = before + (chosen - before).clamp_length_max(most);
@@ -511,9 +528,13 @@ impl<'w> Floater<'w> {
         if self.at.distance(from + step) > 1e-6 {
             // As fast as that took it: along a wall there is less of it left.
             velocity = (self.at - from) / seconds - shove;
-            velocity = velocity.clamp_length_max(self.speed);
+            velocity = velocity.clamp_length_max(self.speed + self.flow.length());
         }
-        let went = (self.at - from).length() / seconds;
+        let mut went = (self.at - from).length() / seconds;
+        if self.flow != DVec3::ZERO {
+            // To be carried off is not to get on.
+            went = (self.at - from).dot(wanted.normalize_or_zero()) / seconds;
+        }
         self.patience(who, everyone, wanted, went, is_waiting, seconds);
         self.put(open, velocity, wanted != DVec3::ZERO, seconds);
     }
@@ -550,7 +571,12 @@ impl<'w> Floater<'w> {
             going.stuck + seconds as f32 * (GIVE_UP / GIVE_UP_IN_A_CROWD)
         };
         if going.stuck > GIVE_UP {
-            self.end(Status::Failed("something is in the way".into()));
+            let why = if self.flow.length() >= self.speed.max(LEAST) {
+                "the current is too strong"
+            } else {
+                "something is in the way"
+            };
+            self.end(Status::Failed(why.into()));
         }
     }
 
@@ -559,7 +585,9 @@ impl<'w> Floater<'w> {
         let ground = &open.ground;
         let most = self.agent.turn_rate.max(0.0) * seconds as f32;
         let up = ground.up(self.at);
-        let facing = match velocity.reject_from_normalized(up) {
+        // It swims against a current that it is held by.
+        let swims = velocity - self.flow;
+        let facing = match swims.reject_from_normalized(up) {
             way if turns && way.length() > 0.05 => way,
             _ => DVec3::ZERO,
         };
@@ -572,8 +600,8 @@ impl<'w> Floater<'w> {
             None => DQuat::IDENTITY,
         };
         let before = nose(&self.pose, turn(&self.then), up);
-        let climb = if turns && velocity.length() > 0.1 {
-            velocity
+        let climb = if turns && swims.length() > 0.1 {
+            swims
                 .normalize()
                 .dot(up)
                 .clamp(-1.0, 1.0)
@@ -654,8 +682,8 @@ fn find_ways(floaters: &mut [Floater]) {
     });
 }
 
-/// See how far each that swims has to come down to be under the surface, which
-/// may have sunk since its open space was looked at.
+/// See how what each swims in flows, and how far it has to come down to be under
+/// a surface that may have sunk since its open space was looked at.
 fn keep_wet(world: &World, floaters: &mut [Floater]) {
     let swims = |one: &&mut Floater| one.open.is_some_and(|open| open.kind.swims);
     let mut swimmers: Vec<&mut Floater> = floaters.iter_mut().filter(swims).collect();
@@ -663,7 +691,8 @@ fn keep_wet(world: &World, floaters: &mut [Floater]) {
         return;
     }
     let liquids = Liquids::of(world);
-    if liquids.live.is_empty() {
+    let is_live = !liquids.live.is_empty();
+    if !is_live && liquids.still.iter().all(|pool| pool.flow == DVec3::ZERO) {
         return;
     }
     let to_world = |one: &&mut Floater| {
@@ -675,7 +704,15 @@ fn keep_wet(world: &World, floaters: &mut [Floater]) {
     liquids.read(&points, &mut wet);
     for (one, wet) in swimmers.iter_mut().zip(wet) {
         let half = one.open.map_or(0.0, Open::half);
-        one.sinks = wet.map_or(0.0, |wet| (half - wet.depth).max(0.0));
+        if let Some(wet) = wet.filter(|_| is_live) {
+            one.sinks = (half - wet.depth).max(0.0);
+        }
+        let flow = wet.filter(|wet| wet.depth > 0.0 && wet.flow.is_finite());
+        let flow = flow.map_or(DVec3::ZERO, |wet| wet.flow);
+        one.flow = match one.open.map(|open| &open.ground) {
+            Some(ground) if ground.planet.is_some() => ground.at.rotation.inverse() * flow,
+            _ => flow,
+        };
     }
 }
 

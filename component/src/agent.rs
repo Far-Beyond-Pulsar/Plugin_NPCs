@@ -15,6 +15,7 @@ use engine_class_derive::{engine_class, world_component};
 use glam::{DVec2, DVec3, Vec3};
 use npcs_nav::avoid::{Mover, patience};
 use npcs_nav::crowd::{Ask, Crowd, OnBall, One, Steered};
+use npcs_nav::current;
 use npcs_nav::tile::SWUM;
 use npcs_nav::walk::{Onward, Route, WALL};
 use npcs_nav::water::FLOATS;
@@ -76,6 +77,8 @@ const TOLD: f64 = 4.0;
 const WAVES: f64 = 1.0;
 const SINKS: f64 = 4.0;
 const DRAINED: f64 = 100.0;
+/// The slowest it goes on its way, m/s, unless its speed is less.
+const SLOWEST: f64 = 0.3;
 /// Agents that one core takes at a time.
 const TOGETHER: usize = 256;
 
@@ -618,6 +621,8 @@ struct Walker<'w> {
     changed: Option<bool>,
     /// It is higher or lower in the water than it was.
     bobs: bool,
+    /// How the water that it swims in flows, along the ground's x and z.
+    flow: DVec2,
 }
 
 /// What to do to an object.
@@ -1027,6 +1032,7 @@ impl<'w> Walker<'w> {
             height,
             changed: None,
             bobs: false,
+            flow: DVec2::ZERO,
         }
     }
 
@@ -1117,8 +1123,8 @@ fn is_swum(mesh: &Navmesh, at: Place) -> bool {
 }
 
 /// Have those who swim as deep in the water as they float, wherever its
-/// surface is by now, and those who come out of it on the ground. Characters
-/// see to that themselves.
+/// surface is by now, and those who come out of it on the ground, and see how it
+/// flows. Physics does both for characters.
 fn float(world: &World, walkers: &mut [Vec<Walker>]) {
     let is_afloat = |walker: &&mut Walker| {
         let going = &*walker.going;
@@ -1142,6 +1148,15 @@ fn float(world: &World, walkers: &mut [Vec<Walker>]) {
     let mut wet = vec![None; points.len()];
     Liquids::of(world).read(&points, &mut wet);
     for (walker, wet) in all.into_iter().zip(wet) {
+        let swims = walker.going.swims;
+        if let Some(wet) = wet.filter(|wet| swims && wet.depth > 0.0 && wet.flow.is_finite()) {
+            let ground = walker.ground;
+            let flow = match ground.planet {
+                Some(_) => ground.at.rotation.inverse() * wet.flow,
+                None => wet.flow,
+            };
+            walker.flow = ground.along(walker.position, flow);
+        }
         let going = &mut *walker.going;
         let over = wet.filter(|_| going.swims).map_or(0.0, |wet| {
             (wet.depth - walker.height * FLOATS).clamp(-WAVES, WAVES)
@@ -1153,6 +1168,14 @@ fn float(world: &World, walkers: &mut [Vec<Walker>]) {
             going.bob += off.clamp(-most, most);
         }
     }
+}
+
+/// How fast one that goes at `speed` gets along `way`, of length 1.
+fn pace(way: DVec2, speed: f64, flow: DVec2) -> f64 {
+    if flow == DVec2::ZERO {
+        return speed;
+    }
+    current::pace(upright(way), speed, upright(flow)).max(SLOWEST)
 }
 
 /// Where an object is.
@@ -1378,7 +1401,7 @@ fn step(
                     who,
                     near: everyone.crowd.near(who, walker.speed),
                     wanted,
-                    speed: walker.speed,
+                    speed: walker.speed.max(wanted.length()),
                     slow: going.slow,
                     hold: frame.max(REACT),
                 });
@@ -1549,9 +1572,11 @@ fn aim(
             Onward::Walk { to, left } => {
                 // In time to stand still there, when it is the last point.
                 let brakes = (1.4 * f64::from(walker.agent.acceleration.max(0.1)) * left).sqrt();
-                let slowing = (left / 0.3).min(brakes).clamp(0.3, speed.max(0.3));
-                let slowing = slowing.min(speed);
-                wanted = ground.grid.way(here.point, to).normalize_or_zero() * slowing;
+                let way = ground.grid.way(here.point, to).normalize_or_zero();
+                let fastest = pace(way, speed, walker.flow);
+                let slowing = (left / 0.3).min(brakes);
+                let slowing = slowing.clamp(SLOWEST, fastest.max(SLOWEST)).min(fastest);
+                wanted = way * slowing;
                 // Around a goal others already stand on.
                 let near = left < walker.radius * 3.0 + close;
                 if going.slow >= 1.5 && (near || everyone.joins_others(who, going.aim)) {
@@ -1633,8 +1658,21 @@ fn step_on(
         going.stuck + seconds as f32
     };
     if going.goal.is_some() && going.stuck > GIVE_UP {
-        going.end(Status::Failed("something is in the way".into()));
+        let why = if walker.flow != DVec2::ZERO && walker.flow.length() >= walker.speed {
+            "the current is too strong"
+        } else {
+            "something is in the way"
+        };
+        going.end(Status::Failed(why.into()));
         velocity = DVec2::ZERO;
+    }
+    if walker.flow != DVec2::ZERO {
+        let speed = walker.speed.max(SLOWEST);
+        velocity = flat(current::carried(
+            upright(velocity),
+            speed,
+            upright(walker.flow),
+        ));
     }
     if !going.is_character {
         let most = f64::from(walker.agent.acceleration.max(0.1)) * seconds;
@@ -1666,7 +1704,8 @@ fn step_on(
     let facing = if wanted == DVec2::ZERO {
         DVec3::ZERO
     } else {
-        ground.across(ground.over(here, 0.0), velocity)
+        // It swims against a current that it is held by.
+        ground.across(ground.over(here, 0.0), velocity - walker.flow)
     };
     Act::Place { at, facing }
 }
@@ -1762,4 +1801,8 @@ fn ask_to_walk(world: &mut World, characters: Character, walk: &Walk) {
 
 fn flat(at: DVec3) -> DVec2 {
     DVec2::new(at.x, at.z)
+}
+
+fn upright(way: DVec2) -> DVec3 {
+    DVec3::new(way.x, 0.0, way.y)
 }

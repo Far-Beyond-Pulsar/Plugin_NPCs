@@ -8,9 +8,10 @@
 //! `.navmesh` builds nothing.
 //!
 //! In a playing level the colliders are read once, for what the saved file
-//! lacks, and those that come and go later for open space alone
-//! ([`crate::open`]). After that only the ground is followed: tiles over a hole
-//! that was just dug are built before any others, by a job of their own.
+//! lacks, and those that come and go later, or that a script moves
+//! ([`moving`]), for open space alone ([`crate::open`]). After that only the
+//! ground is followed: tiles over a hole that was just dug are built before any
+//! others, by a job of their own.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -47,6 +48,9 @@ use crate::solids::{self, COLLIDER, Hash};
 use crate::types::InWater;
 use crate::unread::Unread;
 use crate::waters::{self, Near, Waters};
+use moving::Moving;
+
+mod moving;
 
 /// A change waits this long for the next one, so a drag is not built at
 /// every step of it.
@@ -116,6 +120,8 @@ struct Known {
     file: Option<(String, Vec3)>,
     /// `None` while its object shows nothing.
     solid: Option<(Arc<Solid>, u64, DVec3, DVec3)>,
+    /// A script moves it: open space has it and the navmesh does not.
+    is_carried: bool,
 }
 
 impl Known {
@@ -251,6 +257,9 @@ pub struct NavmeshBuilder {
     /// went since it was told.
     open: Tiles,
     touched: Vec<Touched>,
+    moving: Moving,
+    /// Someone flies or swims, or did: what a script moves is read as well.
+    reads_carried: bool,
     /// Components that come and go in a playing level.
     arrivals: Option<ChangeCursor>,
     /// The colliders that came since it began.
@@ -444,6 +453,7 @@ impl NavmeshBuilder {
         // or water that changes, or that comes as people walk on it. A level that was
         // never saved with its tiles has them built here.
         let is_open = playing && tiles::is_needed(world);
+        self.reads_carried = playing && (is_open || self.reads_carried);
         self.asleep = playing
             && !is_open
             && !cfg!(feature = "editor")
@@ -475,7 +485,8 @@ impl NavmeshBuilder {
             );
             self.due = Some(now);
         }
-        if self.due.is_some_and(|due| due <= now) {
+        let is_read = self.due.is_some_and(|due| due <= now);
+        if is_read {
             self.due = None;
             self.scan(world);
             self.fit_due = Some(now);
@@ -485,10 +496,18 @@ impl NavmeshBuilder {
                 self.hold.get_or_insert(now + WAIT_FOR_MESHES);
             }
             self.scanned = true;
-            navigation.write().probe.solids = self.stands().collect();
-            self.open.stands = Arc::new(Stands::new(self.stands()));
+            navigation.write().probe.solids = self.stands(|_| true).collect();
         }
         if is_open {
+            let (known, touched) = (&self.known, &mut self.touched);
+            let others = (self.moving).follow(world, &self.planets, known, is_read, touched);
+            if others.still {
+                let still = self.stands(|instance| self.moving.is_still(instance));
+                self.open.stands = Arc::new(Stands::new(still));
+            }
+            if others.moving {
+                self.open.moving = Arc::new(Stands::new(self.moving.stands()));
+            }
             let touched = std::mem::take(&mut self.touched).into_iter();
             let touched = touched.map(|(planet, min, max)| (planet, Region { min, max }));
             let changed = changed.iter().copied().chain(touched);
@@ -497,6 +516,7 @@ impl NavmeshBuilder {
                 .follow(world, navigation, &self.ground, changed, can_build);
         } else {
             self.touched.clear();
+            self.moving = Moving::default();
         }
         self.follow_places(navigation);
         self.cover(world, navigation);
@@ -770,9 +790,16 @@ impl NavmeshBuilder {
         }
     }
 
-    /// The colliders there are, each with the planet it is on.
-    fn stands(&self) -> impl Iterator<Item = (Option<Entity>, Arc<Solid>, DVec3, DVec3)> {
-        self.known.values().filter_map(|known| {
+    /// The colliders that stand where they were read, those of them that are
+    /// `wanted`, each with the planet it is on.
+    fn stands(
+        &self,
+        wanted: impl Fn(Entity) -> bool,
+    ) -> impl Iterator<Item = (Option<Entity>, Arc<Solid>, DVec3, DVec3)> {
+        self.known.iter().filter_map(move |(&instance, known)| {
+            if known.is_carried || !wanted(instance) {
+                return None;
+            }
             let (solid, _, low, high) = known.solid.as_ref()?;
             Some((known.planet, solid.clone(), *low, *high))
         })
@@ -846,6 +873,8 @@ impl NavmeshBuilder {
                 .is_alive(instance)
                 .then(|| solids::read(world, instance))
                 .flatten();
+            let is_carried = now.is_some() && solids::is_carried(world, instance);
+            let now = now.filter(|_| self.reads_carried || !is_carried);
             let place = attachments::owner_of(world, instance)
                 .and_then(|owner| Some((owner, solids::placed(world, owner)?)));
             match (now, place) {
@@ -861,8 +890,10 @@ impl NavmeshBuilder {
                             shown: None,
                             file: None,
                             solid: None,
+                            is_carried,
                         }
                     });
+                    known.is_carried = is_carried;
                     (known.collider, known.owner) = (collider, owner);
                     known.is_moved(&self.planets, placed);
                     known.shown = None;
@@ -919,28 +950,28 @@ impl NavmeshBuilder {
                 }
             }
         }
-        let wanting: HashMap<Entity, DMat4> = self
-            .known
-            .values()
-            .filter(|known| solids::shows(&known.collider) && known.shown.is_none())
-            .map(|known| (known.owner, known.placed))
-            .collect();
-        if !wanting.is_empty() {
+        // To the ground, what a script moves is a part of what it is under.
+        for is_carried in [false, true] {
+            let is_wanting = |known: &Known| {
+                let is_one = known.is_carried == is_carried && known.shown.is_none();
+                is_one && solids::shows(&known.collider)
+            };
+            if !self.known.values().any(is_wanting) {
+                continue;
+            }
             // Every owner takes its own part of the level, so all are named.
-            let mut owners = wanting;
-            owners.extend(
-                self.known
-                    .values()
-                    .filter(|known| solids::shows(&known.collider))
-                    .map(|known| (known.owner, known.placed)),
-            );
+            let owners = self.known.values().filter(|known| {
+                (is_carried || !known.is_carried) && solids::shows(&known.collider)
+            });
+            let owners: HashMap<Entity, DMat4> =
+                owners.map(|known| (known.owner, known.placed)).collect();
             let mut shown = solids::shown(world, &owners);
             let shown: HashMap<Entity, Arc<Vec<[Vec3; 3]>>> = shown
                 .drain()
                 .map(|(owner, triangles)| (owner, Arc::new(triangles)))
                 .collect();
             for (&instance, known) in &mut self.known {
-                if solids::shows(&known.collider) && known.shown.is_none() {
+                if is_wanting(known) {
                     known.shown = shown.get(&known.owner).cloned();
                     remake.insert(instance);
                 }
@@ -1150,7 +1181,7 @@ impl NavmeshBuilder {
                 let mut solids: Vec<(u64, Arc<Solid>)> = self
                     .known
                     .values()
-                    .filter(|known| known.planet == planet)
+                    .filter(|known| known.planet == planet && !known.is_carried)
                     .filter_map(|known| known.solid.as_ref())
                     .filter(|(_, _, from, to)| {
                         if planet.is_some() {

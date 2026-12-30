@@ -142,6 +142,8 @@ pub(crate) struct Tiles {
     looked: Option<Instant>,
     running: Option<Running>,
     pub stands: Arc<Stands>,
+    /// Those that a script moves, or has moved.
+    pub moving: Arc<Stands>,
     /// The liquids that lie still, as the tiles were built with them.
     pools: Vec<Pool>,
 }
@@ -333,7 +335,8 @@ impl Tiles {
             .collect();
         let (send, results) = channel();
         self.running = Some(Running(Mutex::new(results)));
-        let (ground, stands) = (ground.reader(), self.stands.clone());
+        let ground = ground.reader();
+        let stands = [self.stands.clone(), self.moving.clone()];
         editor_task_queue::pools::spawn_background(move || {
             make_all(work, &ground, &stands, &liquids, &send);
         });
@@ -402,7 +405,7 @@ struct Work {
 fn make_all(
     work: Vec<Work>,
     ground: &Reader,
-    stands: &Stands,
+    stands: &[Arc<Stands>],
     liquids: &Liquids,
     send: &Sender<Done>,
 ) {
@@ -420,7 +423,7 @@ fn make(
     at: Placement,
     key: TileKey,
     ground: &Reader,
-    stands: &Stands,
+    stands: &[Arc<Stands>],
     liquids: &Liquids,
 ) -> Option<OpenTile> {
     let (grid, planet) = (kind.grid(), kind.planet());
@@ -429,7 +432,7 @@ fn make(
     } else {
         None
     };
-    let solids = stands.of(planet, &grid, key);
+    let solids = stands.iter().flat_map(|all| all.of(planet, &grid, key));
     let depths = waters::depths(liquids, planet.map(|_| at));
     let depths = kind.swims.then_some(&depths as npcs_nav::open::Depths);
     Some(OpenTile::new(&grid, key, solids, columns.as_ref(), depths))
