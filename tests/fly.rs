@@ -3,6 +3,8 @@
 
 mod game;
 
+use std::sync::atomic::Ordering;
+
 use game::{FRAME, Game};
 use glam::DVec3;
 use npcs_plugin::npcs_component::NavAgentComponent;
@@ -103,6 +105,17 @@ fn one_waits_for_ground_that_is_still_loading() {
     assert_eq!((status, game.at(object)), (Status::Moving, start));
     game.field.load();
     let status = until_there(&mut game, agent, 10.0, |_| {});
+    assert_eq!(status, Status::Arrived);
+}
+
+#[test]
+fn open_space_whose_job_panicked_is_built_again() {
+    let mut game = sky(&[WALL]);
+    game.field.breaks.store(true, Ordering::Relaxed);
+    let (_, agent) = game.object(DVec3::new(-8.0, 1.0, 0.0), bird());
+    send(&mut game, agent, DVec3::new(8.0, 1.0, 0.0));
+    let status = until_there(&mut game, agent, 15.0, |_| {});
+    assert!(!game.field.breaks.load(Ordering::Relaxed), "a job panicked");
     assert_eq!(status, Status::Arrived);
 }
 
