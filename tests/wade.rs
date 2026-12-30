@@ -152,6 +152,34 @@ fn it_goes_up_and_down_with_a_surface_that_moves() {
 }
 
 #[test]
+fn a_surface_that_falls_takes_nobody_through_the_bed() {
+    let (mut game, lake) = valley(true);
+    let (object, agent) = game.object(DVec3::new(-25.0, 0.0, 0.0), person());
+    send(&mut game, agent, DVec3::new(0.0, -1.7, 0.0));
+    assert_eq!(until_there(&mut game, agent, 60.0, |_| {}), Status::Arrived);
+    // Until one swims by a hand's breadth, and stands in every trough. The
+    // navmesh looks at water that moves every few seconds.
+    for frame in 0..(14.0 / FRAME) as usize {
+        let level = -0.5 - 0.5 * frame as f64 * f64::from(FRAME);
+        lake.set(level.max(-3.65));
+        game.frame();
+    }
+    assert!(agent::swims(&game.world, agent), "{}", game.at(object));
+    let mut lowest = f64::INFINITY;
+    let mut highest = f64::NEG_INFINITY;
+    for frame in 0..(8.0 / FRAME) as usize {
+        let time = f64::from(frame as u32) * f64::from(FRAME);
+        lake.set(-3.65 + 0.6 * (time * 3.0).sin());
+        game.frame();
+        let at = game.at(object);
+        lowest = lowest.min(at.y - bed(at));
+        highest = highest.max(at.y - bed(at));
+    }
+    assert!(lowest > -0.1, "{lowest}");
+    assert!(highest > 0.5, "it goes up with the crests: {highest}");
+}
+
+#[test]
 fn the_navmesh_follows_a_lake_that_rises() {
     let (mut game, lake) = valley(false);
     let ends = [DVec3::new(-25.0, 0.0, 0.0), DVec3::new(25.0, 0.0, 0.0)];
