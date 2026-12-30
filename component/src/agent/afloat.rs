@@ -409,12 +409,18 @@ impl<'w> Floater<'w> {
             return DVec3::ZERO;
         }
         // Its way touches the corners it goes round. Where it is a bit off and
-        // would catch on one, it goes clear of that first.
+        // would catch on one, it goes clear of that first: of two edges at once
+        // where it is in the corner between them.
         let soon = at + way * (speed * 0.5).max(PASS).min(to);
         if !space.is_clear(at, soon) {
             let [up, x, z] = grid.frame(at);
+            let sides = [up, -up, x, -x, z, -z];
+            let corners = sides.iter().enumerate().flat_map(|(n, &one)| {
+                let others = sides[n + 1..].iter().map(move |&other| one + other);
+                others.filter_map(DVec3::try_normalize)
+            });
             for off in [0.1, 0.3] {
-                for aside in [up, -up, x, -x, z, -z] {
+                for aside in sides.into_iter().chain(corners.clone()) {
                     let (from, to) = (at + aside * off, soon + aside * off);
                     if aside.dot(way) < 0.9 && space.is_clear(at, from) && space.is_clear(from, to)
                     {
