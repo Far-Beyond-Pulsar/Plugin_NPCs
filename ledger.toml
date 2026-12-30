@@ -201,3 +201,13 @@ disposition = "non-render: which objects got a player's input since the last loo
 target_contract = "10-actor-plugin-and-schedule-boundaries.md"
 test = "Pulsar-Native plugins/installed/tests/npcs_presets.rs a_new_guard_patrols_and_chases_and_a_group_strolls"
 status = "verified"
+
+[[site]]
+pattern = "change-cursor"
+file = "plugins/vendor/npcs/component/src/build/moving.rs"
+count = 3
+owner = "npcs_component::build::moving"
+disposition = "non-render: which objects moved or changed parent since the last look, so that open space is told of the colliders a script moves"
+target_contract = "10-actor-plugin-and-schedule-boundaries.md"
+test = "none: no named test covers this site"
+status = "unverified"
