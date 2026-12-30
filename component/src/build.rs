@@ -104,16 +104,18 @@ impl Files {
 }
 
 struct Known {
+    /// As large as `scale`, its object's, makes it.
     collider: Placed,
+    scale: Vec3,
     owner: Entity,
     /// In the world, and in the frame of the planet it is on, if any.
     placed: DMat4,
     planet: Option<Entity>,
     at: DMat4,
     shown: Option<Arc<Vec<[Vec3; 3]>>>,
-    /// The file it names and the scale it was read at, for one made from a
-    /// file; `shown` is then what the file holds.
-    file: Option<(String, Vec3)>,
+    /// The file it names, for one made from a file; `shown` is then what the
+    /// file holds, at `scale`.
+    file: Option<String>,
     /// `None` while its object shows nothing.
     solid: Option<(Arc<Solid>, u64, DVec3, DVec3)>,
 }
@@ -854,6 +856,7 @@ impl NavmeshBuilder {
                         let (planet, at) = on_ground(&self.planets, placed);
                         Known {
                             collider,
+                            scale: Vec3::ONE,
                             owner,
                             placed,
                             planet,
@@ -864,12 +867,12 @@ impl NavmeshBuilder {
                         }
                     });
                     (known.collider, known.owner) = (collider, owner);
+                    known.scale = solids::scale_of(world, owner);
                     known.is_moved(&self.planets, placed);
                     known.shown = None;
-                    known.file = solids::named_file(world, instance, &known.collider)
-                        .map(|path| (path, solids::scale_of(world, owner)));
-                    if let Some((path, scale)) = &known.file {
-                        known.shown = files.triangles(path, *scale);
+                    known.file = solids::named_file(world, instance, &known.collider);
+                    if let Some(path) = &known.file {
+                        known.shown = files.triangles(path, known.scale);
                         #[cfg(feature = "editor")]
                         {
                             unread = known
@@ -900,11 +903,16 @@ impl NavmeshBuilder {
                 if placed.is_some_and(|placed| known.is_moved(&self.planets, placed)) {
                     remake.insert(instance);
                 }
-                if let Some((path, scale)) = &mut known.file {
-                    let now = solids::scale_of(world, known.owner);
-                    if now != *scale {
-                        *scale = now;
-                        known.shown = files.triangles(path, now);
+                let scale = solids::scale_of(world, known.owner);
+                if scale != known.scale {
+                    known.scale = scale;
+                    if let Some(path) = &known.file {
+                        known.shown = files.triangles(path, scale);
+                        remake.insert(instance);
+                    } else if let Some(collider) =
+                        solids::read(world, instance).filter(|collider| *collider != known.collider)
+                    {
+                        known.collider = collider;
                         remake.insert(instance);
                     }
                 }
