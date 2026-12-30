@@ -1617,7 +1617,7 @@ pub fn save(world: &mut World) -> Vec<String> {
         let folder = path
             .parent()
             .map_or(Ok(()), engine_fs::virtual_fs::create_dir_all);
-        match folder.and_then(|()| engine_fs::virtual_fs::write_file(&path, &bytes)) {
+        match folder.and_then(|()| engine_fs::virtual_fs::save_file(&path, &bytes)) {
             Ok(()) => written.push(navmesh.tiles_asset.to_string()),
             Err(error) => {
                 tracing::error!("the navmesh {} could not be saved: {error}", path.display())
