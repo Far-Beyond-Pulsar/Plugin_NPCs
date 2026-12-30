@@ -3,7 +3,6 @@
 use std::any::Any;
 use std::sync::Arc;
 
-use npcs_behavior::document::Param;
 use npcs_behavior::task_edit;
 use pulsar_reflection::RUNTIME_TYPE_REGISTRY;
 use ui_common::inspector::normalize_pin_value;
@@ -12,8 +11,48 @@ use ui_common::render_property_row_runtime;
 use super::super::tasks::fresh_param;
 use super::*;
 
-/// The parameters or the variables of a task.
-type List = fn(&mut TaskGraph) -> &mut Vec<Param>;
+/// Whose parameters or variables a list is of.
+#[derive(Clone)]
+pub(super) enum Holder {
+    /// A task graph, and which of its lists.
+    Graph(String, fn(&mut TaskGraph) -> &mut Vec<Param>),
+    /// The card of a Task of a Task Network.
+    Task(String),
+}
+
+impl Holder {
+    fn id(&self) -> &str {
+        let (Self::Graph(id, _) | Self::Task(id)) = self;
+        id
+    }
+
+    fn edit(
+        &self,
+        editor: &mut BehaviorEditor,
+        label: &'static str,
+        field: &str,
+        cx: &mut Context<BehaviorEditor>,
+        change: impl FnOnce(&mut Vec<Param>),
+    ) {
+        match self {
+            Self::Graph(id, list) => {
+                editor.edit_task(label, id, field, cx, |task| change(list(task)))
+            }
+            Self::Task(id) => {
+                let field = format!("task_params/{field}");
+                editor.edit_card(label, id, &field, cx, |node| change(&mut node.task_params))
+            }
+        }
+    }
+
+    /// One more, that shares no id or name with those it `held`.
+    fn fresh(&self, editor: &BehaviorEditor, held: &[Param], ids: &str) -> Param {
+        match self {
+            Self::Graph(..) => fresh_param("Value ", held, ids),
+            Self::Task(_) => edit::fresh_task_param(&editor.behavior, held),
+        }
+    }
+}
 
 impl PropertiesPanel {
     pub(super) fn task(
@@ -43,22 +82,20 @@ impl PropertiesPanel {
         let owned = id.to_owned();
         let remove: Choose = Rc::new(move |editor, cx| editor.remove_task(&owned, cx));
         let params = self.list(
-            id,
+            Holder::Graph(id.to_owned(), |task| &mut task.params),
             t!("Npcs.Behavior.Parameters").to_string(),
             t!("Npcs.Behavior.AddParameter").to_string(),
             "p",
             &task.params,
-            |task| &mut task.params,
             window,
             cx,
         );
         let variables = self.list(
-            id,
+            Holder::Graph(id.to_owned(), |task| &mut task.variables),
             t!("Npcs.Behavior.Variables").to_string(),
             t!("Npcs.Behavior.AddVariable").to_string(),
             "v",
             &task.variables,
-            |task| &mut task.variables,
             window,
             cx,
         );
@@ -95,33 +132,33 @@ impl PropertiesPanel {
     }
 
     #[expect(clippy::too_many_arguments)]
-    fn list(
+    pub(super) fn list(
         &mut self,
-        task: &str,
+        holder: Holder,
         title: String,
         add: String,
         ids: &'static str,
         held: &[Param],
-        list: List,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = cx.theme().clone();
+        let task = holder.id();
         let mut panel = section(title, cx);
         for param in held {
             let key = |what: &str| format!("{task}/{}/{what}", param.id);
             // An edit of this one, wherever it is in the list by then.
             let change = |label: &'static str, what: &str| {
-                let (task, id, field) = (
-                    task.to_owned(),
+                let (holder, id, field) = (
+                    holder.clone(),
                     param.id.clone(),
                     format!("{}/{what}", param.id),
                 );
                 move |editor: &mut BehaviorEditor,
                       cx: &mut Context<BehaviorEditor>,
                       change: &dyn Fn(&mut Param)| {
-                    editor.edit_task(label, &task, &field, cx, |task| {
-                        if let Some(param) = list(task).iter_mut().find(|param| param.id == id) {
+                    holder.edit(editor, label, &field, cx, |held| {
+                        if let Some(param) = held.iter_mut().find(|param| param.id == id) {
                             change(param);
                         }
                     });
@@ -152,10 +189,10 @@ impl PropertiesPanel {
                 (type_title(value_type), choose)
             });
             let types = self.menu(key("type"), type_title(param.value_type), types.into());
-            let (owned, id) = (task.to_owned(), param.id.clone());
+            let (owned, id) = (holder.clone(), param.id.clone());
             let remove: Choose = Rc::new(move |editor, cx| {
-                editor.edit_task("Remove", &owned, "remove", cx, |task| {
-                    list(task).retain(|param| param.id != id)
+                owned.edit(editor, "Remove", "remove", cx, |held| {
+                    held.retain(|param| param.id != id)
                 })
             });
             let mut card = v_flex()
@@ -204,12 +241,10 @@ impl PropertiesPanel {
             }
             panel = panel.child(card);
         }
-        let owned = task.to_owned();
+        let (owned, taken) = (holder.clone(), held.to_vec());
         let new: Choose = Rc::new(move |editor, cx| {
-            editor.edit_task("Add", &owned, "add", cx, |task| {
-                let held = list(task);
-                held.push(fresh_param("Value ", held, ids));
-            });
+            let param = owned.fresh(editor, &taken, ids);
+            owned.edit(editor, "Add", "add", cx, |held| held.push(param));
         });
         panel.child(self.add(format!("{task}/{ids}/add"), add, new))
     }

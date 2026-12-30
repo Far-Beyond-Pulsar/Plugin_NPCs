@@ -46,6 +46,12 @@ pub(crate) fn kind_shown(behavior: &Behavior, node: &Node) -> String {
     let title = edit::kind_title(behavior, node);
     if node.kind == kinds::GRAPH {
         title
+    } else if let Some(task) = title
+        .strip_prefix("Do ")
+        .filter(|_| node.kind == kinds::USE)
+    {
+        // The name of the Task is its author's.
+        format!("{} {task}", shown("Do"))
     } else {
         shown(&title)
     }

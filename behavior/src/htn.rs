@@ -160,6 +160,8 @@ pub enum Why {
     TooDeep,
     /// A Task met inside itself in the same state.
     Itself,
+    /// A Task without a method.
+    NoMethod,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -435,6 +437,9 @@ impl Search<'_, '_> {
             up,
         };
         let network = self.network;
+        if network.tasks[usize::from(task)].is_empty() {
+            return self.stop(None, Why::NoMethod);
+        }
         for (number, &m) in network.tasks[usize::from(task)].iter().enumerate() {
             if self.too_many {
                 return false;

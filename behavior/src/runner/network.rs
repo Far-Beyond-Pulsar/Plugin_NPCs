@@ -38,6 +38,8 @@ pub(super) struct Memo {
     seen: htn::State,
     /// What the step being taken was given when it was started.
     given: Given,
+    /// What it last planned from, to say why it plans as it does.
+    from: Option<(htn::State, htn::Usable)>,
 }
 
 /// The parts of a state that one memory value is behind.
@@ -119,6 +121,32 @@ impl Runner {
     /// The plan the Task Network card `card` carries out.
     pub fn network_plan_of(&self, card: usize) -> Option<&NetworkPlan> {
         self.networks.get(&card)?.plan.as_ref()
+    }
+
+    /// Each way the Task Network card `card` looked at when it last planned, and
+    /// what stopped it. It searches again to say so: only for whoever watches.
+    pub fn network_trace_of(&self, card: usize) -> Option<Vec<htn::Tried>> {
+        let (state, usable) = self.networks.get(&card)?.from.as_ref()?;
+        Some(self.network_spec(card)?.trace_from(state, *usable).1)
+    }
+
+    /// The Tasks and methods, by their cards, that led to the step which the
+    /// Task Network card `card` is taking, the outermost first.
+    pub fn network_way_of(&self, card: usize) -> Vec<&str> {
+        let plan = self.network_plan_of(card);
+        let (Some(plan), What::Network { spec, .. }) = (plan, &self.tree.cards[card].what) else {
+            return Vec::new();
+        };
+        let laid = spec.search.laid(&plan.record);
+        let around = laid.around.get(plan.at).into_iter().flatten();
+        let cards = around.flat_map(|method| {
+            let mut tasks = spec.search.tasks.iter().zip(&spec.tasks);
+            let task = tasks.find(|(methods, _)| methods.contains(method));
+            let task = task.map(|(_, task)| task.card.as_str());
+            let method = spec.methods[usize::from(*method)].card.as_str();
+            task.into_iter().chain([method])
+        });
+        cards.collect()
     }
 
     /// The tree card of step `n`.
@@ -213,6 +241,7 @@ impl Runner {
             self.rest_from_searching(card);
             return;
         };
+        self.network_memo(card).from = Some((state.clone(), usable));
         let way = match &*found {
             Ok(way) => way,
             Err(why) => {

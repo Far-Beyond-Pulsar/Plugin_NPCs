@@ -68,7 +68,7 @@ pub fn color(kind: &str) -> Color {
 fn card(behavior: &Behavior, id: &str, node: &Node, marks: &Marks) -> NodeInstance {
     let mut shown = NodeInstance::new(id, &node.kind, Position::new(0.0, 0.0));
     shown.add_input_pin(IN, DataType::typed(BRANCH));
-    let mut lines = edit::lines(behavior, node);
+    let mut lines = edit::lines(behavior, id);
     if let Some((_, score)) = marks.scores.iter().find(|(card, _)| card == id) {
         lines.push(format!("score now {score}"));
     }

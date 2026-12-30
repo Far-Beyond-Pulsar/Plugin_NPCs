@@ -77,6 +77,9 @@ pub struct MemoryValue {
     /// The senses keep it, so no graph has to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filled_by: Option<FilledBy>,
+    /// The level, a script or another graph sets it, which nothing here shows.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub from_outside: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -425,7 +428,7 @@ pub struct Limits {
 }
 
 impl Limits {
-    pub(crate) fn is_none(&self) -> bool {
+    pub fn is_none(&self) -> bool {
         *self == Self::default()
     }
 }

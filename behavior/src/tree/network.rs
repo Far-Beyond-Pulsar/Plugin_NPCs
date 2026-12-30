@@ -12,7 +12,7 @@ use super::{
 };
 use crate::document::{
     Behavior, Condition, Does, EXPECTED_WITHIN, Effect, FromMemory, GraphKind, Input, Is, Keep,
-    Limits, Made, Node, OnChange, Param, ValueType,
+    Limits, Made, MemoryValue, Node, OnChange, Param, ValueType,
 };
 use crate::htn::{self, COMPARISONS, COUNTERS, METHODS, Part, STEP_CARDS, TASKS};
 use crate::kinds;
@@ -169,9 +169,17 @@ impl NetworkSpec {
         memory: &[Value],
         usable: htn::Usable,
     ) -> (Result<htn::Way, htn::NoPlan>, Vec<htn::Tried>) {
+        self.trace_from(&self.state(memory), usable)
+    }
+
+    /// The same from a state that was kept.
+    pub fn trace_from(
+        &self,
+        state: &htn::State,
+        usable: htn::Usable,
+    ) -> (Result<htn::Way, htn::NoPlan>, Vec<htn::Tried>) {
         let mut trace = Vec::new();
-        let state = self.state(memory);
-        let way = htn::decompose(&self.search, &state, usable, Some(&mut trace));
+        let way = htn::decompose(&self.search, state, usable, Some(&mut trace));
         (way, trace)
     }
 }
@@ -221,6 +229,7 @@ impl Building<'_> {
             methods: Vec::new(),
             steps: Vec::new(),
             lists: Vec::new(),
+            uses: Vec::new(),
         };
         laying.lay_out(card);
         let spec = laying.number();
@@ -257,6 +266,29 @@ struct Scope {
     via: String,
 }
 
+/// Whether a card of `behavior` writes `value`, or a graph names it: a graph
+/// writes memory through the NPC's functions, by name.
+fn is_written(behavior: &Behavior, value: &MemoryValue) -> bool {
+    fn names(json: &Json, name: &str) -> bool {
+        match json {
+            Json::String(text) => text == name,
+            Json::Array(all) => all.iter().any(|json| names(json, name)),
+            Json::Object(all) => all.values().any(|json| names(json, name)),
+            _ => false,
+        }
+    }
+    let by_card = behavior.nodes.values().any(|node| {
+        let fields = kinds::kind(&node.kind).map_or(&[][..], |kind| kind.fields);
+        let mut fields = fields.iter().filter(|it| it.holds == kinds::Holds::Memory);
+        let effects = node.action.iter().flat_map(|action| &action.effects);
+        fields.any(|field| {
+            matches!(node.settings.get(field.id), Some(Input::Fixed(Json::String(id))) if *id == value.id)
+        }) || effects.into_iter().any(|effect| effect.value == value.id)
+    });
+    let mut graphs = behavior.tasks.iter();
+    by_card || graphs.any(|task| names(&task.graph, &value.name))
+}
+
 /// A method or a step before its comparisons have numbers.
 struct Raw {
     card: String,
@@ -290,6 +322,9 @@ struct Laying<'b, 'a> {
     steps: Vec<RawStep>,
     /// Of each instance: its card, name and methods.
     lists: Vec<(TaskSpec, Vec<u8>)>,
+    /// The Do cards: the method each is in, which of its parts it is, and its
+    /// id.
+    uses: Vec<(usize, usize, String)>,
 }
 
 impl Laying<'_, '_> {
@@ -528,6 +563,10 @@ impl Laying<'_, '_> {
         let mut parts = Vec::new();
         for id in &node.children {
             if let Some(part) = self.part(scope, id, &full) {
+                if matches!(part, Part::Task(_)) {
+                    let card = format!("{}{id}", scope.prefix);
+                    self.uses.push((at, parts.len(), card));
+                }
                 parts.push(part);
             }
         }
@@ -869,6 +908,8 @@ impl Laying<'_, '_> {
             })
             .collect();
 
+        self.never_written(&written);
+
         let methods = std::mem::take(&mut self.methods);
         for (raw, parts) in methods {
             let needs = self.needs(&mut spec, &raw, &written);
@@ -947,7 +988,95 @@ impl Laying<'_, '_> {
             spec.tasks.push(task);
             spec.search.tasks.push(methods);
         }
+        self.round_and_round(&spec.search);
         spec
+    }
+
+    /// Say which values are compared that nothing is seen to change.
+    fn never_written(&mut self, written: &HashSet<usize>) {
+        let behavior = &self.files[0].1;
+        let ids = behavior.memory.iter().filter(|value| {
+            !value.per_npc
+                && !value.from_outside
+                && value.filled_by.is_none()
+                && !is_written(behavior, value)
+        });
+        let still: HashMap<usize, String> = ids
+            .filter_map(|value| Some((*self.slots.get(&value.id)?, value.name.clone())))
+            .filter(|(slot, _)| !written.contains(slot))
+            .collect();
+        let steps = self.steps.iter().map(|step| &step.raw);
+        let all = self.methods.iter().map(|(raw, _)| raw).chain(steps);
+        let mut said = HashSet::new();
+        let mut found = Vec::new();
+        for raw in all {
+            for (slot, ..) in &raw.compare {
+                if let Some(name) = still.get(slot).filter(|_| said.insert(*slot)) {
+                    found.push((raw.card.clone(), name.clone()));
+                }
+            }
+        }
+        for (card, name) in found {
+            self.building.warn(
+                &card,
+                format!(
+                    "nothing here changes `{name}`: if the level or a script does, mark it as set from outside"
+                ),
+            );
+        }
+    }
+
+    /// Say which Do cards lead back to the Task they are in before anything has
+    /// changed: the search turns back there, always.
+    fn round_and_round(&mut self, search: &htn::Network) {
+        let changes = |step: u8| {
+            let step = &search.steps[usize::from(step)];
+            step.adds != 0 || step.removes != 0 || !step.counts.is_empty()
+        };
+        // From each Task, those that a method meets with nothing changed yet.
+        let at_once = |method: usize| {
+            let parts = search.methods[method].parts.iter().enumerate();
+            parts
+                .take_while(move |(_, part)| !matches!(part, Part::Step(step) if changes(*step)))
+                .filter_map(|(n, part)| match part {
+                    Part::Task(task) => Some((n, usize::from(*task))),
+                    Part::Step(_) => None,
+                })
+        };
+        let leads = |task: usize| {
+            let methods = search.tasks.get(task).into_iter().flatten();
+            methods.flat_map(|&method| at_once(usize::from(method)).take(1))
+        };
+        let owner = |method: usize| {
+            let mut tasks = search.tasks.iter();
+            tasks.position(|methods| methods.iter().any(|&m| usize::from(m) == method))
+        };
+        let mut found = Vec::new();
+        for (method, part, card) in &self.uses {
+            let Some(home) = owner(*method) else { continue };
+            // What a Task before it changes is not looked into.
+            let Some((n, first)) = at_once(*method).next() else {
+                continue;
+            };
+            if n != *part {
+                continue;
+            }
+            let (mut seen, mut open) = (HashSet::new(), vec![first]);
+            while let Some(task) = open.pop() {
+                if seen.insert(task) {
+                    open.extend(leads(task).map(|(_, task)| task));
+                }
+            }
+            if seen.contains(&home) {
+                found.push(card.clone());
+            }
+        }
+        for card in found {
+            self.building.warn(
+                &card,
+                "it leads back to the Task it is in with nothing changed, so this way is never taken",
+            );
+        }
     }
 
     fn needs(&mut self, spec: &mut NetworkSpec, raw: &Raw, written: &HashSet<usize>) -> htn::Needs {
