@@ -12,7 +12,9 @@ use npcs_editor::create;
 use npcs_editor::overlay::{NavigationOverlay, SelectedOverlay};
 use plugin_manager::PluginEditorProvider;
 use pulsar_world_registry::{ScenePayloadRegistration, SceneSubsystemRegistration};
-use ui_level_editor::extend::{AiToolNamespace, CreateEntry, SaveHook, ToolModeRegistration};
+use ui_level_editor::extend::{
+    AiToolNamespace, CreateEntry, SaveHook, ToolModeRegistration, UnsavedEdits,
+};
 
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     // Navmeshes follow the level's colliders as they are edited.
@@ -96,5 +98,10 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         before_save: |scene, _level| {
             build::save(&mut scene.write().world);
         },
+    });
+    p.add(UnsavedEdits {
+        origin: p.origin(),
+        id: "npcs.navmesh",
+        pending: |scene| build::has_unsaved(&scene.write().world).then_some("navmesh"),
     });
 }

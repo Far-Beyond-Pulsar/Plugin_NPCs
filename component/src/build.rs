@@ -1588,6 +1588,28 @@ pub fn save(world: &mut World) -> Vec<String> {
     written
 }
 
+/// Whether [`save`] would write a navmesh file.
+pub fn has_unsaved(world: &World) -> bool {
+    let Some(navigation) = navigation::of(world) else {
+        return false;
+    };
+    let Some(root) = engine_state::get_project_path() else {
+        return false;
+    };
+    let navigation = navigation.read();
+    attachments::enabled_components::<NavmeshComponent>(world)
+        .into_iter()
+        .any(|(instance, _, navmesh)| {
+            let Some(bytes) = navigation.to_file(instance) else {
+                return false;
+            };
+            let asset = navmesh.tiles_asset.trim();
+            asset.is_empty()
+                || engine_fs::virtual_fs::read_file(&Path::new(&root).join(asset))
+                    .map_or(true, |saved| saved != bytes)
+        })
+}
+
 impl Navigation {
     /// The tiles under one navmesh component, as its file holds them. `None`
     /// before any is built.
