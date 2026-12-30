@@ -29,8 +29,10 @@ const APART: f64 = 0.25;
 /// fast that may be, m/s.
 const PUSHED: f64 = 0.05;
 const FASTEST_PUSH: f64 = 4.0;
-/// How far aside one far ahead is seen, as a share of the two bodies.
+/// How far aside one far ahead is seen, as a share of the two bodies, and how
+/// much of that is left for one that is near while the two stand still.
 const KEEP_RIGHT: f64 = 0.1;
+const STUCK: f64 = 0.3;
 
 /// A body, as the others see it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -231,10 +233,12 @@ fn keep_off(me: &Flyer, other: &Flyer, ahead: f64) -> Plane {
     let (to, going) = (other.at - me.at, me.velocity - other.velocity);
     let both = me.radius + other.radius;
     // Two that meet head on would stop before each other: from afar each sees
-    // the other a bit to its left.
+    // the other a bit to its left. Near it sees the other where it is, to pass
+    // it closely, but two that hold each other would do so for good.
     let right = to.cross(DVec3::Y).try_normalize();
     let right = right.unwrap_or(DVec3::X * to.y.signum());
-    let far = ((to.length() / both - 1.0) * 0.25).clamp(0.0, 1.0);
+    let held = STUCK * (1.0 - going.length() / both).max(0.0);
+    let far = ((to.length() / both - 1.0) * 0.25).clamp(held, 1.0);
     let to = to - right * (both * far * KEEP_RIGHT);
     let away = to.length_squared();
     let ball = |soon: f64| {
@@ -538,6 +542,34 @@ mod tests {
             assert!(near > 0.99, "{way}: {near}");
             assert!(left < 0.1, "{way}: {left}");
         }
+    }
+
+    #[test]
+    fn two_that_touch_head_on_pass_each_other() {
+        for way in [DVec3::X, DVec3::Y, DVec3::Z] {
+            let mut all = [way * -0.5, way * 0.5].map(still);
+            let (near, left) = fly(&mut all, &[way * 10.0, way * -10.0], WIDE, 8.0);
+            assert!(near > 0.8, "{way}: {near}");
+            assert!(left < 0.1, "{way}: {left}");
+        }
+    }
+
+    #[test]
+    fn one_that_touches_whoever_does_not_give_way_goes_round() {
+        let mut one = still(DVec3::NEG_X);
+        let mut other = still(DVec3::ZERO);
+        other.gives_way = false;
+        let (frame, mut near) = (1.0 / 60.0, f64::INFINITY);
+        for _ in 0..600 {
+            let flock = Flock::new(vec![one], &[other], 10.0);
+            let wanted = (DVec3::X * 10.0 - one.at).clamp_length_max(5.0);
+            let next = flock.steer(0, wanted, 5.0, open);
+            one.velocity += (next - one.velocity).clamp_length_max(20.0 * frame);
+            one.at += (one.velocity + flock.shove(0)) * frame;
+            near = near.min(one.at.length());
+        }
+        let left = one.at.distance(DVec3::X * 10.0);
+        assert!(near > 0.8 && left < 0.2, "{near} and {left}");
     }
 
     #[test]
