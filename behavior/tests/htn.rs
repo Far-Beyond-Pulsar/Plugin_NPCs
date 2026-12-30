@@ -692,6 +692,10 @@ fn whoever_watches_is_told_why_each_higher_way_was_passed_over() {
     npc.go(0.0);
     let told = |npc: &Npc| why::passed_over(&npc.runner, &|bits| bits.to_string());
     assert_eq!(told(&npc), ["Attack, Shoot: needs ammo > 0"]);
+    assert_eq!(
+        npc.runner.network_way_of(0),
+        ["t_guard", "m_fight", "t_attack", "m_reload"]
+    );
 
     // With no way to anything, every way has a reason.
     let mut file = guard();

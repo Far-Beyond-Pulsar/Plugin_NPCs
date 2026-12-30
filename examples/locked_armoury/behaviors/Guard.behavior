@@ -1,0 +1,738 @@
+{
+  "version": 1,
+  "id": "examples.locked_armoury.guard",
+  "memory": [
+    {
+      "id": "target",
+      "name": "Target",
+      "type": "object",
+      "filled_by": {
+        "sense": "seen"
+      }
+    },
+    {
+      "id": "noise",
+      "name": "Noise",
+      "type": "position",
+      "filled_by": {
+        "sense": "heard"
+      }
+    },
+    {
+      "id": "weapon",
+      "name": "Weapon",
+      "type": "object",
+      "filled_by": {
+        "sense": "nearest",
+        "class": "ActivitySpotComponent",
+        "within": 40.0
+      }
+    },
+    {
+      "id": "armoury_door",
+      "name": "Armoury Door",
+      "type": "object",
+      "per_npc": true
+    },
+    {
+      "id": "hall_door",
+      "name": "Hall Door",
+      "type": "object",
+      "per_npc": true
+    },
+    {
+      "id": "alarm",
+      "name": "Alarm",
+      "type": "object",
+      "per_npc": true
+    },
+    {
+      "id": "route",
+      "name": "Route",
+      "type": "object",
+      "per_npc": true
+    },
+    {
+      "id": "armoury_open",
+      "name": "Armoury Open",
+      "type": "yes_no",
+      "default": true,
+      "per_npc": true
+    },
+    {
+      "id": "hall_open",
+      "name": "Hall Open",
+      "type": "yes_no",
+      "default": true,
+      "per_npc": true
+    },
+    {
+      "id": "has_key",
+      "name": "Has Key",
+      "type": "yes_no",
+      "default": false,
+      "per_npc": true
+    },
+    {
+      "id": "armed",
+      "name": "Armed",
+      "type": "yes_no",
+      "default": false
+    },
+    {
+      "id": "raised",
+      "name": "Alarm Raised",
+      "type": "yes_no",
+      "default": false
+    },
+    {
+      "id": "ammo",
+      "name": "Ammo",
+      "type": "integer",
+      "default": 6
+    },
+    {
+      "id": "magazines",
+      "name": "Magazines",
+      "type": "integer",
+      "default": 2
+    }
+  ],
+  "root": "guard",
+  "nodes": {
+    "guard": {
+      "kind": "network",
+      "name": "Guard",
+      "children": [
+        "be_a_guard",
+        "attack",
+        "reach"
+      ]
+    },
+    "be_a_guard": {
+      "kind": "compound",
+      "name": "Be a guard",
+      "children": [
+        "fight",
+        "investigate",
+        "patrol"
+      ]
+    },
+    "fight": {
+      "kind": "method",
+      "name": "Fight",
+      "conditions": [
+        {
+          "value": "target",
+          "is": "set"
+        }
+      ],
+      "children": [
+        "do_attack"
+      ]
+    },
+    "investigate": {
+      "kind": "method",
+      "name": "Investigate",
+      "conditions": [
+        {
+          "value": "noise",
+          "is": "set"
+        }
+      ],
+      "children": [
+        "to_noise",
+        "look_around",
+        "forget_noise"
+      ]
+    },
+    "patrol": {
+      "kind": "method",
+      "name": "Patrol",
+      "children": [
+        "follow_route",
+        "rest"
+      ]
+    },
+    "to_noise": {
+      "kind": "move_to",
+      "name": "Go to the noise",
+      "settings": {
+        "to": {
+          "memory": "noise"
+        },
+        "within": 1.0,
+        "speed": "run"
+      },
+      "conditions": [
+        {
+          "value": "noise",
+          "is": "set"
+        }
+      ]
+    },
+    "look_around": {
+      "kind": "wait",
+      "name": "Look around",
+      "settings": {
+        "seconds": 2.0,
+        "vary": 0.0
+      }
+    },
+    "forget_noise": {
+      "kind": "clear_value",
+      "name": "Forget the noise",
+      "settings": {
+        "value": "noise"
+      },
+      "action": {
+        "effects": [
+          {
+            "value": "noise",
+            "do": "clear",
+            "as": "expected"
+          }
+        ]
+      }
+    },
+    "follow_route": {
+      "kind": "follow_route",
+      "name": "Follow the route",
+      "settings": {
+        "route": {
+          "memory": "route"
+        },
+        "speed": "walk"
+      }
+    },
+    "rest": {
+      "kind": "wait",
+      "name": "Rest",
+      "settings": {
+        "seconds": 2.0,
+        "vary": 0.0
+      }
+    },
+    "attack": {
+      "kind": "compound",
+      "name": "Attack",
+      "children": [
+        "shoot",
+        "reload",
+        "fetch",
+        "raise_alarm",
+        "hold"
+      ]
+    },
+    "do_attack": {
+      "kind": "use",
+      "of": "attack"
+    },
+    "shoot": {
+      "kind": "method",
+      "name": "Shoot",
+      "conditions": [
+        {
+          "value": "armed",
+          "is": "equal",
+          "than": true
+        },
+        {
+          "value": "ammo",
+          "is": "more",
+          "than": 0
+        }
+      ],
+      "children": [
+        "to_target",
+        "warn",
+        "fire"
+      ]
+    },
+    "to_target": {
+      "kind": "move_to",
+      "name": "Go to the target",
+      "settings": {
+        "to": {
+          "memory": "target"
+        },
+        "within": 5.0,
+        "speed": "run"
+      },
+      "conditions": [
+        {
+          "value": "target",
+          "is": "set"
+        }
+      ]
+    },
+    "warn": {
+      "kind": "wait",
+      "name": "Shout a warning",
+      "settings": {
+        "seconds": 0.5,
+        "vary": 0.0
+      },
+      "conditions": [
+        {
+          "value": "target",
+          "is": "set"
+        }
+      ]
+    },
+    "fire": {
+      "kind": "wait",
+      "name": "Fire",
+      "settings": {
+        "seconds": 0.3,
+        "vary": 0.0
+      },
+      "conditions": [
+        {
+          "value": "target",
+          "is": "set"
+        }
+      ],
+      "action": {
+        "effects": [
+          {
+            "value": "ammo",
+            "do": "add",
+            "to": -1
+          },
+          {
+            "value": "target",
+            "do": "clear",
+            "as": "hoped"
+          }
+        ]
+      }
+    },
+    "reload": {
+      "kind": "method",
+      "name": "Reload",
+      "conditions": [
+        {
+          "value": "armed",
+          "is": "equal",
+          "than": true
+        },
+        {
+          "value": "ammo",
+          "is": "less",
+          "than": 1
+        },
+        {
+          "value": "magazines",
+          "is": "more",
+          "than": 0
+        }
+      ],
+      "children": [
+        "load",
+        "do_attack"
+      ]
+    },
+    "load": {
+      "kind": "wait",
+      "name": "Load a magazine",
+      "settings": {
+        "seconds": 1.0,
+        "vary": 0.0
+      },
+      "action": {
+        "effects": [
+          {
+            "value": "magazines",
+            "do": "add",
+            "to": -1
+          },
+          {
+            "value": "ammo",
+            "do": "set",
+            "to": 6
+          }
+        ]
+      }
+    },
+    "fetch": {
+      "kind": "method",
+      "name": "Fetch a weapon",
+      "conditions": [
+        {
+          "value": "armed",
+          "is": "equal",
+          "than": false
+        },
+        {
+          "value": "weapon",
+          "is": "set"
+        },
+        {
+          "value": "ammo",
+          "is": "more",
+          "than": 0
+        }
+      ],
+      "children": [
+        "reach_weapon",
+        "pick_up",
+        "do_attack"
+      ]
+    },
+    "reach_weapon": {
+      "kind": "use",
+      "of": "reach",
+      "params": {
+        "thing": {
+          "memory": "weapon"
+        },
+        "door": {
+          "memory": "armoury_door"
+        },
+        "open": {
+          "memory": "armoury_open"
+        }
+      }
+    },
+    "pick_up": {
+      "kind": "wait",
+      "name": "Pick it up",
+      "settings": {
+        "seconds": 1.0,
+        "vary": 0.0
+      },
+      "conditions": [
+        {
+          "value": "weapon",
+          "is": "set"
+        }
+      ],
+      "action": {
+        "effects": [
+          {
+            "value": "armed",
+            "do": "set",
+            "to": true
+          }
+        ]
+      }
+    },
+    "raise_alarm": {
+      "kind": "method",
+      "name": "Raise the alarm",
+      "conditions": [
+        {
+          "value": "raised",
+          "is": "equal",
+          "than": false
+        }
+      ],
+      "children": [
+        "reach_alarm",
+        "pull_alarm"
+      ]
+    },
+    "reach_alarm": {
+      "kind": "use",
+      "of": "reach",
+      "params": {
+        "thing": {
+          "memory": "alarm"
+        },
+        "door": {
+          "memory": "hall_door"
+        },
+        "open": {
+          "memory": "hall_open"
+        }
+      }
+    },
+    "pull_alarm": {
+      "kind": "wait",
+      "name": "Pull the alarm",
+      "settings": {
+        "seconds": 1.0,
+        "vary": 0.0
+      },
+      "action": {
+        "effects": [
+          {
+            "value": "raised",
+            "do": "set",
+            "to": true
+          }
+        ]
+      }
+    },
+    "hold": {
+      "kind": "method",
+      "name": "Hold",
+      "children": [
+        "take_cover",
+        "rest"
+      ]
+    },
+    "take_cover": {
+      "kind": "wait",
+      "name": "Take cover",
+      "settings": {
+        "seconds": 1.0,
+        "vary": 0.0
+      }
+    },
+    "reach": {
+      "kind": "compound",
+      "name": "Reach",
+      "children": [
+        "walk_there",
+        "unlock_first"
+      ],
+      "task_params": [
+        {
+          "id": "thing",
+          "name": "Thing",
+          "type": "object"
+        },
+        {
+          "id": "door",
+          "name": "Door",
+          "type": "object"
+        },
+        {
+          "id": "open",
+          "name": "Open",
+          "type": "yes_no"
+        }
+      ]
+    },
+    "walk_there": {
+      "kind": "method",
+      "name": "Walk there",
+      "conditions": [
+        {
+          "value": "open",
+          "is": "equal",
+          "than": true
+        }
+      ],
+      "children": [
+        "to_thing"
+      ]
+    },
+    "unlock_first": {
+      "kind": "method",
+      "name": "Unlock the door first",
+      "conditions": [
+        {
+          "value": "has_key",
+          "is": "equal",
+          "than": true
+        }
+      ],
+      "children": [
+        "to_door",
+        "unlock",
+        "to_thing"
+      ]
+    },
+    "to_thing": {
+      "kind": "move_to",
+      "name": "Go to it",
+      "settings": {
+        "to": {
+          "memory": "thing"
+        },
+        "within": 1.2,
+        "speed": "run"
+      },
+      "conditions": [
+        {
+          "value": "open",
+          "is": "equal",
+          "than": true
+        }
+      ]
+    },
+    "to_door": {
+      "kind": "move_to",
+      "name": "Go to the door",
+      "settings": {
+        "to": {
+          "memory": "door"
+        },
+        "within": 1.2,
+        "speed": "run"
+      }
+    },
+    "unlock": {
+      "kind": "wait",
+      "name": "Unlock the door",
+      "settings": {
+        "seconds": 1.0,
+        "vary": 0.0
+      },
+      "action": {
+        "effects": [
+          {
+            "value": "open",
+            "do": "set",
+            "to": true
+          }
+        ]
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "armed",
+      "name": "armed, with ammo",
+      "values": {
+        "target": 1,
+        "weapon": 2,
+        "armoury_door": 3,
+        "hall_door": 4,
+        "alarm": 5,
+        "armed": true
+      },
+      "cards": [
+        "to_target"
+      ],
+      "plan": [
+        "to_target",
+        "warn",
+        "fire"
+      ]
+    },
+    {
+      "id": "empty",
+      "name": "empty, with a magazine",
+      "values": {
+        "target": 1,
+        "weapon": 2,
+        "armoury_door": 3,
+        "hall_door": 4,
+        "alarm": 5,
+        "armed": true,
+        "ammo": 0
+      },
+      "cards": [
+        "load"
+      ],
+      "plan": [
+        "load",
+        "to_target",
+        "warn",
+        "fire"
+      ]
+    },
+    {
+      "id": "unarmed",
+      "name": "unarmed, armoury open",
+      "values": {
+        "target": 1,
+        "weapon": 2,
+        "armoury_door": 3,
+        "hall_door": 4,
+        "alarm": 5
+      },
+      "cards": [
+        "to_thing"
+      ],
+      "plan": [
+        "to_thing",
+        "pick_up",
+        "to_target",
+        "warn",
+        "fire"
+      ]
+    },
+    {
+      "id": "locked",
+      "name": "armoury locked, has the key",
+      "values": {
+        "target": 1,
+        "weapon": 2,
+        "armoury_door": 3,
+        "hall_door": 4,
+        "alarm": 5,
+        "armoury_open": false,
+        "has_key": true
+      },
+      "cards": [
+        "to_door"
+      ],
+      "plan": [
+        "to_door",
+        "unlock",
+        "to_thing",
+        "pick_up",
+        "to_target",
+        "warn",
+        "fire"
+      ]
+    },
+    {
+      "id": "no_key",
+      "name": "armoury locked, no key",
+      "values": {
+        "target": 1,
+        "weapon": 2,
+        "armoury_door": 3,
+        "hall_door": 4,
+        "alarm": 5,
+        "armoury_open": false
+      },
+      "cards": [
+        "to_thing"
+      ],
+      "plan": [
+        "to_thing",
+        "pull_alarm"
+      ]
+    },
+    {
+      "id": "no_magazine",
+      "name": "empty, no magazine",
+      "values": {
+        "target": 1,
+        "weapon": 2,
+        "armoury_door": 3,
+        "hall_door": 4,
+        "alarm": 5,
+        "armed": true,
+        "ammo": 0,
+        "magazines": 0
+      },
+      "cards": [
+        "to_thing"
+      ],
+      "plan": [
+        "to_thing",
+        "pull_alarm"
+      ]
+    },
+    {
+      "id": "raised",
+      "name": "the same, alarm raised",
+      "values": {
+        "target": 1,
+        "weapon": 2,
+        "armoury_door": 3,
+        "hall_door": 4,
+        "alarm": 5,
+        "armed": true,
+        "ammo": 0,
+        "magazines": 0,
+        "raised": true
+      },
+      "cards": [
+        "take_cover"
+      ],
+      "plan": [
+        "take_cover",
+        "rest"
+      ]
+    }
+  ]
+}

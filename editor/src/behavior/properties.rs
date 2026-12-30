@@ -502,7 +502,12 @@ impl PropertiesPanel {
                             )
                         })
                         .collect();
-                    self.menu(format!("{id}/{}", field.id), text(now), options)
+                    // A file may leave it out.
+                    let now = match now {
+                        Some(now) => text(Some(now)),
+                        None => serde_json::from_str(field.default).unwrap_or_default(),
+                    };
+                    self.menu(format!("{id}/{}", field.id), now, options)
                 }
                 Holds::Memory => {
                     let options = behavior.memory.iter().map(|value| {

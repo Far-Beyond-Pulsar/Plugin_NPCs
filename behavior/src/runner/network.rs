@@ -130,6 +130,25 @@ impl Runner {
         Some(self.network_spec(card)?.trace_from(state, *usable).1)
     }
 
+    /// The Tasks and methods, by their cards, that led to the step which the
+    /// Task Network card `card` is taking, the outermost first.
+    pub fn network_way_of(&self, card: usize) -> Vec<&str> {
+        let plan = self.network_plan_of(card);
+        let (Some(plan), What::Network { spec, .. }) = (plan, &self.tree.cards[card].what) else {
+            return Vec::new();
+        };
+        let laid = spec.search.laid(&plan.record);
+        let around = laid.around.get(plan.at).into_iter().flatten();
+        let cards = around.flat_map(|method| {
+            let mut tasks = spec.search.tasks.iter().zip(&spec.tasks);
+            let task = tasks.find(|(methods, _)| methods.contains(method));
+            let task = task.map(|(_, task)| task.card.as_str());
+            let method = spec.methods[usize::from(*method)].card.as_str();
+            task.into_iter().chain([method])
+        });
+        cards.collect()
+    }
+
     /// The tree card of step `n`.
     fn step_card(&self, card: usize, n: u8) -> usize {
         self.tree.cards[card].children[usize::from(n)]
