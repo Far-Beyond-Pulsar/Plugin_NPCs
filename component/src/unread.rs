@@ -1,5 +1,5 @@
-//! Colliders that look solid and are no ground: physics simulates none that
-//! names a mesh file, so the navmesh has nothing to read of it. The Problems
+//! Colliders that look solid and are no ground: the mesh file they name cannot
+//! be read, so neither physics nor the navmesh has anything of it. The Problems
 //! panel names each one.
 
 use std::collections::HashMap;
@@ -103,9 +103,8 @@ fn finding(named: &Named) -> Finding {
         format!("The collider of {object} is not part of the navmesh"),
     )
     .detail(format!(
-        "It names the mesh file {mesh}, which physics does not simulate and the navmesh does not \
-         read, so NPCs walk through it. Clear its mesh to use what the object shows, or give it a \
-         box or another shape."
+        "It names the mesh file {mesh}, which cannot be read, so NPCs walk through it. Choose \
+         another file, or clear its mesh to use what the object shows."
     ))
     .subject("NPC navigation")
     .location(Location::Object { id: id.clone() })

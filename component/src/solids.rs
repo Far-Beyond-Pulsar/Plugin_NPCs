@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 
+use engine_backend::scene::asset_geometry::asset_geometry;
 use engine_backend::scene::pick::content_triangles;
 use glam::{DMat4, DVec3, Vec3};
 use npcs_nav::build::Solid;
@@ -67,8 +68,43 @@ pub fn read(world: &World, instance: Entity) -> Option<Placed> {
     collider.ok()?.placed().filter(|collider| !collider.trigger)
 }
 
+/// The mesh file `instance` names, when `collider` is read from one.
+pub fn named_file(world: &World, instance: Entity, collider: &Placed) -> Option<String> {
+    if !matches!(collider.shape, ColliderShape::File { .. }) {
+        return None;
+    }
+    let class = instance_engine_class(world, instance)?.to_json().ok()?;
+    Some(Description::deserialize(&class).ok()?.mesh)
+}
+
+/// The scale of `owner`, which a shape read from a file takes.
+pub fn scale_of(world: &World, owner: Entity) -> Vec3 {
+    world_transform_of(world, owner).map_or(Vec3::ONE, |at| Vec3::from_array(at.scale))
+}
+
+/// The triangles of the file at `path`, as large as `scale` makes them. `None`
+/// when it cannot be read or has none.
+pub fn file_triangles(path: &str, scale: Vec3) -> Option<Vec<[Vec3; 3]>> {
+    let asset = asset_geometry(path)?;
+    let corner = |index: u32| {
+        let vertex = asset.vertices.get(index as usize)?;
+        Some(Vec3::from_array(*vertex) * scale)
+    };
+    // A mirrored file keeps its triangles facing outwards.
+    let mirrored = scale.x * scale.y * scale.z < 0.0;
+    let triangles: Vec<[Vec3; 3]> = asset
+        .triangles
+        .iter()
+        .filter_map(|&[a, b, c]| {
+            let [b, c] = if mirrored { [c, b] } else { [b, c] };
+            Some([corner(a)?, corner(b)?, corner(c)?])
+        })
+        .collect();
+    (!triangles.is_empty()).then_some(triangles)
+}
+
 /// What the Problems panel is told of the collider component `instance`, when
-/// it is no ground for naming a mesh file.
+/// the mesh file it names gives no ground.
 #[cfg(feature = "editor")]
 pub fn unread(world: &World, instance: Entity) -> Option<Named> {
     if !world.is_alive(instance) {
@@ -256,8 +292,8 @@ pub fn shown(world: &World, owners: &HashMap<Entity, DMat4>) -> HashMap<Entity, 
     found
 }
 
-/// `collider`, placed at `at`; `shown` is what its object shows, for one that
-/// is made from it.
+/// `collider`, placed at `at`; `shown` is what its object shows, or the file
+/// it names holds, for one that is made from it.
 pub fn solid(collider: &Placed, at: DMat4, shown: Option<&[[Vec3; 3]]>) -> Option<Solid> {
     let origin = at.w_axis.truncate();
     let turn = glam::DMat3::from_mat4(at);

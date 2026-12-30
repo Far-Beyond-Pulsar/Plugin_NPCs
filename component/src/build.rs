@@ -89,6 +89,20 @@ const FIT_AGAIN: Duration = Duration::from_millis(500);
 /// Changes when tiles come out different from the same input.
 const REVISION: u8 = 1;
 
+/// The files read in one pass, so that many colliders of one are read once.
+#[derive(Default)]
+struct Files(HashMap<(String, [u32; 3]), Option<Arc<Vec<[Vec3; 3]>>>>);
+
+impl Files {
+    fn triangles(&mut self, path: &str, scale: Vec3) -> Option<Arc<Vec<[Vec3; 3]>>> {
+        let key = (path.to_owned(), scale.to_array().map(f32::to_bits));
+        self.0
+            .entry(key)
+            .or_insert_with(|| solids::file_triangles(path, scale).map(Arc::new))
+            .clone()
+    }
+}
+
 struct Known {
     collider: Placed,
     owner: Entity,
@@ -97,6 +111,9 @@ struct Known {
     planet: Option<Entity>,
     at: DMat4,
     shown: Option<Arc<Vec<[Vec3; 3]>>>,
+    /// The file it names and the scale it was read at, for one made from a
+    /// file; `shown` is then what the file holds.
+    file: Option<(String, Vec3)>,
     /// `None` while its object shows nothing.
     solid: Option<(Arc<Solid>, u64, DVec3, DVec3)>,
 }
@@ -207,7 +224,7 @@ pub struct NavmeshBuilder {
     cursors: Vec<ChangeCursor>,
     revision: u64,
     known: HashMap<Entity, Known>,
-    /// Colliders that are no ground for naming a mesh file.
+    /// Colliders that are no ground: the mesh file they name cannot be read.
     unread: Unread,
     /// Colliders to read again, and objects whose triangles may differ.
     changed: HashSet<Entity>,
@@ -820,10 +837,11 @@ impl NavmeshBuilder {
         profiling::profile_scope!("NPCs::ReadColliders");
         let mut touched: Vec<(Entity, Touched)> = Vec::new();
         let mut remake: HashSet<Entity> = HashSet::new();
+        let mut files = Files::default();
         for instance in std::mem::take(&mut self.changed) {
             // A game's author has no panel to read it in.
             #[cfg(feature = "editor")]
-            self.unread.set(instance, solids::unread(world, instance));
+            let mut unread = None;
             let now = world
                 .is_alive(instance)
                 .then(|| solids::read(world, instance))
@@ -841,12 +859,26 @@ impl NavmeshBuilder {
                             planet,
                             at,
                             shown: None,
+                            file: None,
                             solid: None,
                         }
                     });
                     (known.collider, known.owner) = (collider, owner);
                     known.is_moved(&self.planets, placed);
                     known.shown = None;
+                    known.file = solids::named_file(world, instance, &known.collider)
+                        .map(|path| (path, solids::scale_of(world, owner)));
+                    if let Some((path, scale)) = &known.file {
+                        known.shown = files.triangles(path, *scale);
+                        #[cfg(feature = "editor")]
+                        {
+                            unread = known
+                                .shown
+                                .is_none()
+                                .then(|| solids::unread(world, instance))
+                                .flatten();
+                        }
+                    }
                     remake.insert(instance);
                 }
                 _ => touched.extend(
@@ -855,6 +887,8 @@ impl NavmeshBuilder {
                         .and_then(|known| Some((instance, known.bounds()?))),
                 ),
             }
+            #[cfg(feature = "editor")]
+            self.unread.set(instance, unread);
         }
         self.unread.publish();
         // What stands on an object that moved moves; what is made from one
@@ -865,6 +899,14 @@ impl NavmeshBuilder {
                 let placed = solids::placed(world, known.owner);
                 if placed.is_some_and(|placed| known.is_moved(&self.planets, placed)) {
                     remake.insert(instance);
+                }
+                if let Some((path, scale)) = &mut known.file {
+                    let now = solids::scale_of(world, known.owner);
+                    if now != *scale {
+                        *scale = now;
+                        known.shown = files.triangles(path, now);
+                        remake.insert(instance);
+                    }
                 }
                 if solids::shows(&known.collider)
                     && (known.solid.is_none()
@@ -916,7 +958,11 @@ impl NavmeshBuilder {
                 touched.extend(was.into_iter().chain(now).map(|at| (instance, at)));
             }
         }
-        let missing = self.known.values().any(|known| known.solid.is_none());
+        // A file that gave nothing is read again when its collider is, not on a timer.
+        let missing = self
+            .known
+            .values()
+            .any(|known| known.solid.is_none() && known.file.is_none());
         self.look_again = missing.then(|| {
             let wait = self
                 .look_again
