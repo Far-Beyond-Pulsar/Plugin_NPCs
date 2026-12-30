@@ -56,8 +56,8 @@ impl Hash {
     }
 }
 
-/// The collider component `instance`, in its object's space, if it is one that
-/// stands in the way.
+/// The collider component `instance`, in its object's space and as large as its
+/// object makes it, if it is one that stands in the way.
 pub fn read(world: &World, instance: Entity) -> Option<Placed> {
     let owner = attachments::owner_of(world, instance)?;
     if !attachments::is_enabled(world, instance) || mover(world, owner) == Some(Mover::Physics) {
@@ -66,7 +66,9 @@ pub fn read(world: &World, instance: Entity) -> Option<Placed> {
     let class = instance_engine_class(world, instance)?.to_json().ok()?;
     let collider = Description::deserialize(&class)
         .inspect_err(|error| tracing::warn!("a collider is left out of the navmesh: {error}"));
-    collider.ok()?.placed().filter(|collider| !collider.trigger)
+    let scale = scale_of(world, owner).to_array();
+    let placed = collider.ok()?.placed(scale)?;
+    (!placed.trigger).then_some(placed)
 }
 
 /// Whether the collider component `instance` is on a body that follows its
@@ -85,7 +87,8 @@ pub fn named_file(world: &World, instance: Entity, collider: &Placed) -> Option<
     Some(Description::deserialize(&class).ok()?.mesh)
 }
 
-/// The scale of `owner`, which a shape read from a file takes.
+/// The scale of `owner`, which a shape read from a file takes, and one of its
+/// own sizes when it is set to.
 pub fn scale_of(world: &World, owner: Entity) -> Vec3 {
     world_transform_of(world, owner).map_or(Vec3::ONE, |at| Vec3::from_array(at.scale))
 }
@@ -260,8 +263,8 @@ fn mover(world: &World, object: Entity) -> Option<Mover> {
     None
 }
 
-/// Where physics puts a collider of `owner`: its object's place and turn. A
-/// collider's sizes are metres, so scale does not count.
+/// Where physics puts a collider of `owner`: its object's place and turn. Its
+/// scale is in the collider's sizes already ([`read`]).
 pub fn placed(world: &World, owner: Entity) -> Option<DMat4> {
     let at = world_transform_of(world, owner)?;
     let [x, y, z] = at.rotation.map(|degrees| f64::from(degrees).to_radians());
