@@ -164,7 +164,7 @@ fn move_to(world: &mut World, object: Entity, at: DVec3) {
     world.insert(object, Transform::new(place));
 }
 
-fn collider(world: &mut World, at: DVec3, half_extents: [f32; 3]) -> Entity {
+pub(crate) fn collider(world: &mut World, at: DVec3, half_extents: [f32; 3]) -> Entity {
     let shape = "Box".to_owned();
     let collider = ColliderComponent {
         shape,

@@ -358,6 +358,8 @@ pub struct NavmeshBuilder {
     /// Saved tiles that are not looked at while a game still reads colliders:
     /// they have what is on its way.
     later: BTreeSet<(usize, TileKey)>,
+    /// Saved tiles that are not loaded: they are looked at when they are.
+    unlooked: BTreeSet<(usize, TileKey)>,
     /// Tiles of the level that this game built, which no file has as they are.
     own: HashSet<(usize, TileKey)>,
     /// Until when a game waits for meshes that are still loading.
@@ -564,6 +566,12 @@ impl NavmeshBuilder {
             self.due.get_or_insert(Instant::now());
         }
         self.reads_carried = playing && (is_open || self.reads_carried);
+        let arrived = navigation.write().take_arrived();
+        for tile in arrived {
+            if self.unlooked.remove(&tile) {
+                self.dirty.insert(tile);
+            }
+        }
         self.asleep = playing
             && !is_open
             && !cfg!(feature = "editor")
@@ -1445,7 +1453,13 @@ impl NavmeshBuilder {
                     continue;
                 }
                 let (low, high) = build::reach(&grid, key);
-                let built = now.bodies.get(index).and_then(|body| body.built.get(&key));
+                let built = now.stamp_of(index, key);
+                // A saved tile that is out stays as saved until it comes, unless
+                // its ground was changed.
+                if !dug && built.is_some_and(|(_, is_out)| is_out) {
+                    self.unlooked.insert((index, key));
+                    continue;
+                }
                 let lacks = |area: &Area| area.touches(low.to_array(), high.to_array());
                 // A game makes the best of a tile that nobody saved, and of
                 // ground that play changed, and betters it as more comes.
@@ -1478,7 +1492,7 @@ impl NavmeshBuilder {
                     .collect();
                 solids.sort_by_key(|(stamp, _)| *stamp);
                 let stamp = stamp(kind, &within, &solids);
-                let before = built.map(|built| built.stamp);
+                let before = built.map(|(stamp, _)| stamp);
                 // Only the job can tell whether the ground and the water are
                 // the same. One that is under way may still bring what is gone.
                 let is_told = self.ground.has(planet)
@@ -1803,10 +1817,9 @@ pub fn play(world: &mut World) {
     if !has_authority(world) {
         return;
     }
-    let Some(navigation) = navigation::follow(world) else {
+    let Some(navigation) = navigation::follow_as(world, true) else {
         return;
     };
-    navigation.write().playing = true;
     let known = world.query::<&Playing>().next();
     let builder = match known.map(|(_, playing)| playing.0.clone()) {
         Some(builder) => builder,
@@ -1980,6 +1993,10 @@ impl Navigation {
     /// The tiles under one navmesh component, as its file holds them. `None`
     /// before any is built.
     fn to_file(&self, instance: Entity) -> Option<Vec<u8>> {
+        // A game has a part of its tiles only: that is no file.
+        if self.saved.is_some() {
+            return None;
+        }
         let place = self.places.get(&instance)?;
         let bodies: Vec<file::Built> = self
             .bodies
@@ -2013,4 +2030,4 @@ impl Navigation {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

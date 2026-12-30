@@ -6,6 +6,7 @@ use std::ops::ControlFlow;
 use engine_backend::scene::game_hooks::{
     AssetChangedRegistration, ScriptPhaseRegistration, TickPhaseRegistration,
 };
+use engine_backend::scene::level_streaming::sources::AreaReadyRegistration;
 use engine_backend::scene::{ClassSpec, ComponentsBuilder};
 use engine_backend::services::game_line::GameQuestionRegistration;
 use npcs_component::{
@@ -13,7 +14,7 @@ use npcs_component::{
     NavAgentComponent, NavAreaComponent, NavLinkComponent, NavmeshComponent, NoticeableComponent,
     NpcGroupComponent, PatrolRouteComponent, ScheduleComponent, SensesComponent, SpawnerComponent,
     SpotSearchComponent, SquadComponent, agent, build as navmesh, controller, group, navigation,
-    schedule, senses, spawner, watch,
+    saved, schedule, senses, spawner, watch,
 };
 use pulsar_class::replication::SharedStateRegistration;
 use pulsar_settings::project::ProjectSettingsRegistration;
@@ -91,6 +92,13 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
             })
         }),
         after_scripts: None,
+    });
+
+    // A teleport waits until the navmesh is there too.
+    p.add(AreaReadyRegistration {
+        origin: p.origin(),
+        name: "npcs.navmesh",
+        is_ready: saved::is_ready,
     });
 
     // The hour's activity is in memory before NPCs decide: phases run in name
