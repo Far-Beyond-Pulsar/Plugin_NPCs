@@ -5,19 +5,20 @@
 //! body that physics moves is left out, and one that a script moves
 //! ([`is_carried`]) is in the way of those who fly or swim alone.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 
 use engine_backend::scene::asset_geometry::asset_geometry;
-use engine_backend::scene::pick::content_triangles;
+use engine_backend::scene::content::triangles_of;
 use glam::{DMat4, DVec3, Vec3};
 use npcs_nav::build::Solid;
 use physics_api::body::{BodyType, RigidBody};
 use physics_api::character::CharacterController;
 use physics_api::collider::{ColliderShape, Description, Placed};
 use physics_api::world::Shape;
+use pulsar_scene_model::SceneWorldExt;
 use pulsar_scene_model::attachments;
-use pulsar_scene_model::components::Parent;
-use pulsar_scene_model::hierarchy_transform::{MAX_DEPTH, world_transform_of};
+use pulsar_scene_model::components::{Parent, StableId};
+use pulsar_scene_model::hierarchy_transform::{MAX_DEPTH, world_matrix_of, world_transform_of};
 use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::instances::instance_engine_class;
 use serde::Deserialize;
@@ -228,6 +229,11 @@ enum Mover {
     Script,
 }
 
+/// Whether a component of `class` may move the object it is on.
+pub fn is_body(class: &str) -> bool {
+    class == CHARACTER || class == RigidBody::CLASS
+}
+
 /// What moves `object`; `None` for one that stands still.
 fn mover(world: &World, object: Entity) -> Option<Mover> {
     let bodies = RigidBody::resolve();
@@ -275,45 +281,47 @@ pub fn placed(world: &World, owner: Entity) -> Option<DMat4> {
     ))
 }
 
-/// The triangles each of `owners`' objects shows, with everything under it,
-/// in the frame its collider is placed in. A triangle belongs to the nearest
-/// owner above it. One that shows nothing (yet) is absent.
-pub fn shown(world: &World, owners: &HashMap<Entity, DMat4>) -> HashMap<Entity, Vec<[Vec3; 3]>> {
-    let into: HashMap<Entity, DMat4> = owners
-        .iter()
-        .map(|(&owner, at)| (owner, at.inverse()))
-        .collect();
-    let claimed = |mut at: Entity| {
-        for _ in 0..MAX_DEPTH {
-            if into.contains_key(&at) {
-                return Some(at);
-            }
-            at = world.get::<Parent>(at)?.0;
+/// The nearest of `owners` that `object` is, or is under: what the object shows
+/// is part of its collider. `None` when there is none.
+fn owner_above(world: &World, owners: &HashSet<Entity>, object: Entity) -> Option<Entity> {
+    let mut at = object;
+    for _ in 0..MAX_DEPTH {
+        if owners.contains(&at) {
+            return Some(at);
         }
-        None
-    };
-    let mut found: HashMap<Entity, Vec<[Vec3; 3]>> = HashMap::new();
-    let mut current: Option<(Entity, Option<(Entity, DMat4)>)> = None;
-    let wanted = |object| claimed(object).is_some();
-    content_triangles(world, &wanted, &mut |object, corners| {
-        if current.is_none_or(|(last, _)| last != object) {
-            let place = claimed(object).and_then(|owner| {
-                let matrix =
-                    pulsar_scene_model::hierarchy_transform::world_matrix_of(world, object)?;
-                Some((owner, into[&owner] * matrix))
-            });
-            current = Some((object, place));
-        }
-        if let Some((_, Some((owner, matrix)))) = current {
-            let corners = corners.map(|c| {
-                matrix
-                    .transform_point3(DVec3::new(c.x.into(), c.y.into(), c.z.into()))
-                    .as_vec3()
-            });
-            found.entry(owner).or_default().push(corners);
-        }
-        true
-    });
+        at = world.get::<Parent>(at)?.0;
+    }
+    None
+}
+
+/// The triangles that `owner`, one of `owners`, shows with everything under it,
+/// in the frame its collider is placed in: `placed`. What is under another of
+/// `owners` is part of that one.
+pub fn shown(
+    world: &World,
+    owners: &HashSet<Entity>,
+    owner: Entity,
+    placed: DMat4,
+) -> Vec<[Vec3; 3]> {
+    let into = placed.inverse();
+    let below = world.descendants_of(Some(owner));
+    let own = below
+        .into_iter()
+        .filter(|&object| owner_above(world, owners, object) == Some(owner));
+    let objects: HashSet<Entity> = [owner].into_iter().chain(own).collect();
+    let mut parts = triangles_of(world, &objects);
+    // A level that streams makes its objects in another order each time, and the
+    // same solid has the same stamp.
+    parts.sort_by_cached_key(|&(object, _)| world.get::<StableId>(object).map(|id| id.0.clone()));
+    let mut found = Vec::new();
+    for (object, triangles) in parts {
+        let Some(matrix) = world_matrix_of(world, object).map(|matrix| into * matrix) else {
+            continue;
+        };
+        triangles(&mut |corners| {
+            found.push(corners.map(|corner| matrix.transform_point3(corner.as_dvec3()).as_vec3()));
+        });
+    }
     found
 }
 
