@@ -109,8 +109,6 @@ impl Files {
 
 struct Known {
     collider: Placed,
-    /// A script moves it: open space has it and the navmesh does not.
-    is_carried: bool,
     owner: Entity,
     /// In the world, and in the frame of the planet it is on, if any.
     placed: DMat4,
@@ -122,6 +120,8 @@ struct Known {
     file: Option<(String, Vec3)>,
     /// `None` while its object shows nothing.
     solid: Option<(Arc<Solid>, u64, DVec3, DVec3)>,
+    /// A script moves it: open space has it and the navmesh does not.
+    is_carried: bool,
 }
 
 impl Known {
@@ -883,7 +883,6 @@ impl NavmeshBuilder {
                         let (planet, at) = on_ground(&self.planets, placed);
                         Known {
                             collider,
-                            is_carried,
                             owner,
                             placed,
                             planet,
@@ -891,10 +890,11 @@ impl NavmeshBuilder {
                             shown: None,
                             file: None,
                             solid: None,
+                            is_carried,
                         }
                     });
-                    (known.collider, known.owner) = (collider, owner);
                     known.is_carried = is_carried;
+                    (known.collider, known.owner) = (collider, owner);
                     known.is_moved(&self.planets, placed);
                     known.shown = None;
                     known.file = solids::named_file(world, instance, &known.collider)
