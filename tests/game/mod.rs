@@ -17,8 +17,8 @@ use pulsar_scene_model::attachments::{self, NewInstance};
 use pulsar_scene_model::{Name, Transform, TransformValue};
 use pulsar_scenedb::{Component, Entity, World};
 use pulsar_solids::{
-    ChangeLog, ColumnArea, Footing, PlacedSource, Region, SolidColumns, SolidSource,
-    SolidsRegistration,
+    ChangeLog, ColumnArea, Footing, Met, PlacedSource, Placement, Ray, Region, SolidColumns,
+    SolidSource, SolidsRegistration,
 };
 use pulsar_world_registry::pulsar_script_vm::Value as ScriptValue;
 
@@ -76,6 +76,30 @@ impl SolidSource for Field {
             out.add(column, f64::NEG_INFINITY, (ground * 10.0).round() / 10.0);
         }
         Footing::Known
+    }
+
+    fn frame(&self) -> Option<Placement> {
+        Some(Placement::IDENTITY)
+    }
+
+    /// Straight down, which is all that is asked of it here.
+    fn raycast(&self, ray: &Ray) -> Option<Met> {
+        let area = ColumnArea {
+            min: [ray.from.x - 0.005, ray.from.z - 0.005],
+            cell: 0.01,
+            size: [1; 2],
+        };
+        let mut solid = SolidColumns::default();
+        let is_there = ray.way.y < -0.99 && self.columns(&area, &mut solid);
+        let mut top = None;
+        solid.solid(area.len(), |all| {
+            top = all.iter().map(|it| it.top).reduce(f64::max)
+        });
+        let distance = (ray.from.y - top.filter(|_| is_there)?).max(0.0);
+        (distance <= ray.reach).then_some(Met {
+            distance,
+            normal: DVec3::Y,
+        })
     }
 
     fn changes(&self, cursor: u64, out: &mut Vec<Region>) -> u64 {
