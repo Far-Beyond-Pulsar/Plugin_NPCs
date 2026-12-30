@@ -59,8 +59,7 @@ fn who_follows_an_object_that_goes_away_says_so() {
     game.settle();
     // One is on its way when what it follows goes, the other has no way yet.
     for seconds in [1.0, 0.0] {
-        let (walker, agent) =
-            game.object(DVec3::new(-6.0, 0.0, 0.0), NavAgentComponent::default());
+        let (walker, agent) = game.object(DVec3::new(-6.0, 0.0, 0.0), NavAgentComponent::default());
         let (target, _) = game.object(DVec3::new(6.0, 0.0, 0.0), Course::default());
         agent::move_to(&mut game.world, agent, Goal::Object(target)).unwrap();
         for _ in 0..(seconds / FRAME) as usize {
