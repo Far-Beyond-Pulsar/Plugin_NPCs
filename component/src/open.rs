@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use glam::DVec3;
@@ -92,15 +93,20 @@ pub(crate) struct Open {
     pub kind: Kind,
     pub ground: Ground,
     pub space: OpenSpace,
-    /// The tiles that changed last, the newest first, and how many ever
-    /// did.
+    /// The tiles that changed last, the newest first.
     changes: VecDeque<TileKey>,
+    /// Counts the changes, from a number of its own: no other open space ever
+    /// has the same.
     pub version: u64,
     pub tiles: HashMap<TileKey, Wanted>,
 }
 
 /// Changes that are known: whoever looks after more looks at everything.
 const CHANGES: usize = 512;
+
+/// The first version of the next open space, over the bits that count changes.
+static NEXT: AtomicU64 = AtomicU64::new(1);
+const COUNT_BITS: u32 = 32;
 
 impl Open {
     pub fn new(kind: Kind) -> Self {
@@ -113,7 +119,7 @@ impl Open {
             },
             space: OpenSpace::new(grid),
             changes: VecDeque::new(),
-            version: 1,
+            version: NEXT.fetch_add(1, Ordering::Relaxed) << COUNT_BITS,
             tiles: HashMap::new(),
             kind,
         }
@@ -126,11 +132,15 @@ impl Open {
         self.changes.push_front(key);
     }
 
-    /// Whether any of `tiles` changed after `version`.
+    /// Whether any of `tiles` changed after `version`, or that is one of another
+    /// open space.
     pub fn has_changed(&self, tiles: &[TileKey], version: u64) -> bool {
-        let count = (self.version - version) as usize;
-        let mut last = self.changes.iter().take(count);
-        count > self.changes.len() || last.any(|key| tiles.contains(key))
+        let count = self.version.checked_sub(version);
+        let Some(count) = count.filter(|&count| count <= self.changes.len() as u64) else {
+            return true;
+        };
+        let mut last = self.changes.iter().take(count as usize);
+        last.any(|key| tiles.contains(key))
     }
 
     /// Where the middle of a body is whose object is at `at`, both in space.
@@ -199,5 +209,49 @@ impl Navigation {
         let planet = self.planets.at(position);
         let planet = planet.map(|planet| (planet.object, planet.radius));
         Kind::new(&self.body_type(name), swims, planet)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HERE: TileKey = TileKey { x: 0, z: 0 };
+    const THERE: TileKey = TileKey { x: 1, z: 0 };
+
+    fn change(open: &mut Open, key: TileKey) {
+        let tile = OpenTile::new(&open.kind.grid(), key, std::iter::empty(), None, None);
+        open.insert(key, tile);
+    }
+
+    #[test]
+    fn a_change_is_seen_where_it_is_and_after_too_many() {
+        let mut open = Open::new(Kind::new(&Body::default(), false, None));
+        change(&mut open, HERE);
+        let seen = open.version;
+        assert!(!open.has_changed(&[HERE], seen));
+        change(&mut open, THERE);
+        assert!(open.has_changed(&[THERE], seen));
+        assert!(!open.has_changed(&[HERE], seen), "only its neighbour did");
+        for _ in 0..CHANGES {
+            change(&mut open, THERE);
+        }
+        assert!(open.has_changed(&[HERE], seen), "nobody knows any more");
+    }
+
+    /// One that flew and now swims has a version of the other open space, and
+    /// that may have changed more often than this one, less often or as often.
+    #[test]
+    fn a_version_of_another_open_space_is_always_a_change() {
+        let [mut sky, mut lake] =
+            [false, true].map(|swims| Open::new(Kind::new(&Body::default(), swims, None)));
+        for _ in 0..3 {
+            change(&mut sky, HERE);
+        }
+        for _ in 0..6 {
+            assert!(lake.has_changed(&[HERE], sky.version));
+            assert!(sky.has_changed(&[HERE], lake.version));
+            change(&mut lake, THERE);
+        }
     }
 }
