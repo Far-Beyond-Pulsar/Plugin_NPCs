@@ -8,16 +8,19 @@ use npcs_behavior::document::{
     ActionData, Behavior, Condition, Does, EXPECTED_WITHIN, Effect, Goal, Input, Is, Keep, Made,
     NearCost, Node, PER_METRE, ValueType,
 };
-use npcs_behavior::tree::{Outcome, Value as Held, What};
+use npcs_behavior::tree::{Outcome, Tree, Value as Held, What};
 use npcs_behavior::{edit, kinds, why};
 use rust_i18n::t;
 use serde_json::{Value, json};
 use ui::{ActiveTheme as _, IconName, h_flex, v_flex};
 
 use super::{Choose, PropertiesPanel, Set, Write, is_title, line, section, shown, typed};
-use crate::behavior::editor::BehaviorEditor;
+use crate::behavior::editor::{BehaviorEditor, Trial};
 
 const NUMBERS: [ValueType; 2] = [ValueType::Number, ValueType::Integer];
+
+/// Ways passed over that *Try it* lists of a Task Network.
+const LISTED: usize = 40;
 
 /// A change of one card's action data.
 fn action_of(node: &mut Node) -> &mut ActionData {
@@ -455,8 +458,25 @@ impl PropertiesPanel {
                 .text_color(theme.muted_foreground)
                 .child(t!("Npcs.Behavior.Plan.Effects").to_string()),
         );
-        for (index, effect) in data.effects.iter().enumerate() {
-            panel = panel.child(self.effect(id, behavior, index, effect, window, cx));
+        self.effects(panel, id, node, behavior, false, window, cx)
+    }
+
+    /// What an action or a step changes, into `panel`. A step of a Task Network
+    /// `counts`: it can add to a whole number.
+    #[expect(clippy::too_many_arguments)]
+    pub(super) fn effects(
+        &mut self,
+        mut panel: Div,
+        id: &str,
+        node: &Node,
+        behavior: &Behavior,
+        counts: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let effects = node.action.iter().flat_map(|action| &action.effects);
+        for (index, effect) in effects.enumerate() {
+            panel = panel.child(self.effect(id, behavior, index, effect, counts, window, cx));
         }
         let first = behavior.memory.first().map(|value| value.id.clone());
         let add = self.on_card(id, "effects/add", move |node| {
@@ -475,12 +495,14 @@ impl PropertiesPanel {
             .into_any_element()
     }
 
+    #[expect(clippy::too_many_arguments)]
     fn effect(
         &mut self,
         id: &str,
         behavior: &Behavior,
         index: usize,
         effect: &Effect,
+        counts: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -508,10 +530,20 @@ impl PropertiesPanel {
                 (value.name.clone(), change(self, pick))
             })
             .collect();
-        let does = [Does::Set, Does::Clear, Does::Fill]
+        let is_whole = value.is_some_and(|value| value.value_type == ValueType::Integer);
+        let does = [Does::Set, Does::Clear, Does::Fill, Does::Add]
             .into_iter()
+            .filter(|does| *does != Does::Add || counts && is_whole)
             .map(|does| {
-                let pick = Rc::new(move |effect: &mut Effect| effect.does = does);
+                let pick = Rc::new(move |effect: &mut Effect| {
+                    effect.does = does;
+                    if does == Does::Add {
+                        // Only the planner knows how much it adds.
+                        effect.made = Made::Written;
+                        effect.keep = Keep::Memory;
+                        effect.to = Some(json!(1));
+                    }
+                });
                 (does_title(does), change(self, pick))
             })
             .collect();
@@ -550,7 +582,7 @@ impl PropertiesPanel {
                         remove,
                     )),
             );
-        if let Some(value) = value.filter(|_| effect.does == Does::Set) {
+        if let Some(value) = value.filter(|_| matches!(effect.does, Does::Set | Does::Add)) {
             let value_type = value.value_type;
             let now = effect.to.as_ref().map(shown).unwrap_or_default();
             let control = if value_type == ValueType::YesNo {
@@ -578,6 +610,9 @@ impl PropertiesPanel {
                 self.text(&format!("{id}/{field}/to"), &now, "", write, window, cx)
             };
             row = row.child(control);
+        }
+        if effect.does == Does::Add && effect.made == Made::Written {
+            return row.into_any_element();
         }
         row = row.child(self.menu(format!("{id}/{field}/as"), made_title(effect.made), made));
         match effect.made {
@@ -643,25 +678,7 @@ impl PropertiesPanel {
         let What::Plan(plan) = &tree.cards[card].what else {
             return None;
         };
-        let mut memory: Vec<Held> = tree
-            .memory
-            .iter()
-            .map(|slot| slot.default.clone())
-            .collect();
-        for (name, value) in &trial.values {
-            if let Some(slot) = tree.memory.iter().position(|slot| slot.id == *name) {
-                memory[slot] = value.clone();
-            }
-        }
-        let mut panel = section(t!("Npcs.Behavior.Plan.TryIt").to_string(), cx);
-        for slot in plan.reads() {
-            let known = &tree.memory[slot];
-            let (name, value_type) = (known.id.clone(), known.value_type);
-            let now = memory[slot].clone();
-            let key = format!("{id}/try/{name}");
-            let control = self.trial_control(&key, name, value_type, now, window, cx);
-            panel = panel.child(line(known.name.clone(), control, cx));
-        }
+        let (mut panel, memory) = self.trial(id, &tree, &trial, plan.reads(), window, cx);
         let mut far: Vec<usize> = plan
             .actions
             .iter()
@@ -717,6 +734,102 @@ impl PropertiesPanel {
 }
 
 impl PropertiesPanel {
+    /// *Try it*, begun with a control for each memory value of `reads`; and the
+    /// memory they make.
+    fn trial(
+        &mut self,
+        id: &str,
+        tree: &Tree,
+        trial: &Trial,
+        reads: impl IntoIterator<Item = usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Div, Vec<Held>) {
+        let mut memory: Vec<Held> = tree
+            .memory
+            .iter()
+            .map(|slot| slot.default.clone())
+            .collect();
+        for (name, value) in &trial.values {
+            if let Some(slot) = tree.memory.iter().position(|slot| slot.id == *name) {
+                memory[slot] = value.clone();
+            }
+        }
+        let mut panel = section(t!("Npcs.Behavior.Plan.TryIt").to_string(), cx);
+        for slot in reads {
+            let known = &tree.memory[slot];
+            let (name, value_type) = (known.id.clone(), known.value_type);
+            let now = memory[slot].clone();
+            let key = format!("{id}/try/{name}");
+            let control = self.trial_control(&key, name, value_type, now, window, cx);
+            panel = panel.child(line(known.name.clone(), control, cx));
+        }
+        (panel, memory)
+    }
+
+    /// Set what a Task Network reads by hand, and see its plan and why it takes
+    /// no way that comes first.
+    pub(super) fn try_network(
+        &mut self,
+        id: &str,
+        editor: &Entity<BehaviorEditor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let theme = cx.theme().clone();
+        let (tree, trial) = {
+            let editor = editor.read(cx);
+            (editor.plan_tree()?, editor.trial.clone())
+        };
+        let card = tree.cards.iter().find(|card| card.id == id)?;
+        let What::Network { spec, .. } = &card.what else {
+            return None;
+        };
+        let (mut panel, memory) = self.trial(id, &tree, &trial, spec.reads(), window, cx);
+        let (found, tried) = spec.trace(&memory, Default::default());
+        let (said, bad) = match found {
+            Ok(way) if way.steps.is_empty() => {
+                (t!("Npcs.Behavior.Network.NothingToDo").to_string(), false)
+            }
+            Ok(way) => {
+                let steps = way.steps.iter();
+                let steps = steps.map(|&n| spec.steps[usize::from(n)].name.as_str());
+                (steps.collect::<Vec<_>>().join(" → "), false)
+            }
+            Err(found) => (why::no_way(found), true),
+        };
+        panel = panel.child(
+            div()
+                .text_xs()
+                .text_color(if bad { theme.danger } else { theme.foreground })
+                .child(said),
+        );
+        let ways = why::ways(&tree, spec, &tried, &|_| String::new());
+        let passed = ways.into_iter().filter_map(|way| {
+            let why = way.stopped?;
+            Some(format!("{}, {}: {why}", way.task, way.method))
+        });
+        let passed: Vec<String> = passed.collect();
+        if !passed.is_empty() {
+            let title = t!("Npcs.Behavior.Network.PassedOver").to_string();
+            panel = panel.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(title),
+            );
+        }
+        let more = passed.len().saturating_sub(LISTED);
+        for line in passed.into_iter().take(LISTED) {
+            panel = panel.child(div().pl_2().text_xs().child(line));
+        }
+        if more > 0 {
+            let text = t!("Npcs.Behavior.Network.More", count = more).to_string();
+            panel = panel.child(div().pl_2().text_xs().child(text));
+        }
+        Some(panel.into_any_element())
+    }
+
     /// A control for a value set by hand, to try or to test with.
     pub(super) fn trial_control(
         &mut self,

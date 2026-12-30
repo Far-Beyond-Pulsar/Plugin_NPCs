@@ -1,0 +1,2 @@
+# Pulsar project: Locked Armoury: an NPC with a Task Network. Its weapon is behind a locked door.
+# Open it with: cargo run --release -p pulsar_engine -- --project-path plugins/vendor/npcs/examples/locked_armoury

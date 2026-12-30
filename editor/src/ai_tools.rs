@@ -68,6 +68,7 @@ pub fn npc_why(ctx: &ToolContext, id: String) -> Result<Value> {
         "cards": thoughts.cards,
         "memory": memory.collect::<serde_json::Map<_, _>>(),
         "not_yet": thoughts.not_yet,
+        "passed_over": thoughts.passed_over,
         "decided": decided.collect::<Vec<_>>(),
         "problem": thoughts.problem,
     }))
@@ -204,7 +205,8 @@ pub fn behavior_format() -> Result<Value> {
                 after it as soon as its conditions hold; stop makes it end when they no longer do",
             "limits": "{ cooldown?: s, time_limit?: s, repeat?: times (0 for ever), invert?, ignore_failure? }",
             "memory": "what the NPC knows: [{ id, name, type: number | integer | yes_no | text | object | \
-                position, default?, per_npc?: set on each NPC in the level, filled_by?: { sense, class?: for \
+                position, default?, per_npc?: set on each NPC in the level, from_outside?: the level or a \
+                script sets it, filled_by?: { sense, class?: for \
                 nearest, the component to look for, within?: m } }]",
             "senses": SENSES,
             "tasks": "Blueprint graphs of this behavior; keep them as they are",
@@ -224,7 +226,7 @@ pub fn behavior_read(path: String) -> Result<Value> {
     let outline = edit::outline(&behavior).into_iter().map(|(id, depth)| {
         let node = &behavior.nodes[id];
         let title = edit::title(&behavior, node);
-        let lines = edit::lines(&behavior, node).join("; ");
+        let lines = edit::lines(&behavior, id).join("; ");
         format!("{}{id}: {title} ({lines})", "  ".repeat(depth))
     });
     Ok(json!({
@@ -237,7 +239,8 @@ pub fn behavior_read(path: String) -> Result<Value> {
 }
 
 /// Plan from values you give, as the editor's Try it does, without playing
-/// the level: what each goal of each Plan card comes to.
+/// the level: what each goal of each Plan card comes to, and the plan of each
+/// Task Network with every way it tried and what stopped it.
 ///
 /// # Arguments
 /// * `path` - The behavior file in the project.
@@ -278,8 +281,10 @@ pub fn npc_plan_try(path: String, values: Option<Value>, metres: Option<Value>) 
     }
     let cards = tree.cards.iter().enumerate();
     let plans = cards.filter_map(|(card, it)| {
-        let tree::What::Plan(plan) = &it.what else {
-            return None;
+        let plan = match &it.what {
+            tree::What::Plan(plan) => plan,
+            tree::What::Network { spec, .. } => return Some(network(&tree, card, spec, &memory)),
+            _ => return None,
         };
         let goals = plan.try_it(&memory, &far).into_iter().map(|tried| {
             let goal = &plan.goals[tried.goal].name;
@@ -299,6 +304,29 @@ pub fn npc_plan_try(path: String, values: Option<Value>, metres: Option<Value>) 
         Some(json!({ "card": it.id, "goals": goals.collect::<Vec<_>>() }))
     });
     Ok(json!({ "cards": plans.collect::<Vec<_>>() }))
+}
+
+/// What a Task Network comes to from `memory`.
+fn network(
+    tree: &tree::Tree,
+    card: usize,
+    spec: &tree::NetworkSpec,
+    memory: &[tree::Value],
+) -> Value {
+    let (found, tried) = spec.trace(memory, Default::default());
+    let ways = why::ways(tree, spec, &tried, &|bits| bits.to_string());
+    let ways = ways.into_iter().map(|way| {
+        json!({ "task": way.task, "method": way.method, "card": way.card, "stopped": way.stopped })
+    });
+    let ways: Vec<_> = ways.collect();
+    let id = &tree.cards[card].id;
+    match found {
+        Ok(way) => {
+            let steps = way.steps.iter().map(|&n| &spec.steps[usize::from(n)].card);
+            json!({ "card": id, "plan": steps.collect::<Vec<_>>(), "ways": ways })
+        }
+        Err(found) => json!({ "card": id, "no_plan": why::no_way(found), "ways": ways }),
+    }
 }
 
 /// Write a behavior file, new or in place of what it holds. Nothing is written

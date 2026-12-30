@@ -5,7 +5,7 @@ use crate::edit::number;
 use crate::htn;
 use crate::plan::NoPlan;
 use crate::runner::{Decision, Did, Replan, Runner};
-use crate::tree::{Source, Test, Tree, Value, What};
+use crate::tree::{NetworkSpec, Source, Test, Tree, Value, What};
 
 /// `object` names an object of the level.
 pub fn value(value: &Value, object: &dyn Fn(u64) -> String) -> String {
@@ -92,6 +92,97 @@ pub fn no_way(why: htn::NoPlan) -> String {
         htn::NoPlan::TooLong => format!("it would take more than {} steps", htn::STEPS),
         htn::NoPlan::TooDeep => format!("its Tasks go more than {} deep", htn::DEPTH),
     }
+}
+
+/// A way of doing a Task that a Task Network looked at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Way {
+    /// How far inside other Tasks its own is, from 1.
+    pub depth: usize,
+    pub task: String,
+    pub method: String,
+    /// The method's card.
+    pub card: String,
+    /// What stopped it; none for a way of the plan.
+    pub stopped: Option<String>,
+}
+
+/// What a search of the Task Network `spec` in `tree` tried, in its order.
+pub fn ways(
+    tree: &Tree,
+    spec: &NetworkSpec,
+    tried: &[htn::Tried],
+    object: &dyn Fn(u64) -> String,
+) -> Vec<Way> {
+    let tried = tried.iter().map(|tried| {
+        let method = &spec.methods[usize::from(tried.method)];
+        Way {
+            depth: usize::from(tried.depth),
+            task: spec.tasks[usize::from(tried.task)].name.clone(),
+            method: method.name.clone(),
+            card: method.card.clone(),
+            stopped: tried.stopped.map(|stop| stopped(tree, spec, stop, object)),
+        }
+    });
+    tried.collect()
+}
+
+fn stopped(
+    tree: &Tree,
+    spec: &NetworkSpec,
+    stop: htn::Stop,
+    object: &dyn Fn(u64) -> String,
+) -> String {
+    let needs = |what: String| match stop.step {
+        Some(step) => format!("{} would need {what}", spec.steps[usize::from(step)].name),
+        None => format!("needs {what}"),
+    };
+    match stop.why {
+        htn::Why::Facts(missing) => {
+            let facts = spec.facts.iter().enumerate();
+            let missing = facts.filter(|(n, _)| missing & (1 << n) != 0);
+            let missing =
+                missing.map(|(_, fact)| comparison(tree, fact.slot, fact.is, &fact.than, object));
+            needs(missing.collect::<Vec<_>>().join(" and "))
+        }
+        htn::Why::Counter(check) => {
+            let slot = spec.counters[usize::from(check.counter)];
+            let than = &spec.operands[usize::from(check.than)];
+            needs(comparison(tree, slot, check.is, than, object))
+        }
+        htn::Why::Unusable => match stop.step {
+            Some(step) => format!(
+                "{} rests, is left out for a while, or its condition says no",
+                spec.steps[usize::from(step)].name
+            ),
+            None => "its condition says no".into(),
+        },
+        htn::Why::Never => "what its Task was given rules it out".into(),
+        htn::Why::TooLong => format!("it would take more than {} steps", htn::STEPS),
+        htn::Why::TooDeep => format!("its Tasks go more than {} deep", htn::DEPTH),
+        htn::Why::Itself => "it comes back to its own Task with nothing changed".into(),
+        htn::Why::NoMethod => "it needs a Task that has no method".into(),
+    }
+}
+
+/// The ways the Task Networks being run passed over when they last planned,
+/// a line each.
+pub fn passed_over(runner: &Runner, object: &dyn Fn(u64) -> String) -> Vec<String> {
+    let tree = runner.tree();
+    let cards = tree.cards.iter().enumerate();
+    let networks = cards.filter_map(|(card, it)| match &it.what {
+        // One that found no way has ended, and is what one wants to know of.
+        What::Network { spec, .. } => Some((spec, runner.network_trace_of(card)?)),
+        _ => None,
+    });
+    let lines = networks.flat_map(|(spec, tried)| {
+        let ways = ways(tree, spec, &tried, object).into_iter();
+        ways.filter_map(|way| {
+            let why = way.stopped?;
+            Some(format!("{}, {}: {why}", way.task, way.method))
+        })
+    });
+    lines.collect()
 }
 
 /// What each branch of a running Best Score card is worth, by its id.
