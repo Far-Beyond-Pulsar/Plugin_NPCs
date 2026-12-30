@@ -79,9 +79,8 @@ fn leaders(game: &Game) -> usize {
 
 /// How many of the `spots` someone holds.
 fn held(game: &Game, spots: &[Entity]) -> usize {
-    let is_held = |&&spot: &&Entity| {
-        claims::held_by_others(&game.world, (What::Spot, spot.bits()), spot) > 0
-    };
+    let is_held =
+        |&&spot: &&Entity| claims::held_by_others(&game.world, (What::Spot, spot.bits()), spot) > 0;
     spots.iter().filter(is_held).count()
 }
 
@@ -143,7 +142,11 @@ fn npcs_destroyed_mid_search_and_mid_task_leave_nothing_behind() {
             frame(&mut game);
         }
         if frames >= 30 {
-            assert_eq!(held(&game, &spots), WORKERS, "round {round}: all have a bench");
+            assert_eq!(
+                held(&game, &spots),
+                WORKERS,
+                "round {round}: all have a bench"
+            );
             assert_eq!(leaders(&game), 1, "round {round}");
         }
         for worker in all {
