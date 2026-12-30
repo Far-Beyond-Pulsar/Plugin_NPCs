@@ -180,6 +180,34 @@ fn a_surface_that_falls_takes_nobody_through_the_bed() {
 }
 
 #[test]
+fn a_trough_takes_one_down_as_far_as_the_bed() {
+    let (mut game, lake) = valley(false);
+    let (object, agent) = game.object(DVec3::new(-25.0, 0.0, 0.0), person());
+    send(&mut game, agent, DVec3::new(0.0, -1.7, 0.0));
+    assert_eq!(until_there(&mut game, agent, 60.0, |_| {}), Status::Arrived);
+    // The bed is 3.2 m under the feet of one that floats at rest.
+    let (mut lowest, mut stood) = (f64::INFINITY, 0);
+    for frame in 0..(13.0 / FRAME) as u32 {
+        let lift = 4.0 * (f64::from(frame) * f64::from(FRAME) * 0.5).sin();
+        lake.lift(lift);
+        game.frame();
+        let at = game.at(object);
+        let floats = lake.level() + lift - DEEP;
+        let wanted = floats.max(bed(at));
+        assert!((at.y - wanted).abs() < 0.1, "{at}, wanted {wanted}");
+        assert!(agent::swims(&game.world, agent));
+        lowest = lowest.min(floats);
+        stood += u32::from(floats < bed(at));
+    }
+    assert!(lowest < -5.7 && stood > 60, "{lowest}, {stood}");
+    // And it still finds its way from there.
+    lake.lift(0.0);
+    send(&mut game, agent, DVec3::new(-25.0, 0.0, 0.0));
+    let status = until_there(&mut game, agent, 60.0, |_| {});
+    assert_eq!(status, Status::Arrived);
+}
+
+#[test]
 fn the_navmesh_follows_a_lake_that_rises() {
     let (mut game, lake) = valley(false);
     let ends = [DVec3::new(-25.0, 0.0, 0.0), DVec3::new(25.0, 0.0, 0.0)];

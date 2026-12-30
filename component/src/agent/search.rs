@@ -188,10 +188,11 @@ fn begin_search(navigation: &Navigation, walker: &mut Walker, to: DVec3) {
     else {
         return;
     };
+    let from = walker.ground.lowered(walker.position, going.rides);
     (going.since, going.revision) = (0.0, body.mesh.revision());
-    let is_coming = || navigation.is_coming(number, walker.position, to);
-    if !walker.ground.is_far(walker.position, to) {
-        match body.search_in_space(walker.position, to) {
+    let is_coming = || navigation.is_coming(number, from, to);
+    if !walker.ground.is_far(from, to) {
+        match body.search_in_space(from, to) {
             Ok(search) => {
                 (going.search, going.aim) = (Some(Box::new(search)), to);
                 going.is_stage = false;
@@ -204,10 +205,10 @@ fn begin_search(navigation: &Navigation, walker: &mut Walker, to: DVec3) {
     // As far as there is ground to go on, until there is more of it.
     going.is_stage = true;
     let on_planet = body.planet().is_some();
-    let way = on_planet.then(|| stage(body, walker.position, to));
+    let way = on_planet.then(|| stage(body, from, to));
     match way.flatten() {
         Some((at, search)) => (going.search, going.aim) = (Some(Box::new(search)), at),
-        None if is_coming() => going.aim = walker.position,
+        None if is_coming() => going.aim = from,
         None => going.end(Status::Failed("there is no way there".into())),
     }
 }

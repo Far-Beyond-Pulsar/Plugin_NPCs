@@ -28,8 +28,10 @@ const OVER: f64 = 0.5;
 pub(super) struct Bed {
     /// Of the feet it was looked for from, in the world.
     from: DVec3,
-    /// Metres down to it, or as far as was looked.
+    /// Metres down to it, without end where none was found.
     down: f64,
+    /// Metres down that were looked at.
+    looked: f64,
     left: f64,
 }
 
@@ -61,24 +63,28 @@ impl<'w> Beds<'w> {
         up.any(|above| above == swimmer)
     }
 
-    /// Metres from `feet` to the bed along `down`, of length 1; [`WAVES`] and
-    /// more is any depth. `known` is what was found for the same swimmer before.
+    /// Metres from `feet` to the bed along `down`, of length 1, and `most` where it
+    /// is no nearer than that. `known` is what was found for the same swimmer before.
     pub fn under(
         &self,
         known: &mut Option<Bed>,
         swimmer: Entity,
         [feet, down]: [DVec3; 2],
+        most: f64,
         seconds: f64,
     ) -> f64 {
         if let Some(bed) = known {
             bed.left -= seconds;
             let moved = feet - bed.from;
             let lower = moved.dot(down);
-            if bed.left > 0.0 && (moved - down * lower).length_squared() < NEAR * NEAR {
-                return (bed.down - lower).max(0.0);
+            let is_known = bed.down.is_finite() || lower + most <= bed.looked;
+            if bed.left > 0.0 && is_known && (moved - down * lower).length_squared() < NEAR * NEAR {
+                return (bed.down - lower).clamp(0.0, most);
             }
         }
-        let length = OVER + WAVES + NEAR;
+        // Farther than asked, for a surface that goes on falling.
+        let looked = WAVES.max(most * 1.5) + NEAR;
+        let length = OVER + looked;
         let ray = pulsar_solids::Ray {
             from: feet - down * OVER,
             way: down,
@@ -95,12 +101,13 @@ impl<'w> Beds<'w> {
             let far = beds.map(|hit| f64::from(hit.distance));
             far.min_by(f64::total_cmp)
         });
-        let far = grounds.chain(solids).fold(length, f64::min) - OVER;
+        let far = grounds.chain(solids).fold(f64::INFINITY, f64::min) - OVER;
         *known = Some(Bed {
             from: feet,
             down: far,
+            looked,
             left: KEPT,
         });
-        far.max(0.0)
+        far.clamp(0.0, most)
     }
 }
