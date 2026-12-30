@@ -82,6 +82,21 @@ fn a_fish_goes_over_the_ridge_and_stays_under_water() {
     assert!(highest > -4.7, "{highest}");
 }
 
+/// Its way goes round a corner of the ridge, and it comes to that from below and
+/// from the side at once.
+#[test]
+fn it_does_not_catch_in_a_corner_of_the_ridge() {
+    for side in [-1.0, 1.0] {
+        let (mut game, _) = lake(false);
+        let start = DVec3::new(side, -4.2, -2.4);
+        let (object, agent) = game.object(start, fish());
+        let goal = DVec3::new(side * -8.0, -5.0, -2.5);
+        send(&mut game, agent, goal);
+        let status = until_there(&mut game, agent, 15.0, |_| {});
+        assert_eq!(status, Status::Arrived, "at {}", game.at(object));
+    }
+}
+
 #[test]
 fn it_cannot_go_on_land() {
     let (mut game, _) = lake(false);
