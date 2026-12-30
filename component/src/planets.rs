@@ -231,6 +231,15 @@ impl Ground {
         self.grid.frame(space)[0]
     }
 
+    /// `space` as much as `by` farther down.
+    pub fn lowered(&self, space: DVec3, by: f64) -> DVec3 {
+        if by == 0.0 {
+            space
+        } else {
+            space - self.up(space) * by
+        }
+    }
+
     /// A way in space along the ground's x and z at `at`.
     #[inline]
     pub fn along(&self, at: DVec3, way: DVec3) -> DVec2 {
