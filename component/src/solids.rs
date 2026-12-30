@@ -1,8 +1,9 @@
 //! What a level's colliders are made of, as triangles.
 //!
 //! Which shape a collider stands for and where it is, the physics plugin says
-//! (`physics_api::collider`). Only what stands still counts: a body that
-//! physics or a script moves is not part of the ground.
+//! (`physics_api::collider`). Only what stands still is part of the ground: a
+//! body that physics moves is left out, and one that a script moves
+//! ([`is_carried`]) is in the way of those who fly or swim alone.
 
 use std::collections::HashMap;
 
@@ -59,13 +60,20 @@ impl Hash {
 /// stands in the way.
 pub fn read(world: &World, instance: Entity) -> Option<Placed> {
     let owner = attachments::owner_of(world, instance)?;
-    if !attachments::is_enabled(world, instance) || moves(world, owner) {
+    if !attachments::is_enabled(world, instance) || mover(world, owner) == Some(Mover::Physics) {
         return None;
     }
     let class = instance_engine_class(world, instance)?.to_json().ok()?;
     let collider = Description::deserialize(&class)
         .inspect_err(|error| tracing::warn!("a collider is left out of the navmesh: {error}"));
     collider.ok()?.placed().filter(|collider| !collider.trigger)
+}
+
+/// Whether the collider component `instance` is on a body that follows its
+/// object, wherever a script puts that.
+pub fn is_carried(world: &World, instance: Entity) -> bool {
+    let owner = attachments::owner_of(world, instance);
+    owner.is_some_and(|owner| mover(world, owner) == Some(Mover::Script))
 }
 
 /// The mesh file `instance` names, when `collider` is read from one.
@@ -111,7 +119,7 @@ pub fn unread(world: &World, instance: Entity) -> Option<Named> {
         return None;
     }
     let owner = attachments::owner_of(world, instance)?;
-    if !attachments::is_enabled(world, instance) || moves(world, owner) {
+    if !attachments::is_enabled(world, instance) || mover(world, owner).is_some() {
         return None;
     }
     let class = instance_engine_class(world, instance)?.to_json().ok()?;
@@ -210,12 +218,19 @@ fn turned(profile: &[(f32, f32)]) -> (Vec<Vec3>, Vec<[u32; 3]>) {
     (vertices, triangles)
 }
 
-/// Whether physics or a script moves `object`.
-fn moves(world: &World, object: Entity) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mover {
+    /// Forces, or it walks.
+    Physics,
+    Script,
+}
+
+/// What moves `object`; `None` for one that stands still.
+fn mover(world: &World, object: Entity) -> Option<Mover> {
     let bodies = RigidBody::resolve();
     let mut at = Some(object);
     for _ in 0..MAX_DEPTH {
-        let Some(object) = at else { break };
+        let object = at?;
         for instance in attachments::instances(world, object) {
             let Some(meta) = attachments::meta(world, instance) else {
                 continue;
@@ -224,18 +239,25 @@ fn moves(world: &World, object: Entity) -> bool {
                 continue;
             }
             if meta.class_name == CHARACTER {
-                return true;
+                return Some(Mover::Physics);
             }
             if meta.class_name == RigidBody::CLASS {
-                return bodies.is_none_or(|bodies| {
-                    bodies.enabled.get(world, instance) != Some(&false)
-                        && bodies.body_type.get(world, instance) != Some(&BodyType::Static)
-                });
+                let Some(bodies) = bodies else {
+                    return Some(Mover::Physics);
+                };
+                if bodies.enabled.get(world, instance) == Some(&false) {
+                    return None;
+                }
+                return match bodies.body_type.get(world, instance) {
+                    Some(BodyType::Static) => None,
+                    Some(BodyType::Kinematic) => Some(Mover::Script),
+                    _ => Some(Mover::Physics),
+                };
             }
         }
         at = world.get::<Parent>(object).map(|parent| parent.0);
     }
-    false
+    None
 }
 
 /// Where physics puts a collider of `owner`: its object's place and turn. A

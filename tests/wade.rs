@@ -316,3 +316,27 @@ fn random(state: &mut u32) -> f32 {
     *state = state.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
     (*state >> 8) as f32 / 16_777_216.0
 }
+
+/// Seconds that somebody takes across, in a current.
+fn crosses(flow: DVec3) -> f64 {
+    let (mut game, mut lake) = valley(false);
+    lake.flow = flow;
+    for (_, there) in game.world.query_mut::<&mut Lake>() {
+        *there = lake.clone();
+    }
+    let (_, agent) = game.object(DVec3::new(-22.0, 0.0, 0.0), person());
+    send(&mut game, agent, DVec3::new(22.0, 0.0, 0.0));
+    let mut frames = 0;
+    let status = until_there(&mut game, agent, 90.0, |_| frames += 1);
+    assert_eq!(status, Status::Arrived, "{flow}");
+    f64::from(frames) * f64::from(FRAME)
+}
+
+#[test]
+fn a_current_carries_whoever_swims_at_the_surface() {
+    // They swim at 1 m/s.
+    let still = crosses(DVec3::ZERO);
+    let (down, up) = (crosses(DVec3::X), crosses(DVec3::NEG_X * 0.5));
+    assert!(down < still * 0.8, "{down} down, {still} without");
+    assert!(up > still * 1.3, "{up} up, {still} without");
+}

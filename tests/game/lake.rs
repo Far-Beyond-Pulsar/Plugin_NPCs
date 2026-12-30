@@ -14,14 +14,22 @@ use pulsar_scenedb::{Entity, World};
 pub struct Lake {
     pub mm: Arc<AtomicI64>,
     pub moves: bool,
+    /// m/s.
+    pub flow: DVec3,
 }
 
 impl Lake {
     /// Into `world`, everywhere under `level` metres.
     pub fn fill(world: &mut World, level: f64, moves: bool) -> Self {
+        Self::river(world, level, moves, DVec3::ZERO)
+    }
+
+    /// The same, flowing.
+    pub fn river(world: &mut World, level: f64, moves: bool, flow: DVec3) -> Self {
         let lake = Self {
             mm: Arc::new(AtomicI64::new((level * 1000.0) as i64)),
             moves,
+            flow,
         };
         let entity = world.spawn();
         world.insert(entity, lake.clone());
@@ -42,7 +50,7 @@ impl Lake {
             liquid: Liquid::named("brine"),
             surface: Surface::Flat(self.level()),
             basin: None,
-            flow: DVec3::ZERO,
+            flow: self.flow,
             density: 1000.0,
         }
     }

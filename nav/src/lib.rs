@@ -13,6 +13,7 @@
 //! - [`follow`]: the points of a way that something else steers along;
 //! - [`water`]: ground for those who swim, at the surface of what is too
 //!   deep to stand in;
+//! - [`current`]: swimming where that flows;
 //! - [`open`]: the same for a body that flies or swims, without a mesh;
 //! - [`avoid`]: keeping out of each other's way;
 //! - [`steer`]: the same in a tight crowd, learned;
@@ -31,6 +32,7 @@ pub mod body;
 pub mod build;
 pub mod columns;
 pub mod crowd;
+pub mod current;
 pub mod file;
 pub mod follow;
 mod islands;
