@@ -85,8 +85,23 @@ impl Level {
         Self { path, half }
     }
 
-    /// A game on this level, or, if not `played`, the editor's look at it.
+    /// A packaged game on this level.
     fn open(&self, viewer: DVec3) -> Game {
+        self.open_as(viewer, true)
+    }
+
+    /// A game on this level: a packaged one, or one played in the editor. The
+    /// tests are built with the editor's parts and without them.
+    fn open_as(&self, viewer: DVec3, is_packaged: bool) -> Game {
+        let mut game = self.edit(viewer);
+        let navigation = crate::navigation::follow_as(&mut game.world, true);
+        let navigation = navigation.expect("the level has a navmesh");
+        navigation.write().trusts_saved = is_packaged;
+        game
+    }
+
+    /// The editor's look at this level, not played.
+    fn edit(&self, viewer: DVec3) -> Game {
         let mut world = World::new();
         world.attach_change_tracker(SharedChangeTracker::new());
         world.set_asset_focus(viewer.to_array());
@@ -393,7 +408,7 @@ fn near_the_viewer_the_ways_are_those_of_the_whole_level() {
     let level = Level::new(32, |x, z| (x == 2 && z < 3) || (x == -3 && z > -4));
     let mut game = level.open(DVec3::ZERO);
     game.settle();
-    let mut editor = level.open(DVec3::ZERO);
+    let mut editor = level.edit(DVec3::ZERO);
     let began = Instant::now();
     loop {
         assert!(began.elapsed() < Duration::from_secs(60));
@@ -449,4 +464,17 @@ fn a_tile_that_is_out_is_not_built_from_the_colliders() {
         game.frame();
     }
     assert!(!game.has(key_at(there)));
+}
+
+/// The levels here have no colliders, so their saved floor is out of date. A
+/// packaged game walks on it; Play in the editor builds the tiles again.
+#[test]
+fn only_play_in_the_editor_compares_saved_tiles_with_the_colliders() {
+    let level = Level::new(16, |_, _| false);
+    for is_packaged in [true, false] {
+        let mut game = level.open_as(DVec3::ZERO, is_packaged);
+        game.settle();
+        let way = game.way(DVec3::X * -10.0, DVec3::X * 10.0);
+        assert_eq!(way.is_some(), is_packaged);
+    }
 }
