@@ -10,6 +10,7 @@
 //! A tile's stamp is a hash of what it was built from, so opening a level
 //! builds only what changed. Numbers are little-endian.
 
+use std::io::Read;
 use std::ops::Range;
 
 use crate::body::Body;
@@ -21,6 +22,10 @@ pub const EXTENSION: &str = "navmesh";
 
 /// No tile is larger unpacked; a file that says so is damaged.
 const LARGEST_TILE: usize = 64 << 20;
+/// Nor packed: lz4 adds less than one part in two hundred.
+pub const LARGEST_PACKED: u64 = 65 << 20;
+/// A body's name is no longer.
+const LONGEST_NAME: u32 = 1 << 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum FileError {
@@ -48,16 +53,103 @@ pub struct BuiltTile {
     pub tile: Option<Tile>,
 }
 
-struct Entry {
-    key: TileKey,
-    stamp: u64,
-    at: Range<usize>,
+/// Where a tile is in its file, and what it was built from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    pub key: TileKey,
+    pub stamp: u64,
+    /// Its bytes in the file; none when nobody can walk there.
+    pub at: Range<u64>,
+}
+
+/// What a file says of one body before its tiles.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Listed {
+    pub name: String,
+    pub body: Body,
+    pub detail: f32,
+    pub tiles: Vec<Entry>,
 }
 
 /// An opened file: its tiles are unpacked when asked for.
 pub struct Reader<'a> {
     bytes: &'a [u8],
-    bodies: Vec<(String, Body, f32, Vec<Entry>)>,
+    bodies: Vec<Listed>,
+}
+
+/// Read a file's header and table, which are at its start: the tiles can then
+/// be read one at a time ([`tile`]). Whether they are all in the file is told
+/// when they are read.
+pub fn table(from: &mut impl Read) -> Result<Vec<Listed>, FileError> {
+    let mut take = Stream { from, read: 0 };
+    if take.array() != Some(*MAGIC) {
+        return Err(FileError::NotANavmesh);
+    }
+    if take.u32() != Some(VERSION) {
+        return Err(FileError::OtherVersion);
+    }
+    let mut read = || -> Option<_> {
+        let mut bodies = Vec::new();
+        // Each number is read before room is made for what it counts.
+        for _ in 0..take.u32()? {
+            let length = take.u32().filter(|&length| length <= LONGEST_NAME)?;
+            let mut name = vec![0; length as usize];
+            take.fill(&mut name)?;
+            let name = String::from_utf8(name).ok()?;
+            let body = Body {
+                radius: take.f32()?,
+                height: take.f32()?,
+                step: take.f32()?,
+                slope: take.f32()?,
+            };
+            let detail = take.f32()?;
+            let mut tiles = Vec::new();
+            for _ in 0..take.u32()? {
+                let key = TileKey {
+                    x: take.u32()? as i32,
+                    z: take.u32()? as i32,
+                };
+                let stamp = take.u64()?;
+                let (start, length) = (take.u64()?, take.u64()?);
+                let at = start..start.checked_add(length)?;
+                tiles.push(Entry { key, stamp, at });
+            }
+            bodies.push(Listed {
+                name,
+                body,
+                detail,
+                tiles,
+            });
+        }
+        Some(bodies)
+    };
+    let mut bodies = read().ok_or(FileError::Damaged)?;
+    // The table counts from where the tiles begin.
+    let head = take.read;
+    for entry in bodies.iter_mut().flat_map(|body| &mut body.tiles) {
+        let at = |place: u64| place.checked_add(head).ok_or(FileError::Damaged);
+        entry.at = at(entry.at.start)?..at(entry.at.end)?;
+    }
+    Ok(bodies)
+}
+
+/// Unpack a tile from its bytes of the file; `None` when nobody can walk there.
+pub fn tile(packed: &[u8]) -> Result<Option<Tile>, FileError> {
+    if packed.is_empty() {
+        return Ok(None);
+    }
+    // The size is the file's word: check it before making room for it.
+    if Take(packed)
+        .u32()
+        .is_none_or(|size| size as usize > LARGEST_TILE)
+    {
+        return Err(FileError::Damaged);
+    }
+    let plain = lz4_flex::decompress_size_prepended(packed).map_err(|_| FileError::Damaged)?;
+    unpack(&plain)
+        .filter(Tile::is_sound)
+        .map(Some)
+        .ok_or(FileError::Damaged)
 }
 
 pub fn write(bodies: &[Built]) -> Vec<u8> {
@@ -96,50 +188,10 @@ pub fn write(bodies: &[Built]) -> Vec<u8> {
 
 impl<'a> Reader<'a> {
     pub fn open(bytes: &'a [u8]) -> Result<Self, FileError> {
-        let mut take = Take(bytes);
-        if take.bytes(4) != Some(MAGIC) {
-            return Err(FileError::NotANavmesh);
-        }
-        if take.u32() != Some(VERSION) {
-            return Err(FileError::OtherVersion);
-        }
-        let mut read = || -> Option<_> {
-            let mut bodies = Vec::new();
-            for _ in 0..take.u32()? {
-                let length = take.u32()? as usize;
-                let name = String::from_utf8(take.bytes(length)?.to_vec()).ok()?;
-                let body = Body {
-                    radius: take.f32()?,
-                    height: take.f32()?,
-                    step: take.f32()?,
-                    slope: take.f32()?,
-                };
-                let detail = take.f32()?;
-                let mut entries = Vec::new();
-                for _ in 0..take.u32()? {
-                    let key = TileKey {
-                        x: take.u32()? as i32,
-                        z: take.u32()? as i32,
-                    };
-                    let stamp = take.u64()?;
-                    let (start, length) = (take.u64()? as usize, take.u64()? as usize);
-                    entries.push(Entry {
-                        key,
-                        stamp,
-                        at: start..start.checked_add(length)?,
-                    });
-                }
-                bodies.push((name, body, detail, entries));
-            }
-            Some(bodies)
-        };
-        let mut bodies = read().ok_or(FileError::Damaged)?;
-        let head = bytes.len() - take.0.len();
-        for entry in bodies.iter_mut().flat_map(|(.., entries)| entries) {
-            if entry.at.end > take.0.len() {
-                return Err(FileError::Damaged);
-            }
-            entry.at = entry.at.start + head..entry.at.end + head;
+        let bodies = table(&mut &bytes[..])?;
+        let mut entries = bodies.iter().flat_map(|body| &body.tiles);
+        if entries.any(|entry| entry.at.end > bytes.len() as u64) {
+            return Err(FileError::Damaged);
         }
         Ok(Self { bytes, bodies })
     }
@@ -147,7 +199,7 @@ impl<'a> Reader<'a> {
     pub fn bodies(&self) -> impl Iterator<Item = (&str, Body, f32)> {
         self.bodies
             .iter()
-            .map(|(name, body, detail, _)| (name.as_str(), *body, *detail))
+            .map(|body| (body.name.as_str(), body.body, body.detail))
     }
 
     /// The tiles of the `body`th body, with their stamps.
@@ -155,7 +207,7 @@ impl<'a> Reader<'a> {
         self.bodies
             .get(body)
             .into_iter()
-            .flat_map(|(.., entries)| entries)
+            .flat_map(|body| &body.tiles)
             .map(|entry| (entry.key, entry.stamp))
     }
 
@@ -164,24 +216,9 @@ impl<'a> Reader<'a> {
         let entry = self
             .bodies
             .get(body)
-            .and_then(|(.., entries)| entries.get(index))
+            .and_then(|body| body.tiles.get(index))
             .ok_or(FileError::Damaged)?;
-        let packed = &self.bytes[entry.at.clone()];
-        if packed.is_empty() {
-            return Ok(None);
-        }
-        // The size is the file's word: check it before making room for it.
-        if Take(packed)
-            .u32()
-            .is_none_or(|size| size as usize > LARGEST_TILE)
-        {
-            return Err(FileError::Damaged);
-        }
-        let plain = lz4_flex::decompress_size_prepended(packed).map_err(|_| FileError::Damaged)?;
-        unpack(&plain)
-            .filter(Tile::is_sound)
-            .map(Some)
-            .ok_or(FileError::Damaged)
+        tile(&self.bytes[entry.at.start as usize..entry.at.end as usize])
     }
 }
 
@@ -275,6 +312,34 @@ impl<'a> Take<'a> {
 
     fn u16(&mut self) -> Option<u16> {
         self.array().map(u16::from_le_bytes)
+    }
+
+    fn u32(&mut self) -> Option<u32> {
+        self.array().map(u32::from_le_bytes)
+    }
+
+    fn f32(&mut self) -> Option<f32> {
+        self.array().map(f32::from_le_bytes)
+    }
+}
+
+/// Numbers from a stream, and how much of it they took.
+struct Stream<'a, R> {
+    from: &'a mut R,
+    read: u64,
+}
+
+impl<R: Read> Stream<'_, R> {
+    fn fill(&mut self, into: &mut [u8]) -> Option<()> {
+        self.from.read_exact(into).ok()?;
+        self.read += into.len() as u64;
+        Some(())
+    }
+
+    fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
+        let mut bytes = [0; N];
+        self.fill(&mut bytes)?;
+        Some(bytes)
     }
 
     fn u32(&mut self) -> Option<u32> {

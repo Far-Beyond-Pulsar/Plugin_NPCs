@@ -29,10 +29,11 @@ use crate::build::FAR_TO_GO;
 use crate::components::{NavAreaComponent, NavAreaShape, NavLinkComponent, NavmeshComponent};
 use crate::open::{Open, tiles};
 use crate::planets::{Ground, Planets};
+use crate::saved::Saved;
 use crate::types::{InWater, NavTypes};
 
 /// Tiles read from a file that one frame puts in place.
-const PLACED_PER_FRAME: usize = 256;
+pub(crate) const PLACED_PER_FRAME: usize = 256;
 
 /// How far off the navmesh the two ends of a route may be, metres.
 pub const REACH: f64 = 2.0;
@@ -224,10 +225,16 @@ pub struct Navigation {
     loading: HashMap<Entity, Loading>,
     /// Navmesh components with no file, or whose file brought no tile for the
     /// bodies as they are.
-    bare: HashSet<Entity>,
+    pub(crate) bare: HashSet<Entity>,
+    /// In a playing level, the files whose tiles come and go by distance.
+    pub(crate) saved: Option<Box<Saved>>,
     /// Set by the game's tick: a playing level follows the ground, and
     /// colliders only while it streams, or for open space.
     pub playing: bool,
+    /// The saved tiles of a playing level are taken as they are. Where a level
+    /// is edited they may be older than its colliders: a program with an editor
+    /// in it compares them with these when it plays, a packaged game does not.
+    pub(crate) trusts_saved: bool,
     /// Every tile there is to read has been read and put in place.
     read: bool,
     /// Set by the builder until it has looked at every tile once.
@@ -330,7 +337,9 @@ impl Navigation {
             files: HashMap::new(),
             loading: HashMap::new(),
             bare: HashSet::new(),
+            saved: None,
             playing: false,
+            trusts_saved: !cfg!(feature = "editor"),
             read: false,
             preparing: false,
             seen: None,
@@ -398,7 +407,9 @@ impl Navigation {
 
     /// Whether tiles are still being read or cut.
     pub fn is_settling(&self) -> bool {
-        !self.loading.is_empty() || self.bodies.iter().any(|body| !body.dirty.is_empty())
+        !self.loading.is_empty()
+            || self.saved.as_ref().is_some_and(|saved| !saved.started)
+            || self.bodies.iter().any(|body| !body.dirty.is_empty())
     }
 
     /// Whether the level's own tiles are still being read: too early to look
@@ -421,7 +432,7 @@ impl Navigation {
     /// Whether ground may still come on the way between two places in the
     /// space of `body`, so that one that is not there is not missing.
     pub(crate) fn is_coming(&self, body: usize, from: DVec3, to: DVec3) -> bool {
-        if self.is_arriving() {
+        if self.is_arriving() || self.is_out(body, from) || self.is_out(body, to) {
             return true;
         }
         let Some(body) = self.bodies.get(body) else {
@@ -450,6 +461,24 @@ impl Navigation {
 
     /// Take a newly built tile.
     pub(crate) fn set_built(&mut self, body: usize, key: TileKey, built: Built) {
+        self.keep(
+            body,
+            key,
+            built.tile.as_ref().map_or(0, |tile| tile.bytes()),
+        );
+        self.put_tile(body, key, built);
+    }
+
+    /// Play changed what is at `key`: a level's saved tile has no say any more.
+    fn keep(&mut self, body: usize, key: TileKey, bytes: usize) {
+        let is_level = self.bodies[body].planet.is_none();
+        if let Some(saved) = self.saved.as_mut().filter(|_| is_level) {
+            saved.rebuild(body, key, bytes as u64);
+        }
+    }
+
+    /// Put a tile in place.
+    pub(crate) fn put_tile(&mut self, body: usize, key: TileKey, built: Built) {
         let body = &mut self.bodies[body];
         body.built.insert(key, built);
         mark(body.mesh.grid(), &mut body.dirty, key);
@@ -475,6 +504,12 @@ impl Navigation {
         {
             screens.set(key, None);
         }
+        self.keep(body, key, 0);
+        self.take_tile(body, key);
+    }
+
+    /// Take a tile out of memory.
+    pub(crate) fn take_tile(&mut self, body: usize, key: TileKey) {
         let body = &mut self.bodies[body];
         if body.built.remove(&key).is_some() {
             mark(body.mesh.grid(), &mut body.dirty, key);
@@ -566,12 +601,21 @@ impl Navigation {
                 self.files.remove(gone);
                 self.loading.remove(gone);
                 self.bare.remove(gone);
+                if self.saved.is_some() {
+                    // The others may have some of the same tiles: their tables
+                    // are read again.
+                    self.forget_file(*gone);
+                    self.files.clear();
+                }
                 // A level that left takes its tiles along.
                 for index in 0..self.of_level() {
                     let grid = *self.bodies[index].mesh.grid();
                     for key in build::tiles_touching(&grid, place.low, place.high) {
                         if !places.values().any(|other| touches(&grid, other, key)) {
                             self.drop_built(index, key);
+                            if let Some(saved) = &mut self.saved {
+                                saved.unkeep(index, key);
+                            }
                         }
                     }
                 }
@@ -622,6 +666,7 @@ impl Navigation {
             // What is being read is for the bodies as they were.
             self.files.clear();
             self.loading.clear();
+            self.stop_streaming();
         }
         self.places = places;
     }
@@ -711,6 +756,7 @@ impl Navigation {
 
     /// Start reading the files that are not read, and place what arrived.
     fn read_files(&mut self) {
+        let mut to_open = Vec::new();
         for (&instance, place) in &self.places {
             let file = place.component.tiles_asset.trim();
             if file.is_empty() {
@@ -727,6 +773,14 @@ impl Navigation {
                 continue;
             };
             let (path, name) = (Path::new(&root).join(file), file.to_owned());
+            to_open.push((instance, path, name));
+        }
+        for (instance, path, name) in to_open {
+            // A game has what is near; the editor has all of it, to write it back.
+            if self.playing {
+                self.stream_file(instance, path);
+                continue;
+            }
             let (send, from) = channel();
             editor_task_queue::pools::spawn_background(move || {
                 let tiles = read_file(&path).unwrap_or_else(|error| {
@@ -813,7 +867,8 @@ impl Navigation {
             }
             body.mesh.settle();
         }
-        self.read |= self.loading.is_empty();
+        self.read |=
+            self.loading.is_empty() && self.saved.as_ref().is_none_or(|saved| saved.started);
     }
 }
 
@@ -916,6 +971,11 @@ pub fn file_changed(world: &mut World, path: &Path) -> usize {
 
 /// Keep `world`'s navigation matching its level. Call it every frame.
 pub fn follow(world: &mut World) -> Option<Arc<RwLock<Navigation>>> {
+    follow_as(world, false)
+}
+
+/// The same, for a level that `playing` says is played.
+pub(crate) fn follow_as(world: &mut World, playing: bool) -> Option<Arc<RwLock<Navigation>>> {
     profiling::profile_scope!("NPCs::Navigation");
     let known = of(world);
     let navigation = match known {
@@ -934,6 +994,7 @@ pub fn follow(world: &mut World) -> Option<Arc<RwLock<Navigation>>> {
         }
     };
     let mut this = navigation.write();
+    this.playing |= playing;
     this.planets = Planets::follow(world, &this.planets);
     this.place_planets();
     this.place_open();
@@ -943,6 +1004,7 @@ pub fn follow(world: &mut World) -> Option<Arc<RwLock<Navigation>>> {
         this.read(world);
     }
     this.read_files();
+    this.stream(world);
     this.cut();
     drop(this);
     Some(navigation)

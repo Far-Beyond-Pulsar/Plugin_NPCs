@@ -1,14 +1,17 @@
 use engine_backend::scene::content::{Content, ContentRegistration};
 use engine_backend::scene::pick::PickRegistration;
-use engine_class_derive::{engine_class, register_world_component};
+use engine_class_derive::{engine_class, world_component};
 use pulsar_gravity::{GravityRegistration, Well};
 use pulsar_liquids::{Basin, Liquid, LiquidsRegistration, Pool, Surface};
 use pulsar_scene_model::attachments::NewInstance;
 use pulsar_scene_model::components::{StableId, TransformValue};
-use pulsar_scenedb::{Component, SharedChangeTracker};
+use pulsar_scenedb::{AssetViewer, Component, SharedChangeTracker};
 use pulsar_solids::absent;
 
+use npcs_nav::tile::Tile;
+
 use super::*;
+use crate::agent::{Goal, Status};
 use crate::open::{Movement, State};
 
 /// Stands for the physics plugin's, which is not linked here: under the names
@@ -29,8 +32,12 @@ pub struct ColliderComponent {
     pub half_extents: [f32; 3],
 }
 
-#[register_world_component]
+#[world_component]
 impl ColliderComponent {}
+
+// This test binary links no plugin root that would register it.
+#[cfg(test)]
+pulsar_world_registry::submit_world_component!(ColliderComponent);
 
 /// Something an object shows: a sheet 3 m high along Z, from here to there.
 #[derive(Clone, Copy)]
@@ -142,7 +149,7 @@ fn world() -> World {
 }
 
 /// An object at `at` with `component` of the class `class` on it: both.
-fn object<T: Component>(
+pub(crate) fn object<T: Component>(
     world: &mut World,
     at: DVec3,
     class: &str,
@@ -164,7 +171,7 @@ fn move_to(world: &mut World, object: Entity, at: DVec3) {
     world.insert(object, Transform::new(place));
 }
 
-fn collider(world: &mut World, at: DVec3, half_extents: [f32; 3]) -> Entity {
+pub(crate) fn collider(world: &mut World, at: DVec3, half_extents: [f32; 3]) -> Entity {
     let shape = "Box".to_owned();
     let collider = ColliderComponent {
         shape,
@@ -380,7 +387,7 @@ fn way(world: &World) -> f64 {
 }
 
 /// A game on a floor of a level that streams, with a navmesh over it.
-fn streaming_game() -> World {
+pub(crate) fn streaming_game() -> World {
     let mut world = world();
     absent::set(&world, &[Area::EVERYWHERE]);
     collider(&mut world, DVec3::Y * -0.5, [20.0, 0.5, 20.0]);
@@ -418,6 +425,69 @@ fn a_tile_the_game_built_takes_in_what_streams_in_later() {
     self::wall(&mut world);
     play_on(&mut world);
     assert!(way(&world) > 25.0, "around the wall again");
+}
+
+/// Every walking tile there is now, with what was built for it.
+fn walking_tiles(world: &World) -> HashMap<(usize, TileKey), Option<Arc<Tile>>> {
+    let navigation = navigation::of(world).expect("the level has a navmesh");
+    let navigation = navigation.read();
+    let bodies = navigation.bodies.iter().enumerate();
+    let tiles = bodies.flat_map(|(body, of)| {
+        let built = of.built.iter();
+        built.map(move |(&key, built)| ((body, key), built.tile.clone()))
+    });
+    tiles.collect()
+}
+
+/// A collider that comes, and one that is switched off, build the tiles that it
+/// reaches and no other.
+#[test]
+fn a_collider_that_changes_leaves_the_tiles_it_does_not_reach_as_they_are() {
+    let mut world = streaming_game();
+    let builder = builder_of(&world);
+    let (at, half) = (DVec3::new(12.0, 0.5, 12.0), DVec3::splat(0.5));
+    // Whether the box of the collider is in what a tile is built from.
+    let is_reached = |world: &World, (body, key): (usize, TileKey)| {
+        let navigation = navigation::of(world).expect("the level has a navmesh");
+        let grid = navigation.read().bodies[body].kind().grid();
+        let (from, to) = build::reach(&grid, key);
+        let (low, high) = (at - half, at + half);
+        from.x <= high.x && to.x >= low.x && from.y <= high.z && to.y >= low.z
+    };
+    // What a change builds: only tiles that the collider reaches.
+    let change = |world: &mut World, what: &dyn Fn(&mut World)| {
+        let before = walking_tiles(world);
+        let built = builder.lock().built();
+        what(world);
+        play_on(world);
+        let after = walking_tiles(world);
+        assert_eq!(after.len(), before.len());
+        let mut changed = 0;
+        let mut untouched = 0;
+        for (&tile, now) in &after {
+            let is_same = match (&before[&tile], now) {
+                (Some(then), Some(now)) => Arc::ptr_eq(then, now),
+                (then, now) => then.is_none() && now.is_none(),
+            };
+            changed += u64::from(!is_same);
+            if !is_reached(world, tile) {
+                untouched += 1;
+                assert!(is_same, "{tile:?} was built again");
+            }
+        }
+        assert!(changed > 0, "nothing was built");
+        assert!(untouched > changed, "{untouched} left, {changed} built");
+        assert_eq!(builder.lock().built() - built, changed);
+    };
+    let added = std::cell::Cell::new(None);
+    change(&mut world, &|world| {
+        added.set(Some(collider(world, at, half.as_vec3().to_array())));
+    });
+    let added = added.get().expect("it was made");
+    change(&mut world, &|world| {
+        let instance = attachments::instances(world, added)[0];
+        attachments::set_enabled(world, instance, false);
+    });
 }
 
 /// A ship's wall leaves with its cell, the ship goes on, and the wall comes back
@@ -1037,4 +1107,133 @@ fn a_saved_tile_waits_for_what_it_has_already() {
     assert!(builder.lock().later.is_empty());
     assert_eq!(builder.lock().built(), before, "they were right");
     assert!(way(&world) > 25.0);
+}
+
+const WEST: DVec3 = DVec3::new(-10.0, 0.0, 0.0);
+const EAST: DVec3 = DVec3::new(10.0, 0.0, 0.0);
+
+/// The floor of one half of [`streaming_game`]'s ground, west or east.
+fn half_floor(world: &mut World, side: f64) -> Entity {
+    collider(world, DVec3::new(10.0 * side, -0.5, 0.0), [10.0, 0.5, 20.0])
+}
+
+/// A level that streams, with a floor in the west and none in the east yet.
+fn half_streamed_game() -> World {
+    let mut world = world();
+    absent::set(&world, &[Area::EVERYWHERE]);
+    half_floor(&mut world, -1.0);
+    let navmesh = NavmeshComponent {
+        size: [40.0, 10.0, 40.0],
+        ..NavmeshComponent::default()
+    };
+    object(&mut world, DVec3::ZERO, "NavmeshComponent", navmesh);
+    play_on(&mut world);
+    world
+}
+
+fn walker_at(world: &mut World, at: DVec3) -> (Entity, Entity) {
+    let agent = NavAgentComponent {
+        avoids_others: false,
+        ..NavAgentComponent::default()
+    };
+    object(world, at, "NavAgentComponent", agent)
+}
+
+fn position_of(world: &World, object: Entity) -> DVec3 {
+    let transform = world.get::<Transform>(object).expect("it is somewhere");
+    DVec3::from_array(transform.load().position)
+}
+
+/// So many that those far from a viewer move in fewer steps walk from where
+/// the level is into a part that has streamed out. Its tiles stay as they were
+/// built, so they go on over them and arrive, though no collider is there.
+#[test]
+fn npcs_at_a_reduced_rate_walk_on_into_a_region_that_streamed_out() {
+    const FRAME: f32 = 1.0 / 60.0;
+    let mut world = half_streamed_game();
+    let east = half_floor(&mut world, 1.0);
+    play_on(&mut world);
+    assert!((way(&world) - 20.0).abs() < 0.1, "both halves are there");
+    let tiles = walking_tile_count(&world);
+    // Its cell goes.
+    remove(&mut world, east);
+    let (min, max) = ([0.5, -20.0], [20.0, 20.0]);
+    absent::set(&world, &[Area { min, max }]);
+    play_on(&mut world);
+    assert_eq!(walking_tile_count(&world), tiles);
+
+    let walkers: Vec<(Entity, Entity, DVec3)> = (0..5)
+        .map(|n| {
+            let beside = DVec3::Z * f64::from(n - 2) * 2.0;
+            let (object, agent) = walker_at(&mut world, WEST + beside);
+            agent::move_to(&mut world, agent, Goal::Point(EAST + beside)).unwrap();
+            (object, agent, EAST + beside)
+        })
+        .collect();
+    // As many again as make those that are far move less often. They stand.
+    for n in 0..500 {
+        let at = DVec3::new(f64::from(n % 20) - 19.5, 0.0, f64::from(n / 20) - 12.0);
+        let (_, agent) = walker_at(&mut world, at);
+        agent::move_to(&mut world, agent, Goal::Point(at)).unwrap();
+        agent::stop(&mut world, agent);
+    }
+    world.set_asset_viewer(AssetViewer {
+        eye: [-3000.0, 2.0, 0.0],
+        forward: [0.0, 0.0, -1.0],
+        tan_half_fov: [1.0, 1.0],
+    });
+    let (mut frames, mut moves) = (0, 0);
+    let mut before = position_of(&world, walkers[0].0);
+    while walkers
+        .iter()
+        .any(|&(_, agent, _)| agent::status(&world, agent) == Status::Moving)
+    {
+        play(&mut world);
+        agent::drive(&mut world, FRAME);
+        let now = position_of(&world, walkers[0].0);
+        moves += u32::from(now != before);
+        before = now;
+        frames += 1;
+        assert!(frames < 3600, "somebody never arrives");
+    }
+    assert!(moves * 5 < frames, "{moves} steps in {frames} frames");
+    for &(object, agent, to) in &walkers {
+        assert_eq!(agent::status(&world, agent), Status::Arrived);
+        let at = position_of(&world, object);
+        assert!(at.distance(to) < 1.0, "{at}, sent to {to}");
+    }
+}
+
+fn walking_tile_count(world: &World) -> usize {
+    let navigation = navigation::of(world).expect("the level has a navmesh");
+    let navigation = navigation.read();
+    let built = navigation
+        .bodies
+        .iter()
+        .flat_map(|body| body.built.values());
+    built.filter(|built| built.tile.is_some()).count()
+}
+
+/// The limit: ground that was never there while the game ran, and that nobody
+/// saved a navmesh of, cannot be walked to until it streams in.
+#[test]
+fn a_region_that_never_streamed_in_cannot_be_walked_to() {
+    const FRAME: f32 = 1.0 / 60.0;
+    let mut world = half_streamed_game();
+    let (object, agent) = walker_at(&mut world, WEST);
+    agent::move_to(&mut world, agent, Goal::Point(EAST)).unwrap();
+    for _ in 0..60 {
+        agent::drive(&mut world, FRAME);
+    }
+    let status = agent::status(&world, agent);
+    assert!(matches!(status, Status::Failed(_)), "{status:?}");
+    assert!(position_of(&world, object).distance(WEST) < 0.1);
+
+    half_floor(&mut world, 1.0);
+    play_on(&mut world);
+    agent::move_to(&mut world, agent, Goal::Point(EAST)).unwrap();
+    for _ in 0..1200 {
+        agent::drive(&mut world, FRAME);
+    }
+    assert_eq!(agent::status(&world, agent), Status::Arrived);
 }

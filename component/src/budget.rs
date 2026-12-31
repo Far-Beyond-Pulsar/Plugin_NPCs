@@ -22,6 +22,13 @@ const DEFAULT_MS: f64 = 8.0;
 const LEAST_MS: f64 = 0.5;
 const MOST_MS: f64 = 16.0;
 
+/// Metres around a streaming source within which a level's saved navmesh
+/// tiles are loaded while it plays.
+pub const NAVMESH_M: &str = "navmesh_range";
+const DEFAULT_RANGE: f64 = 256.0;
+const LEAST_RANGE: f64 = 96.0;
+const MOST_RANGE: f64 = 4096.0;
+
 static UNLIMITED: AtomicBool = AtomicBool::new(false);
 
 /// Have every frame of this process take the time it needs, so that what NPCs
@@ -80,6 +87,15 @@ fn frame(config: &ConfigManager) -> Duration {
     Duration::from_secs_f64(ms / 1000.0)
 }
 
+/// How far around a streaming source the open project has navmesh tiles, metres.
+pub(crate) fn navmesh_range() -> f64 {
+    let set = global_config().get(NS_PROJECT, OWNER, NAVMESH_M).ok();
+    let metres = set.and_then(|value| value.as_float().ok());
+    metres
+        .unwrap_or(DEFAULT_RANGE)
+        .clamp(LEAST_RANGE, MOST_RANGE)
+}
+
 /// Register `project.npcs` (the plugin's root submits it).
 pub fn register(config: &'static ConfigManager) {
     // A host that starts a game of its own, or packs one, registers again.
@@ -94,6 +110,23 @@ pub fn register(config: &'static ConfigManager) {
 fn schema() -> NamespaceSchema {
     NamespaceSchema::new("NPCs", "What NPCs may cost, and how teams take each other")
         .setting(crate::attitudes::SETTING, crate::attitudes::schema())
+        .setting(
+            NAVMESH_M,
+            SchemaEntry::new(
+                "Metres around the viewer and every player within which a playing level has \
+                 the navmesh it was saved with. Around each NPC and along its way it always \
+                 has it",
+                DEFAULT_RANGE,
+            )
+            .label("Navmesh range (m)")
+            .page("Performance")
+            .field_type(FieldType::Slider {
+                min: LEAST_RANGE,
+                max: MOST_RANGE,
+                step: 32.0,
+            })
+            .validator(Validator::float_range(LEAST_RANGE, MOST_RANGE)),
+        )
         .setting(
         FRAME_MS,
         SchemaEntry::new(

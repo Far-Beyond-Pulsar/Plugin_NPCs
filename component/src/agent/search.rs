@@ -158,7 +158,7 @@ fn search_due(
         Goal::Object(object) => position(world, object).map(|at| ground.to_space(at)),
     };
     let Some(target) = target else {
-        going.search = None;
+        going.end(Status::Failed("what it follows is gone".into()));
         return None;
     };
     let is_far = ground.is_far(walker.position, target);
@@ -167,6 +167,9 @@ fn search_due(
     } else {
         is_far != going.is_stage || target.distance(going.aim) > FOLLOW
     };
+    if !moved {
+        going.is_old_way = false;
+    }
     let changed = going.revision != mesh.revision();
     let route = going.route.as_ref();
     let wait = if changed && (lost || route.is_some_and(|route| route.is_stale(mesh))) {
@@ -190,6 +193,7 @@ fn begin_search(navigation: &Navigation, walker: &mut Walker, to: DVec3) {
     };
     let from = walker.ground.lowered(walker.position, going.rides);
     (going.since, going.revision) = (0.0, body.mesh.revision());
+    going.is_old_way = false;
     let is_coming = || navigation.is_coming(number, from, to);
     if !walker.ground.is_far(from, to) {
         match body.search_in_space(from, to) {
@@ -255,5 +259,112 @@ fn go_on_searching(mesh: &Navmesh, ways: &Ways, going: &mut Going) -> Option<Opt
             going.search = Some(search);
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pulsar_scenedb::Entity;
+
+    use super::super::{Trip, drive, end_of_way, move_to, status, stop, travel};
+    use super::*;
+    use crate::agent::{NavAgentComponent, OnItsWay};
+    use crate::build::tests::{object, streaming_game};
+    use crate::navigation;
+
+    const FRAME: f32 = 1.0 / 60.0;
+    const START: DVec3 = DVec3::new(-10.0, 0.0, 0.0);
+    const OLD: DVec3 = DVec3::new(10.0, 0.0, 0.0);
+    const NEW: DVec3 = DVec3::new(-10.0, 0.0, 10.0);
+
+    fn walker() -> (World, Entity, Entity) {
+        let mut world = streaming_game();
+        let agent = NavAgentComponent::default();
+        let (object, agent) = object(&mut world, START, "NavAgentComponent", agent);
+        (world, object, agent)
+    }
+
+    fn going<R>(world: &World, agent: Entity, of: impl FnOnce(&mut Going) -> R) -> R {
+        let on = world.get::<OnItsWay>(agent).expect("it was sent somewhere");
+        of(&mut on.0.borrow_mut())
+    }
+
+    /// Send it to [`OLD`] and leave the search for the way there under way.
+    fn searching(world: &mut World, agent: Entity) {
+        move_to(world, agent, Goal::Point(OLD)).unwrap();
+        let navigation = navigation::of(world).expect("the level has a navmesh");
+        let navigation = navigation.read();
+        let body = &navigation.bodies[0];
+        let search = body.search_in_space(START, OLD).expect("there is a way");
+        going(world, agent, |going| {
+            going.search = Some(Box::new(search));
+            (going.aim, going.revision) = (OLD, body.mesh.revision());
+            (going.since, going.body) = (0.0, Some(0));
+        });
+    }
+
+    fn walk(world: &mut World, seconds: f32) {
+        for _ in 0..(seconds / FRAME) as usize {
+            drive(world, FRAME);
+        }
+    }
+
+    fn at(world: &World, object: Entity) -> DVec3 {
+        position(world, object).expect("it is somewhere")
+    }
+
+    #[test]
+    fn a_search_for_a_goal_it_was_sent_away_from_is_dropped() {
+        let (mut world, object, agent) = walker();
+        searching(&mut world, agent);
+        travel(&mut world, agent, Goal::Point(NEW), Trip::default()).unwrap();
+        assert!(going(&world, agent, |going| going.search.is_none()));
+        walk(&mut world, 15.0);
+        assert_eq!(status(&world, agent), Status::Arrived);
+        let end = at(&world, object);
+        assert!(end.distance(NEW) < 0.6, "{end}");
+    }
+
+    #[test]
+    fn a_search_that_is_cancelled_moves_nobody() {
+        let (mut world, object, agent) = walker();
+        searching(&mut world, agent);
+        stop(&mut world, agent);
+        assert!(going(&world, agent, |going| {
+            going.search.is_none() && going.route.is_none()
+        }));
+        walk(&mut world, 3.0);
+        assert_eq!(status(&world, agent), Status::Idle);
+        let end = at(&world, object);
+        assert!(end.distance(START) < 0.1, "{end}");
+    }
+
+    /// With more to search than a frame has time for, the old way may end
+    /// before the search for the new goal begins.
+    #[test]
+    fn the_end_of_the_old_way_is_no_arrival_at_a_new_goal() {
+        let (mut world, _, agent) = walker();
+        move_to(&mut world, agent, Goal::Point(OLD)).unwrap();
+        walk(&mut world, 0.5);
+        assert!(going(&world, agent, |going| going.route.is_some()));
+        move_to(&mut world, agent, Goal::Point(NEW)).unwrap();
+        going(&world, agent, |going| end_of_way(going, |_| false));
+        assert_eq!(status(&world, agent), Status::Moving);
+        assert!(going(&world, agent, |going| going.goal.is_some()));
+    }
+
+    /// One sent a hair beside where it was going needs no new way to arrive.
+    #[test]
+    fn a_goal_beside_the_old_one_keeps_the_way() {
+        let (mut world, object, agent) = walker();
+        move_to(&mut world, agent, Goal::Point(OLD)).unwrap();
+        walk(&mut world, 0.5);
+        move_to(&mut world, agent, Goal::Point(OLD + DVec3::X * 0.1)).unwrap();
+        walk(&mut world, 0.1);
+        assert!(!going(&world, agent, |going| going.is_old_way));
+        walk(&mut world, 15.0);
+        assert_eq!(status(&world, agent), Status::Arrived);
+        let end = at(&world, object);
+        assert!(end.distance(OLD) < 0.6, "{end}");
     }
 }

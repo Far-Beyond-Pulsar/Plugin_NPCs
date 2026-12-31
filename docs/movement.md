@@ -19,6 +19,16 @@ the surface as a swimmer's feet are (`nav/src/water.rs`,
 `component/src/waters.rs`). A body type says whether it swims, stays out or
 walks on along the bed. Give a vehicle one that stays out.
 
+## When colliders change
+
+The walking navmesh is built again only for the tiles that a changed collider
+reaches. In the editor that is every collider. A game that plays a level which is
+all there does not follow colliders for walking: one that moves, comes or goes is
+not in the way of the walking navmesh, or stays in it. Ground that is dug or
+built on is followed, and so is a `NavAreaComponent`, which goes with its
+object: put one on a door or a crate that moves. A level that streams follows the
+colliders that stream in. Those who fly or swim follow every collider.
+
 ## Flying and swimming
 
 **Movement** on the Nav Agent is *Walking*, *Flying* or *Swimming*. This plugin
@@ -26,6 +36,15 @@ moves all three. Those who fly or swim need no navmesh: they go through open
 space, which a game builds around them from the same colliders and ground
 (`nav/src/open/`, `component/src/open/`, `component/src/agent/afloat.rs`).
 The engine's page on NPCs has the design, the measurements and the limits.
+
+## Where the level has streamed out
+
+A cell that leaves the world changes no walking tile. An NPC that walks into a
+part of the level that has streamed out goes on over the navmesh as it was, at
+the full rate or the reduced one of those far from every player, and nothing
+holds it there: what was taken out or changed meanwhile is not in its way, and a
+character body there has no floor of colliders. Ground that was never there while
+the game ran, and has no saved tile, cannot be walked to until it streams in.
 
 ## The contract
 

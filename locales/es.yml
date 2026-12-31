@@ -9,3 +9,5 @@
 "How teams take each other, as `Team, Other: friendly`, `neutral` or `hostile`, separated by `;`. A team that is not named here is friendly with itself and hostile to every other": "Cómo se tratan los equipos entre sí, como `Equipo, Otro: friendly`, `neutral` u `hostile`, separados por `;`. Un equipo que no aparece aquí es amistoso consigo mismo y hostil con todos los demás"
 "Team attitudes": "Actitudes entre equipos"
 "What NPCs may cost, and how teams take each other": "Cuánto pueden costar los NPC y cómo se tratan los equipos"
+"Navmesh range (m)": "Alcance de la malla de navegación (m)"
+"Metres around the viewer and every player within which a playing level has the navmesh it was saved with. Around each NPC and along its way it always has it": "Metros alrededor del espectador y de cada jugador en los que un nivel en juego tiene la malla de navegación con la que se guardó. Alrededor de cada NPC y a lo largo de su camino siempre la tiene"
