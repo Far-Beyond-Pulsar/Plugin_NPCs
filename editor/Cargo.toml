@@ -20,8 +20,8 @@ engine_state = { workspace = true }
 # Pausing and stepping play at a card breakpoint.
 pulsar_events = { workspace = true }
 graphy = { workspace = true }
-graphy-render = { path = "../../../../crates/third-party/graphy/crates/graphy-render" }
-graphy-gpui = { path = "../../../../crates/third-party/graphy/crates/graphy-gpui", features = ["gpui"] }
+graphy-render = { workspace = true }
+graphy-gpui = { workspace = true, features = ["gpui"] }
 plugin_editor_api = { workspace = true, features = ["editor"] }
 plugin_manager = { workspace = true }
 serde_json = { workspace = true }
@@ -34,7 +34,6 @@ tracing = { workspace = true }
 ui_common = { workspace = true }
 helio = { workspace = true }
 pulsar_reflection = { workspace = true }
-pulsar_plugins = { workspace = true }
 pulsar_scenedb = { workspace = true }
 glam = { workspace = true }
 parking_lot = { workspace = true }

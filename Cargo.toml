@@ -42,7 +42,6 @@ pulsar_settings = { workspace = true }
 # The keys of a running game, and whether it is a project's.
 pulsar_events = { workspace = true }
 pulsar_content = { workspace = true }
-parking_lot = { workspace = true }
 # The lines of the running game.
 helio = { workspace = true, optional = true }
 glam = { workspace = true }
@@ -53,7 +52,7 @@ plugin_manager = { workspace = true, optional = true }
 
 [dev-dependencies]
 # A mover of the tests' own.
-npcs_api = { path = "api" }
+npcs_api = { workspace = true }
 # What an NPC that flies has not.
 character_api = { workspace = true }
 # A lake of the tests' own.

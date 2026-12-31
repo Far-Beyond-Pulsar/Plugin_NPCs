@@ -16,8 +16,8 @@ thiserror = { workspace = true }
 graphy = { workspace = true, optional = true }
 
 [dev-dependencies]
-npcs_behavior = { path = ".", features = ["compile"] }
-blueprint_compiler = { path = "../../blueprint_editor/compiler" }
+npcs_behavior = { workspace = true, features = ["compile"] }
+blueprint_compiler = { workspace = true }
 pulsar_scenedb = { workspace = true }
 pulsar_script_runtime = { workspace = true }
 pulsar_script_vm = { workspace = true }
