@@ -20,7 +20,7 @@ physics_api = { workspace = true }
 character_api = { workspace = true }
 npcs_nav = { workspace = true }
 # Bodies that others move instead of walking: the NPC plugin's own contract.
-npcs_api = { path = "../api" }
+npcs_api = { workspace = true }
 engine_class_derive = { workspace = true }
 pulsar_reflection = { workspace = true }
 pulsar_scenedb = { workspace = true }
@@ -47,8 +47,8 @@ editor_task_queue = { workspace = true }
 ui_common = { workspace = true, optional = true }
 gpui-ce = { workspace = true, optional = true }
 profiling = { workspace = true }
-rayon = "1"
-atomic_refcell = "0.1"
+rayon = { workspace = true }
+atomic_refcell = { workspace = true }
 parking_lot = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }

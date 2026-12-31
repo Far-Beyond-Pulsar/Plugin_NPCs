@@ -53,7 +53,7 @@ plugin_manager = { workspace = true, optional = true }
 
 [dev-dependencies]
 # A mover of the tests' own.
-npcs_api = { path = "api" }
+npcs_api = { workspace = true }
 # What an NPC that flies has not.
 character_api = { workspace = true }
 # A lake of the tests' own.
