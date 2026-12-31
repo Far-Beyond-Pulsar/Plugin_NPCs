@@ -6,7 +6,9 @@
 //! the way of each NPC that is going somewhere. They are read one by one off
 //! the frame, the nearest first, and dropped once they are 1.15 times their
 //! range away. Distances are level: how high something is takes no tile out.
-//! A tile that play built again stays as it is now.
+//! A tile that play built again stays as it is now. A level whose tiles take
+//! little ([`SMALL`]) has all of them, so that what asks for a way far from
+//! everyone finds one.
 //!
 //! Where a way ends short while tiles are out, NPCs look further beside it
 //! ([`Navigation::look_further`]), and last of all at every tile there is.
@@ -50,6 +52,8 @@ const BESIDE_WAY: [f64; 3] = [32.0, 128.0, 512.0];
 const EVERYWHERE: u8 = BESIDE_WAY.len() as u8;
 /// Bytes of saved tiles that are in memory at most.
 const LIMIT: u64 = 256 << 20;
+/// Of a level whose tiles unpack to no more than this, all are in memory.
+const SMALL: u64 = 32 << 20;
 /// A tile unpacks to about this many times its bytes in the file, at most. A
 /// guess: it only says whether all of a level fits.
 const UNPACKS_TO: u64 = 8;
@@ -97,6 +101,8 @@ pub(crate) struct Saved {
     grid: StreamGrid,
     pub(crate) range: f64,
     pub(crate) limit: u64,
+    /// See [`SMALL`].
+    pub(crate) small: u64,
     /// The bodies the tiles are of, in the order of the navmeshes'.
     kinds: Vec<For>,
     opening: Vec<(Entity, Mutex<Receiver<Result<Opened, String>>>)>,
@@ -139,6 +145,7 @@ impl Saved {
             grid,
             range,
             limit,
+            small: SMALL.min(limit),
             kinds,
             opening: Vec::new(),
             chunks: HashMap::new(),
@@ -181,7 +188,9 @@ impl Saved {
     pub(crate) fn rebuild(&mut self, body: usize, key: TileKey, bytes: u64) {
         self.rebuilt.insert((body, key), bytes);
         if let Some(id) = self.tiles.remove(&(body, key)) {
-            self.chunks.remove(&id);
+            if let Some(chunk) = self.chunks.remove(&id) {
+                self.packed -= chunk.at.end - chunk.at.start;
+            }
             self.grid.remove_chunks(&[id]);
         }
     }
@@ -201,6 +210,7 @@ impl Saved {
         for id in &gone {
             if let Some(chunk) = self.chunks.remove(id) {
                 self.tiles.remove(&(chunk.body, chunk.key));
+                self.packed -= chunk.at.end - chunk.at.start;
             }
         }
         self.grid.remove_chunks(&gone);
@@ -291,6 +301,10 @@ impl Saved {
             let at = world_matrix_of(world, object)?.w_axis.truncate();
             (at.is_finite() && planets.number_at(at).is_none()).then_some(at)
         };
+        let unpacked = self.packed.saturating_mul(UNPACKS_TO);
+        if unpacked <= self.small {
+            want(DVec3::ZERO, 0.0, -2, true);
+        }
         // Those that are yet to be made need ground to be put on.
         for (_, object, spawner) in attachments::enabled_components::<SpawnerComponent>(world) {
             if let Some(at) = place(object) {
@@ -309,7 +323,7 @@ impl Saved {
                 continue;
             };
             // All of a level that does not fit would push out what is near.
-            let fits = self.packed.saturating_mul(UNPACKS_TO) <= self.limit;
+            let fits = unpacked <= self.limit;
             if wide >= EVERYWHERE && fits {
                 want(at, AROUND_NPC + 1.0, -1, true);
             }
@@ -439,6 +453,7 @@ impl Navigation {
                 }
                 Err(error) => {
                     if let Some(chunk) = saved.chunks.remove(&id) {
+                        saved.packed -= chunk.at.end - chunk.at.start;
                         tracing::error!(
                             "the navmesh tile {}, {} is left out: {error}",
                             chunk.key.x,

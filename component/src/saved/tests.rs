@@ -97,7 +97,7 @@ impl Level {
             ..NavmeshComponent::default()
         };
         object(&mut world, DVec3::ZERO, NAVMESH_CLASS_NAME, navmesh);
-        Game { world }
+        Game { world, small: 0 }
     }
 }
 
@@ -127,6 +127,8 @@ fn object<T: pulsar_scenedb::Component>(
 
 struct Game {
     world: World,
+    /// Of a level that takes no more, every tile is loaded.
+    small: u64,
 }
 
 impl Game {
@@ -140,6 +142,7 @@ impl Game {
             && let Some(saved) = &mut navigation.write().saved
         {
             saved.range = RANGE;
+            saved.small = self.small;
         }
         agent::drive(&mut self.world, 0.1);
         std::thread::sleep(Duration::from_millis(1));
@@ -256,6 +259,22 @@ fn tiles_in_memory_do_not_grow_with_the_level_and_stay_under_the_limit() {
     };
     assert!(large.0 * 5 <= small.0 * 6, "{small:?} {large:?}");
     assert!(large.1 * 5 <= small.1 * 6, "{small:?} {large:?}");
+}
+
+#[test]
+fn a_small_level_has_all_of_its_tiles() {
+    let level = Level::new(16, |_, _| false);
+    let far = key_at(DVec3::X * -120.0);
+    let mut game = level.open(DVec3::X * 1000.0);
+    game.settle();
+    assert!(!game.has(far), "nobody is near");
+    game.small = super::SMALL;
+    for _ in 0..20 {
+        game.frame();
+    }
+    std::thread::sleep(LOOK_AGAIN);
+    game.settle();
+    assert!(game.has(far) && game.has(key_at(DVec3::X * 120.0)));
 }
 
 #[test]
