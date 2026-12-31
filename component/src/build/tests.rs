@@ -1,6 +1,6 @@
 use engine_backend::scene::content::{Content, ContentRegistration};
 use engine_backend::scene::pick::PickRegistration;
-use engine_class_derive::{engine_class, register_world_component};
+use engine_class_derive::{engine_class, world_component};
 use pulsar_gravity::{GravityRegistration, Well};
 use pulsar_liquids::{Basin, Liquid, LiquidsRegistration, Pool, Surface};
 use pulsar_scene_model::attachments::NewInstance;
@@ -29,8 +29,12 @@ pub struct ColliderComponent {
     pub half_extents: [f32; 3],
 }
 
-#[register_world_component]
+#[world_component]
 impl ColliderComponent {}
+
+// This test binary links no plugin root that would register it.
+#[cfg(test)]
+pulsar_world_registry::submit_world_component!(ColliderComponent);
 
 /// Something an object shows: a sheet 3 m high along Z, from here to there.
 #[derive(Clone, Copy)]
