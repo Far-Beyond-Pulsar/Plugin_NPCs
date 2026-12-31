@@ -28,4 +28,3 @@ workspace = true
 
 [dev-dependencies]
 plugin_editor_api = { workspace = true }
-serde_json = { workspace = true }
