@@ -530,10 +530,10 @@ impl NavmeshBuilder {
 
     fn work(&mut self, world: &World, navigation: &RwLock<Navigation>) {
         profiling::profile_scope!("NPCs::NavmeshBuilder");
-        let (playing, lacks_tiles) = {
+        let (playing, trusts_saved, lacks_tiles) = {
             let now = navigation.read();
             self.planets = now.planets.clone();
-            (now.playing, now.lacks_tiles())
+            (now.playing, now.trusts_saved, now.lacks_tiles())
         };
         let absent = pulsar_solids::absent::areas(world);
         if !Arc::ptr_eq(&absent, &self.absent) {
@@ -574,7 +574,7 @@ impl NavmeshBuilder {
         }
         self.asleep = playing
             && !is_open
-            && !cfg!(feature = "editor")
+            && trusts_saved
             && !self.ground.has(None)
             && self.planets.all().is_empty()
             && !lacks_tiles
