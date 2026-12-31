@@ -2,6 +2,7 @@
 //! contribution, grouped by the engine seam it plugs into.
 
 use std::ops::ControlFlow;
+use std::path::Path;
 
 use engine_backend::scene::game_hooks::{
     AssetChangedRegistration, ScriptPhaseRegistration, TickPhaseRegistration,
@@ -14,9 +15,10 @@ use npcs_component::{
     NavAgentComponent, NavAreaComponent, NavLinkComponent, NavmeshComponent, NoticeableComponent,
     NpcGroupComponent, PatrolRouteComponent, ScheduleComponent, SensesComponent, SpawnerComponent,
     SpotSearchComponent, SquadComponent, agent, build as navmesh, controller, group, navigation,
-    saved, schedule, senses, spawner, watch,
+    npcs_behavior::document::EXTENSION, saved, schedule, senses, spawner, types, watch,
 };
 use pulsar_class::replication::SharedStateRegistration;
+use pulsar_events::AssetKind;
 use pulsar_settings::project::ProjectSettingsRegistration;
 use pulsar_world_registry::systems::COMPONENTS;
 use pulsar_world_registry::{Presentation, System};
@@ -155,6 +157,12 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         name: "npcs.types_file",
         on_changed: navigation::file_changed,
     });
+    // Without it nothing tells the two above of a file that is saved.
+    p.add(engine_fs::AssetChangeKind {
+        origin: p.origin(),
+        id: "npcs.files",
+        kind_of: changed_kind,
+    });
 
     // What an NPC thinks, for the behavior editor that started this game.
     p.add(GameQuestionRegistration {
@@ -164,8 +172,19 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     });
 }
 
+/// What the engine's file watcher publishes a changed file of this plugin as.
+fn changed_kind(path: &Path) -> Option<AssetKind> {
+    let is_behavior = path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case(EXTENSION));
+    let is_types = path.file_name().is_some_and(|name| name == types::FILE);
+    (is_behavior || is_types).then(|| AssetKind::Custom("npc".to_owned()))
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     /// Every registration of the plugin names this root, so it resolves to
     /// the plugin's id.
     #[test]
@@ -185,5 +204,18 @@ mod tests {
                 "{summary:?}"
             );
         }
+    }
+
+    /// A running NPC goes on with a behavior that is saved meanwhile only if
+    /// the watcher knows that the file is one.
+    #[test]
+    fn a_saved_behavior_and_the_navigation_types_are_told_of() {
+        let kind = |path: &str| changed_kind(Path::new(path));
+        assert!(kind("C:/game/behaviors/Guard.behavior").is_some());
+        assert!(kind(&format!("C:/game/{}", types::FILE)).is_some());
+        assert!(kind("C:/game/scene/default.level").is_none());
+        let told = pulsar_plugins::registered::<engine_fs::AssetChangeKind>()
+            .any(|change| change.origin == pulsar_plugins::origin!() && change.id == "npcs.files");
+        assert!(told, "the plugin does not register it");
     }
 }
