@@ -192,10 +192,13 @@ fn gather<'a, 'c>(
             }
             continue;
         }
-        if let Some((from, to)) = solid.bounds().filter(|_| solid.filled) {
-            if to.x >= low.x && from.x <= high.x && to.z >= low.y && from.z <= high.y {
-                hulls.push(planes(solid, solid.origin));
-            }
+        if let Some((from, to)) = solid.bounds().filter(|_| solid.filled)
+            && to.x >= low.x
+            && from.x <= high.x
+            && to.z >= low.y
+            && from.z <= high.y
+        {
+            hulls.push(planes(solid, solid.origin));
         }
         let at = solid.origin - origin;
         for triangle in &solid.triangles {
@@ -526,7 +529,7 @@ pub fn cut<'a>(
 
 /// Take away the ground outside every box. `at` is where the tile is.
 fn keep_within(grid: &Grid, at: DVec3, cells: &mut CompactHeightfield, within: &[(DVec3, DVec3)]) {
-    let low = at + Vec3::from(cells.aabb.min).as_dvec3();
+    let low = at + cells.aabb.min.as_dvec3();
     for z in 0..cells.height {
         for x in 0..cells.width {
             for span in cells.cell_at(x, z).index_range() {
@@ -555,7 +558,7 @@ fn empty_insides(
     cells: &mut CompactHeightfield,
     filled: &[Vec<(DVec3, f64)>],
 ) {
-    let low = at + Vec3::from(cells.aabb.min).as_dvec3();
+    let low = at + cells.aabb.min.as_dvec3();
     for z in 0..cells.height {
         for x in 0..cells.width {
             for span in cells.cell_at(x, z).index_range() {
@@ -601,8 +604,8 @@ fn raster(
     let edge = f32::from(border) * grid.cell;
     let size = f32::from(TILE_CELLS) * grid.cell;
     let aabb = Aabb3d {
-        min: Vec3::new(-edge, 0.0, -edge).into(),
-        max: Vec3::new(size + edge, input.top, size + edge).into(),
+        min: Vec3::new(-edge, 0.0, -edge),
+        max: Vec3::new(size + edge, input.top, size + edge),
     };
     let mut field = HeightfieldBuilder {
         aabb,
@@ -619,7 +622,7 @@ fn raster(
         .rasterize_triangles(&input.mesh, grid.step)
         .map_err(|error| failed(error.to_string()))?;
     if let Some(water) = input.water {
-        let low = at + Vec3::from(field.aabb.min).as_dvec3();
+        let low = at + field.aabb.min.as_dvec3();
         water.fill(grid, low, &mut field);
     }
     if ground == Ground::Built {
