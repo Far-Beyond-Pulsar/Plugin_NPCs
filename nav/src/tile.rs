@@ -114,7 +114,7 @@ impl Tile {
     }
 
     /// The memory it holds, behind the `Arc` it is shared by.
-    pub(crate) fn bytes(&self) -> usize {
+    pub fn bytes(&self) -> usize {
         // The `Arc` counts who holds it, twice.
         2 * size_of::<usize>()
             + size_of::<Self>()

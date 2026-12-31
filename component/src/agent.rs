@@ -349,6 +349,9 @@ struct Going {
     search: Option<Box<Search>>,
     /// Where the way being walked, or looked for, leads.
     aim: DVec3,
+    /// How much further beside its way the navmesh is loaded, since a way ended
+    /// short ([`Navigation::look_further`]).
+    wide: u8,
     /// That is not the goal, but as far on the way there as there is ground.
     is_stage: bool,
     /// Seconds since the last search began, and the navmesh it was in.
@@ -503,7 +506,7 @@ pub fn travel(world: &mut World, instance: Entity, goal: Goal, trip: Trip) -> Re
             (going.post, going.returning) = (None, false);
             // The old way is walked until the new one is found.
             (going.goal, going.status, going.search) = (Some(goal), Status::Moving, None);
-            (going.point, going.is_stage) = (None, false);
+            (going.point, going.is_stage, going.wide) = (None, false, 0);
             going.plan = None;
             (going.since, going.stuck) = (LOOK_AGAIN, 0.0);
             (going.revision, going.reported, going.stands) = (0, false, false);
@@ -574,6 +577,13 @@ pub(crate) fn goal_on(world: &World, instance: Entity, ground: &Ground) -> Optio
         Goal::Point(point) => Some(going.point.unwrap_or_else(|| ground.to_space(point))),
         Goal::Object(object) => position(world, object).map(|at| ground.to_space(at)),
     }
+}
+
+/// The same, with how much further beside its way tiles are wanted.
+pub(crate) fn way_of(world: &World, instance: Entity, ground: &Ground) -> Option<(DVec3, u8)> {
+    let goal = goal_on(world, instance, ground)?;
+    let wide = world.get::<OnItsWay>(instance)?.0.borrow().wide;
+    Some((goal, wide))
 }
 
 /// What the agents of a level keep from one frame to the next, together.
@@ -1554,6 +1564,10 @@ fn aim(
         Some(body) => navigation.is_coming(body, position, goal),
         None => navigation.is_arriving(),
     };
+    let body = walker.body;
+    let is_further = |going: &mut Going| {
+        is_coming() || body.is_some_and(|body| navigation.look_further(body, &mut going.wide))
+    };
     let Some(mesh) = walker.body.and_then(|body| navigation.mesh(body)) else {
         if going.goal.is_some() && !is_coming() {
             going.end(Status::Failed(format!(
@@ -1616,7 +1630,7 @@ fn aim(
                 // Around a goal others already stand on.
                 let near = left < walker.radius * 3.0 + close;
                 if going.slow >= 1.5 && (near || everyone.joins_others(who, going.aim)) {
-                    end_of_way(going, is_coming());
+                    end_of_way(going, is_further);
                 }
             }
             Onward::Cross { id, from, to } => {
@@ -1665,7 +1679,7 @@ fn aim(
                     });
                 }
             }
-            Onward::There => end_of_way(going, is_coming()),
+            Onward::There => end_of_way(going, is_further),
         }
         if going.goal.is_none() {
             wanted = DVec2::ZERO;
@@ -1747,13 +1761,13 @@ fn step_on(
 }
 
 /// The way is walked: arrived, unless it only led near.
-fn end_of_way(going: &mut Going, is_coming: bool) {
+fn end_of_way(going: &mut Going, is_further: impl Fn(&mut Going) -> bool) {
     // Following, a new way is on its way when the target has moved on.
     if going.search.is_some() {
         return;
     }
     let near = going.route.as_ref().is_some_and(|route| route.path.partial);
-    if near && is_coming || !near && going.is_stage {
+    if near && is_further(going) || !near && going.is_stage {
         // The rest of the way may be there in a moment, and there is a next
         // part of it.
         (going.route, going.since) = (None, LOOK_AGAIN);

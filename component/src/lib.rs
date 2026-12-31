@@ -12,6 +12,7 @@
 //! - [`senses`]: what an NPC sees, hears and feels;
 //! - [`query`]: spot searches an author makes;
 //! - [`route`]: a patrol;
+//! - [`saved`]: the saved tiles of a playing level, by distance;
 //! - [`schedule`]: what is done at what hour;
 //! - [`spawner`]: NPCs made as the game goes;
 //! - [`spots`]: good places to go;
@@ -57,6 +58,7 @@ pub mod probe;
 pub mod query;
 pub mod record;
 pub mod route;
+pub mod saved;
 pub mod schedule;
 pub mod scripts;
 pub mod senses;
