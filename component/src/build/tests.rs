@@ -8,6 +8,8 @@ use pulsar_scene_model::components::{StableId, TransformValue};
 use pulsar_scenedb::{AssetViewer, Component, SharedChangeTracker};
 use pulsar_solids::absent;
 
+use npcs_nav::tile::Tile;
+
 use super::*;
 use crate::agent::{Goal, Status};
 use crate::open::{Movement, State};
@@ -147,7 +149,7 @@ fn world() -> World {
 }
 
 /// An object at `at` with `component` of the class `class` on it: both.
-fn object<T: Component>(
+pub(crate) fn object<T: Component>(
     world: &mut World,
     at: DVec3,
     class: &str,
@@ -385,7 +387,7 @@ fn way(world: &World) -> f64 {
 }
 
 /// A game on a floor of a level that streams, with a navmesh over it.
-fn streaming_game() -> World {
+pub(crate) fn streaming_game() -> World {
     let mut world = world();
     absent::set(&world, &[Area::EVERYWHERE]);
     collider(&mut world, DVec3::Y * -0.5, [20.0, 0.5, 20.0]);
@@ -423,6 +425,69 @@ fn a_tile_the_game_built_takes_in_what_streams_in_later() {
     self::wall(&mut world);
     play_on(&mut world);
     assert!(way(&world) > 25.0, "around the wall again");
+}
+
+/// Every walking tile there is now, with what was built for it.
+fn walking_tiles(world: &World) -> HashMap<(usize, TileKey), Option<Arc<Tile>>> {
+    let navigation = navigation::of(world).expect("the level has a navmesh");
+    let navigation = navigation.read();
+    let bodies = navigation.bodies.iter().enumerate();
+    let tiles = bodies.flat_map(|(body, of)| {
+        let built = of.built.iter();
+        built.map(move |(&key, built)| ((body, key), built.tile.clone()))
+    });
+    tiles.collect()
+}
+
+/// A collider that comes, and one that is switched off, build the tiles that it
+/// reaches and no other.
+#[test]
+fn a_collider_that_changes_leaves_the_tiles_it_does_not_reach_as_they_are() {
+    let mut world = streaming_game();
+    let builder = builder_of(&world);
+    let (at, half) = (DVec3::new(12.0, 0.5, 12.0), DVec3::splat(0.5));
+    // Whether the box of the collider is in what a tile is built from.
+    let is_reached = |world: &World, (body, key): (usize, TileKey)| {
+        let navigation = navigation::of(world).expect("the level has a navmesh");
+        let grid = navigation.read().bodies[body].kind().grid();
+        let (from, to) = build::reach(&grid, key);
+        let (low, high) = (at - half, at + half);
+        from.x <= high.x && to.x >= low.x && from.y <= high.z && to.y >= low.z
+    };
+    // What a change builds: only tiles that the collider reaches.
+    let change = |world: &mut World, what: &dyn Fn(&mut World)| {
+        let before = walking_tiles(world);
+        let built = builder.lock().built();
+        what(world);
+        play_on(world);
+        let after = walking_tiles(world);
+        assert_eq!(after.len(), before.len());
+        let mut changed = 0;
+        let mut untouched = 0;
+        for (&tile, now) in &after {
+            let is_same = match (&before[&tile], now) {
+                (Some(then), Some(now)) => Arc::ptr_eq(then, now),
+                (then, now) => then.is_none() && now.is_none(),
+            };
+            changed += u64::from(!is_same);
+            if !is_reached(world, tile) {
+                untouched += 1;
+                assert!(is_same, "{tile:?} was built again");
+            }
+        }
+        assert!(changed > 0, "nothing was built");
+        assert!(untouched > changed, "{untouched} left, {changed} built");
+        assert_eq!(builder.lock().built() - built, changed);
+    };
+    let added = std::cell::Cell::new(None);
+    change(&mut world, &|world| {
+        added.set(Some(collider(world, at, half.as_vec3().to_array())));
+    });
+    let added = added.get().expect("it was made");
+    change(&mut world, &|world| {
+        let instance = attachments::instances(world, added)[0];
+        attachments::set_enabled(world, instance, false);
+    });
 }
 
 /// A ship's wall leaves with its cell, the ship goes on, and the wall comes back

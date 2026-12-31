@@ -347,6 +347,9 @@ struct Going {
     status: Status,
     route: Option<Route>,
     search: Option<Box<Search>>,
+    /// The route leads where it was sent before: nothing has looked whether it
+    /// leads where it is sent now as well. Its end is no arrival.
+    is_old_way: bool,
     /// Where the way being walked, or looked for, leads.
     aim: DVec3,
     /// How much further beside its way the navmesh is loaded, since a way ended
@@ -507,6 +510,7 @@ pub fn travel(world: &mut World, instance: Entity, goal: Goal, trip: Trip) -> Re
             // The old way is walked until the new one is found.
             (going.goal, going.status, going.search) = (Some(goal), Status::Moving, None);
             (going.point, going.is_stage, going.wide) = (None, false, 0);
+            going.is_old_way = going.route.is_some();
             going.plan = None;
             (going.since, going.stuck) = (LOOK_AGAIN, 0.0);
             (going.revision, going.reported, going.stands) = (0, false, false);
@@ -1762,8 +1766,9 @@ fn step_on(
 
 /// The way is walked: arrived, unless it only led near.
 fn end_of_way(going: &mut Going, is_further: impl Fn(&mut Going) -> bool) {
-    // Following, a new way is on its way when the target has moved on.
-    if going.search.is_some() {
+    // Following, a new way is on its way when the target has moved on. One sent
+    // elsewhere may still wait for its turn to search.
+    if going.search.is_some() || going.is_old_way {
         return;
     }
     let near = going.route.as_ref().is_some_and(|route| route.path.partial);

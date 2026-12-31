@@ -19,6 +19,16 @@ the surface as a swimmer's feet are (`nav/src/water.rs`,
 `component/src/waters.rs`). A body type says whether it swims, stays out or
 walks on along the bed. Give a vehicle one that stays out.
 
+## When colliders change
+
+The walking navmesh is built again only for the tiles that a changed collider
+reaches. In the editor that is every collider. A game that plays a level which is
+all there does not follow colliders for walking: one that moves, comes or goes is
+not in the way of the walking navmesh, or stays in it. Ground that is dug or
+built on is followed, and so is a `NavAreaComponent`, which goes with its
+object: put one on a door or a crate that moves. A level that streams follows the
+colliders that stream in. Those who fly or swim follow every collider.
+
 ## Flying and swimming
 
 **Movement** on the Nav Agent is *Walking*, *Flying* or *Swimming*. This plugin
