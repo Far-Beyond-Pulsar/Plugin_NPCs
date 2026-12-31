@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use npcs_behavior::mix::Mixed;
 use pulsar_scenedb::Entity;
 
 /// Seconds the figures are taken over.
@@ -86,9 +87,9 @@ struct Window {
     seconds: f64,
     frames: u32,
     /// Those that planned, with their behaviors.
-    planners: HashMap<Entity, (String, Planning)>,
+    planners: HashMap<Entity, (String, Planning), Mixed>,
     behaviors: HashMap<String, Tally>,
-    npcs: HashMap<Entity, Tally>,
+    npcs: HashMap<Entity, Tally, Mixed>,
 }
 
 #[derive(Default)]
@@ -99,7 +100,7 @@ pub struct Costs {
     last: Window,
     /// Since when each that waits for its turn does, and the last frame it
     /// was seen to.
-    waiting: HashMap<Entity, (f64, u64)>,
+    waiting: HashMap<Entity, (f64, u64), Mixed>,
 }
 
 impl Costs {

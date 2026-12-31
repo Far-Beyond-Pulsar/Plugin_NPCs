@@ -16,6 +16,7 @@ use pulsar_scenedb::{Entity, World};
 
 use crate::claims::{self, What};
 use crate::senses;
+use crate::tasks::first_of;
 
 pub const SQUAD_CLASS_NAME: &str = "SquadComponent";
 
@@ -50,8 +51,7 @@ impl SquadComponent {
 
 /// The squad of `npc`, if it is in one.
 pub(crate) fn of(world: &World, npc: Entity) -> Option<SquadComponent> {
-    let found = attachments::enabled_components_of::<SquadComponent>(world, npc);
-    let (_, member) = found.into_iter().next()?;
+    let (_, member) = first_of::<SquadComponent>(world, npc)?;
     (!member.squad.trim().is_empty()).then(|| member.clone())
 }
 

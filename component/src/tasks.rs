@@ -12,7 +12,7 @@ use pulsar_scene_model::attachments;
 use pulsar_scene_model::hierarchy_transform::{
     set_world_transform, world_matrix_of, world_transform_of,
 };
-use pulsar_scenedb::{Entity, World};
+use pulsar_scenedb::{Component, Entity, World};
 use pulsar_world_registry::pulsar_script_vm::Value as ScriptValue;
 use pulsar_world_registry::{component_id_for_class, queue_component_event};
 
@@ -287,22 +287,25 @@ fn walked(game: &Game) -> Option<bool> {
 /// A task that needs something the NPC or its card has not.
 type Refused = String;
 
+/// The first enabled `T` of `object`.
+pub(crate) fn first_of<T: Component>(world: &World, object: Entity) -> Option<(Entity, &T)> {
+    let all = attachments::instances(world, object).into_iter();
+    let mut found = all.filter_map(|instance| Some((instance, world.get::<T>(instance)?)));
+    found.find(|&(instance, _)| attachments::is_enabled(world, instance))
+}
+
 /// The agent `object` walks with.
 pub(crate) fn agent_of(world: &World, object: Entity) -> Option<Entity> {
-    let all = attachments::enabled_components_of::<NavAgentComponent>(world, object);
-    all.first().map(|&(instance, _)| instance)
+    first_of::<NavAgentComponent>(world, object).map(|(instance, _)| instance)
 }
 
 fn own_agent<'w>(game: &'w Game) -> Option<(Entity, &'w NavAgentComponent)> {
-    let instance = agent_of(game.world, game.owner)?;
-    Some((instance, game.world.get(instance)?))
+    first_of(game.world, game.owner)
 }
 
 fn route_of(world: &World, object: Entity) -> Option<(Entity, PatrolRouteComponent)> {
     let object = attachments::object_of(world, object);
-    let found = attachments::enabled_components_of::<PatrolRouteComponent>(world, object)
-        .into_iter()
-        .next();
+    let found = first_of::<PatrolRouteComponent>(world, object);
     found.map(|(_, route)| (object, route.clone()))
 }
 

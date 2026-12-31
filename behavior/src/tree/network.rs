@@ -16,6 +16,7 @@ use crate::document::{
 };
 use crate::htn::{self, COMPARISONS, COUNTERS, METHODS, Part, STEP_CARDS, TASKS};
 use crate::kinds;
+use crate::mix::Mixed;
 
 /// Plans one network keeps.
 pub const CACHED: usize = 256;
@@ -61,7 +62,7 @@ pub type Found = Arc<Result<htn::Way, htn::NoPlan>>;
 /// The plans found, by what they were searched from.
 #[derive(Debug, Default)]
 struct Cache {
-    plans: HashMap<(htn::State, htn::Usable), Found>,
+    plans: HashMap<(htn::State, htn::Usable), Found, Mixed>,
     /// The oldest first.
     order: VecDeque<(htn::State, htn::Usable)>,
 }

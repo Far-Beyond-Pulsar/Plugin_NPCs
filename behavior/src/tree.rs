@@ -231,24 +231,36 @@ pub struct Tree {
     pub own: usize,
     /// For each slot, the cards with a condition that watches it.
     pub watched: Vec<Vec<usize>>,
+    /// For each slot, whether a plan writes it for as long as it lasts, so
+    /// that it is not to be remembered beyond that.
+    for_a_plan: Vec<bool>,
 }
 
 impl Tree {
     /// Whether a plan writes this value for as long as it lasts, so that it
     /// is not to be remembered beyond that.
     pub fn is_for_a_plan(&self, slot: usize) -> bool {
-        let kept = |effect: &EffectSpec| effect.slot == slot && effect.until_plan_ends;
-        self.cards.iter().any(|card| match &card.what {
-            What::Plan(plan) => plan
-                .actions
-                .iter()
-                .flat_map(|action| &action.effects)
-                .any(kept),
-            What::Network { spec, .. } => {
-                spec.steps.iter().flat_map(|step| &step.effects).any(kept)
+        self.for_a_plan[slot]
+    }
+
+    /// The slots [`is_for_a_plan`](Self::is_for_a_plan) is true of.
+    fn mark_those_for_a_plan(&mut self) {
+        self.for_a_plan = vec![false; self.memory.len()];
+        for card in &self.cards {
+            let effects: Vec<&EffectSpec> = match &card.what {
+                What::Plan(plan) => {
+                    let actions = plan.actions.iter();
+                    actions.flat_map(|action| &action.effects).collect()
+                }
+                What::Network { spec, .. } => {
+                    spec.steps.iter().flat_map(|step| &step.effects).collect()
+                }
+                _ => continue,
+            };
+            for effect in effects.iter().filter(|effect| effect.until_plan_ends) {
+                self.for_a_plan[effect.slot] = true;
             }
-            _ => false,
-        })
+        }
     }
 }
 
@@ -299,6 +311,7 @@ pub fn build(
     let Building {
         mut tree, problems, ..
     } = building;
+    tree.mark_those_for_a_plan();
     tree.watched = vec![Vec::new(); tree.memory.len()];
     for (index, card) in tree.cards.iter().enumerate() {
         for (test, on_change) in &card.tests {
