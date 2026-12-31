@@ -1721,7 +1721,7 @@ fn make_all(
                 body: work.body,
                 kind: kind.clone(),
                 key: work.key,
-                made: made.unwrap_or_else(|_| {
+                made: made.unwrap_or({
                     Made::New(Built {
                         stamp: work.stamp,
                         tile: None,

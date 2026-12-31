@@ -542,7 +542,7 @@ impl Navigation {
             let Some(matrix) = world_matrix_of(world, owner) else {
                 continue;
             };
-            if let Some(cut) = self.area(&component, matrix) {
+            if let Some(cut) = self.area(component, matrix) {
                 let before = self.areas.remove(&instance);
                 match before {
                     Some(before) if before.is_same(&cut) => areas.insert(instance, before),
@@ -583,7 +583,7 @@ impl Navigation {
             let own = own.map(|(_, crossing)| Crossing {
                 from: ground.to_space(crossing.from),
                 to: ground.to_space(crossing.to),
-                ..crossing.clone()
+                ..*crossing
             });
             body.mesh.set_crossings(own.collect());
         }

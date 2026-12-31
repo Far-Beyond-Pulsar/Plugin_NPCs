@@ -657,7 +657,7 @@ impl Laying<'_, '_> {
         let mut condition = condition.clone();
         // When it changes has been complained about.
         condition.on_change = OnChange::Nothing;
-        for (_, input) in &mut condition.params {
+        for input in condition.params.values_mut() {
             *input = self.resolve(scope, input, full)?;
         }
         if condition.graph.is_some() {
@@ -736,7 +736,7 @@ impl Laying<'_, '_> {
             let input = self.resolve(scope, &input, full)?;
             filled.settings.insert(field.id.to_owned(), input);
         }
-        for (_, input) in &mut filled.params {
+        for input in filled.params.values_mut() {
             *input = self.resolve(scope, input, full)?;
         }
         let task = node

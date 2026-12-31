@@ -156,9 +156,9 @@ impl BehaviorEditor {
 
     /// Watch the first NPC there is that runs it.
     pub fn watch_first(&mut self, cx: &mut Context<Self>) {
-        let in_games = self.in_games.iter().flat_map(|game| &game.npcs);
+        let mut in_games = self.in_games.iter().flat_map(|game| &game.npcs);
         let first = self.in_levels().into_iter().next();
-        if let Some(who) = first.or_else(|| in_games.cloned().next()) {
+        if let Some(who) = first.or_else(|| in_games.next().cloned()) {
             self.watch(who, cx);
         }
     }
