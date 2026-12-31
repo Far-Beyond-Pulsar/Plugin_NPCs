@@ -327,14 +327,15 @@ impl Route {
         }
         let points = &self.path.points;
         // A crossing may start the path.
-        if self.next == 1 && points.len() > 1 {
-            if let Some(id) = points[0].crossing {
-                return Onward::Cross {
-                    id,
-                    from: points[0].point,
-                    to: points[1].point,
-                };
-            }
+        if self.next == 1
+            && points.len() > 1
+            && let Some(id) = points[0].crossing
+        {
+            return Onward::Cross {
+                id,
+                from: points[0].point,
+                to: points[1].point,
+            };
         }
         let Some(to) = points.get(self.next).map(|point| point.point) else {
             return Onward::There;

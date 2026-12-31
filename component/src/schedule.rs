@@ -289,12 +289,18 @@ impl DayClockComponent {
             self.set = self.set.saturating_add(1);
             self.told = 0.0;
         }
-        // `max` before `min`: then what is no number is 0.
-        let hour = self.hour.max(0.0).min(24.0);
+        #[expect(
+            clippy::manual_clamp,
+            reason = "`max` before `min`: then what is no number is 0"
+        )]
+        let (hour, minutes_per_day) = (
+            self.hour.max(0.0).min(24.0),
+            self.minutes_per_day.max(0.0).min(MOST_MINUTES),
+        );
         let time = Time {
             set: self.set,
             hours: f64::from(self.day) * 24.0 + f64::from(hour),
-            minutes_per_day: self.minutes_per_day.max(0.0).min(MOST_MINUTES),
+            minutes_per_day,
         };
         self.show(time);
         time
