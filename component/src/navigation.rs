@@ -231,6 +231,10 @@ pub struct Navigation {
     /// Set by the game's tick: a playing level follows the ground, and
     /// colliders only while it streams, or for open space.
     pub playing: bool,
+    /// The saved tiles of a playing level are taken as they are. Where a level
+    /// is edited they may be older than its colliders: a program with an editor
+    /// in it compares them with these when it plays, a packaged game does not.
+    pub(crate) trusts_saved: bool,
     /// Every tile there is to read has been read and put in place.
     read: bool,
     /// Set by the builder until it has looked at every tile once.
@@ -335,6 +339,7 @@ impl Navigation {
             bare: HashSet::new(),
             saved: None,
             playing: false,
+            trusts_saved: !cfg!(feature = "editor"),
             read: false,
             preparing: false,
             seen: None,
