@@ -146,7 +146,7 @@ fn world() -> World {
 }
 
 /// An object at `at` with `component` of the class `class` on it: both.
-fn object<T: Component>(
+pub(crate) fn object<T: Component>(
     world: &mut World,
     at: DVec3,
     class: &str,
@@ -384,7 +384,7 @@ fn way(world: &World) -> f64 {
 }
 
 /// A game on a floor of a level that streams, with a navmesh over it.
-fn streaming_game() -> World {
+pub(crate) fn streaming_game() -> World {
     let mut world = world();
     absent::set(&world, &[Area::EVERYWHERE]);
     collider(&mut world, DVec3::Y * -0.5, [20.0, 0.5, 20.0]);
