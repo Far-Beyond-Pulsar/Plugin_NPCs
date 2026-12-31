@@ -889,6 +889,36 @@ fn keep(world: &mut World, instance: Entity, brain: &mut Brain) {
     if brain.kept.len() == own && slots.all(|(n, _)| brain.kept[n] == memory[n]) {
         return;
     }
+    // Most often one value is another than before. What a squad lends can
+    // change without its value, so all are looked at then.
+    let controller = world.get::<AiControllerComponent>(instance);
+    let same = controller.is_some_and(|it| it.remembers.behavior == brain.wanted);
+    if same && brain.kept.len() == own && brain.lent.is_empty() {
+        for (n, slot) in runner.tree().memory[..own].iter().enumerate() {
+            if memory[n] == brain.kept[n] {
+                continue;
+            }
+            brain.kept[n] = memory[n].clone();
+            if slot.sense.is_some() || runner.tree().is_for_a_plan(n) {
+                continue;
+            }
+            let value = (memory[n] != brain.first[n])
+                .then(|| write(world, &memory[n]))
+                .flatten();
+            let Some(mut controller) = world.get_mut::<AiControllerComponent>(instance) else {
+                return;
+            };
+            let values = &mut controller.remembers.values;
+            match value {
+                Some(value) => match values.get_mut(&slot.name) {
+                    Some(known) => *known = value,
+                    None => drop(values.insert(slot.name.clone(), value)),
+                },
+                None => drop(values.remove(&slot.name)),
+            }
+        }
+        return;
+    }
     let slots = runner.tree().memory[..own].iter().enumerate();
     let values = slots
         .filter(|(n, slot)| slot.sense.is_none() && memory[*n] != brain.first[*n])

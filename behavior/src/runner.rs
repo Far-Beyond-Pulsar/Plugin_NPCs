@@ -633,12 +633,15 @@ impl Runner {
 
     /// Stop `card` and what is under it, without an answer to its parent.
     fn halt(&mut self, card: usize, host: &mut dyn Host) {
-        for index in (card..self.tree.cards[card].end).rev() {
+        let branch = card..self.tree.cards[card].end;
+        for index in branch.clone().rev() {
             if self.states[index].active {
                 self.leave(index, host);
             }
         }
-        let branch = card..self.tree.cards[card].end;
+        if self.work.is_empty() {
+            return;
+        }
         self.work.retain(|work| match work {
             Work::Start(card) | Work::End(card, _) => !branch.contains(card),
             Work::Stepped(_, card, _) | Work::Refused(_, card) => !branch.contains(card),
