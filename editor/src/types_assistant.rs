@@ -135,9 +135,41 @@ impl Problems {
     }
 }
 
+/// Where `given` has the first number that is beyond what an `f32` holds.
+fn beyond_f32(given: &Value, at: &str) -> Option<String> {
+    match given {
+        Value::Number(number) => {
+            let number = number.as_f64()?;
+            (number.abs() > f64::from(f32::MAX)).then(|| at.to_owned())
+        }
+        Value::Object(fields) => fields
+            .iter()
+            .find_map(|(name, field)| beyond_f32(field, &format!("{at}/{name}"))),
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .find_map(|(n, item)| beyond_f32(item, &format!("{at}/{n}"))),
+        _ => None,
+    }
+}
+
 fn check(file: &AssetFile, text: &str) -> Result<CheckedAsset, String> {
-    let types = NavTypes::parse(text)?;
     let mut problems = Problems(Vec::new());
+    let types = match NavTypes::parse(text) {
+        Ok(types) => types,
+        // Where the parser refuses a number that is too large, it does not say
+        // which field has it.
+        Err(why) if why.contains("number out of range") => {
+            let given = serde_json::from_str::<Value>(text).unwrap_or_default();
+            let at = beyond_f32(&given, "").ok_or(why)?;
+            problems.used_as(at, f32::INFINITY, f32::MAX);
+            return Ok(CheckedAsset {
+                text: text.to_owned(),
+                problems: problems.0,
+            });
+        }
+        Err(why) => return Err(why),
+    };
     if types.bodies.is_empty() {
         let message = "Nobody walks: levels get no navmesh.";
         problems.add(ProblemLevel::Error, "/bodies".to_owned(), message);
