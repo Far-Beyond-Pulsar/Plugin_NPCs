@@ -109,6 +109,13 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         look: None,
         run: |world, _, seconds| schedule::run(world, seconds),
     });
+    // The sun and whatever else follows the hour takes this clock's.
+    p.add(pulsar_air::clock::ClockRegistration {
+        origin: p.origin(),
+        name: "npcs.day",
+        hour: schedule::hour,
+        set_hour: schedule::set_level_hour,
+    });
     p.add(SharedStateRegistration {
         origin: p.origin(),
         name: "npcs.day",
