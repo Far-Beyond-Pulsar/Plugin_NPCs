@@ -21,6 +21,8 @@ use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::ComponentEventRegistration;
 use pulsar_world_registry::pulsar_script_vm::{EventDecl, EventField, Type};
 
+use crate::tasks::first_of;
+
 pub(crate) use look::is_clear;
 pub(crate) use look::players;
 pub(crate) use look::team;
@@ -276,8 +278,7 @@ fn with_mind(world: &mut World, instance: Entity, change: impl FnOnce(&mut Mind)
 
 /// The senses `object` has.
 pub(crate) fn of(world: &World, object: Entity) -> Option<Entity> {
-    let all = attachments::enabled_components_of::<SensesComponent>(world, object);
-    all.first().map(|&(instance, _)| instance)
+    first_of::<SensesComponent>(world, object).map(|(instance, _)| instance)
 }
 
 /// Moves when what the senses on `instance` know may have changed.
