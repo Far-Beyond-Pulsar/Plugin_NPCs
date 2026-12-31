@@ -45,10 +45,12 @@ use crate::navigation::{self, Navigation, REACH};
 pub use crate::open::Movement;
 use crate::planets::{Ground, LEVEL};
 use crate::tasks;
+use bed::Beds;
 use search::{LOOK_AGAIN, Shared, search};
 use turns::{Pass, Pause, Seen, Slot, Turns};
 
 mod afloat;
+mod bed;
 mod driven;
 mod post;
 mod search;
@@ -359,6 +361,11 @@ struct Going {
     /// surface is not always where it was when the navmesh was built.
     swims: bool,
     bob: f64,
+    /// How far the waves lift it over where the water is at rest, which is where the
+    /// navmesh has it.
+    rides: f64,
+    /// The bed under it, once the surface was lower than there.
+    bed: Option<bed::Bed>,
     before: Option<DVec3>,
     /// How fast it got on, and how much of that was its own.
     went: DVec2,
@@ -1081,7 +1088,9 @@ impl<'w> Walker<'w> {
             });
             // Where it was put, unless something else moved it.
             if left.is_none() {
-                let at = ground.grid.to_map(self.position);
+                let at = ground
+                    .grid
+                    .to_map(ground.lowered(self.position, going.rides));
                 let known = going.place.filter(|place| mesh.is_valid(place.polygon));
                 // It does not step over to the first ground that is there.
                 let is_early = known.is_none()
@@ -1098,7 +1107,7 @@ impl<'w> Walker<'w> {
                     }
                 }
                 if let Some(place) = going.place {
-                    let raised = at.y - place.point.y;
+                    let raised = at.y - place.point.y + going.rides;
                     if going.swims || going.bob != 0.0 || is_swum(mesh, place) {
                         going.bob = raised - going.lift;
                     } else {
@@ -1123,13 +1132,18 @@ fn is_swum(mesh: &Navmesh, at: Place) -> bool {
 }
 
 /// Have those who swim as deep in the water as they float, wherever its
-/// surface is by now, and those who come out of it on the ground, and see how it
-/// flows. Physics does both for characters.
+/// surface is by now and with its waves but no deeper than the bed, and those who come
+/// out of it on the ground, and see how it flows. Physics does both for characters: of
+/// them it sees how far the waves lift them.
 fn float(world: &World, walkers: &mut [Vec<Walker>]) {
     let is_afloat = |walker: &&mut Walker| {
         let going = &*walker.going;
-        let is_wet = going.swims || going.bob != 0.0;
-        is_wet && !going.is_character && going.crossing.is_none() && going.place.is_some()
+        let is_wet = going.swims || going.bob != 0.0 || going.rides != 0.0;
+        // A wave may have taken one that waded.
+        let is_lost = going.is_character && going.place.is_none();
+        (is_wet || is_lost)
+            && going.crossing.is_none()
+            && (going.is_character || going.place.is_some())
     };
     let all = walkers.iter_mut().flatten();
     let all: Vec<&mut Walker> = all.filter(is_afloat).collect();
@@ -1138,16 +1152,21 @@ fn float(world: &World, walkers: &mut [Vec<Walker>]) {
     }
     profiling::profile_scope!("NPCs::Float");
     let feet = |walker: &&mut Walker| {
-        let at = walker
-            .going
-            .place
-            .map(|place| walker.ground.over(place, 0.0));
+        let going = &*walker.going;
+        let place = going.place.filter(|_| !going.is_character);
+        let at = place.map(|place| walker.ground.over(place, 0.0));
         walker.ground.to_world(at.unwrap_or(walker.position))
     };
     let points: Vec<DVec3> = all.iter().map(feet).collect();
     let mut wet = vec![None; points.len()];
-    Liquids::of(world).read(&points, &mut wet);
-    for (walker, wet) in all.into_iter().zip(wet) {
+    let lifts = Liquids::with_waves(world).read_apart(&points, &mut wet);
+    let mut beds = None;
+    for ((walker, wet), lift) in all.into_iter().zip(wet).zip(lifts) {
+        if walker.going.is_character {
+            let is_in = wet.is_some_and(|wet| wet.depth + lift.height > 0.0);
+            walker.going.rides = if is_in { lift.height } else { 0.0 };
+            continue;
+        }
         let swims = walker.going.swims;
         if let Some(wet) = wet.filter(|wet| swims && wet.depth > 0.0 && wet.flow.is_finite()) {
             let ground = walker.ground;
@@ -1161,6 +1180,23 @@ fn float(world: &World, walkers: &mut [Vec<Walker>]) {
         let over = wet.filter(|_| going.swims).map_or(0.0, |wet| {
             (wet.depth - walker.height * FLOATS).clamp(-WAVES, WAVES)
         });
+        going.rides = if going.swims { lift.height } else { 0.0 };
+        let over = over + going.rides;
+        // The surface is ahead of the navmesh, and the bed may be nearer.
+        let over = match going.place.filter(|_| over < 0.0) {
+            Some(place) => {
+                let [feet, down] = [0.0, -1.0]
+                    .map(|height| walker.ground.to_world(walker.ground.over(place, height)));
+                let beds = beds.get_or_insert_with(|| Beds::of(world));
+                let ways = [feet, down - feet];
+                let owner = walker.owner;
+                let over = -beds.under(&mut going.bed, owner, ways, -over, walker.seconds);
+                // A trough takes nobody farther down than they get.
+                going.rides = going.rides.max(over);
+                over
+            }
+            None => over,
+        };
         let most = SINKS * walker.seconds;
         let off = over - going.bob;
         walker.bobs = off.abs() > if going.swims { 1e-3 } else { 0.0 };

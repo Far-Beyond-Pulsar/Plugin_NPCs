@@ -6,6 +6,7 @@
 #![allow(dead_code)]
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,8 +17,8 @@ use pulsar_scene_model::attachments::{self, NewInstance};
 use pulsar_scene_model::{Name, Transform, TransformValue};
 use pulsar_scenedb::{Component, Entity, World};
 use pulsar_solids::{
-    ChangeLog, ColumnArea, Footing, PlacedSource, Region, SolidColumns, SolidSource,
-    SolidsRegistration,
+    ChangeLog, ColumnArea, Footing, Met, PlacedSource, Placement, Ray, Region, SolidColumns,
+    SolidSource, SolidsRegistration,
 };
 use pulsar_world_registry::pulsar_script_vm::Value as ScriptValue;
 
@@ -28,6 +29,8 @@ pub struct Field {
     now: Mutex<(Option<Vec<(DVec3, f64)>>, ChangeLog)>,
     /// Blocks 3 m high: their corners.
     walls: Vec<[f64; 4]>,
+    /// The next job that asks for the ground panics.
+    pub breaks: AtomicBool,
 }
 
 impl Field {
@@ -53,6 +56,9 @@ impl SolidSource for Field {
         let Some(holes) = self.now.lock().unwrap().0.clone() else {
             return Footing::Loading;
         };
+        if !area.is_empty() && self.breaks.swap(false, Ordering::Relaxed) {
+            panic!("the ground breaks");
+        }
         for (column, [x, z]) in area.centres() {
             let depth = |(at, radius): &(DVec3, f64)| {
                 let aside = (x - at.x).hypot(z - at.z);
@@ -70,6 +76,30 @@ impl SolidSource for Field {
             out.add(column, f64::NEG_INFINITY, (ground * 10.0).round() / 10.0);
         }
         Footing::Known
+    }
+
+    fn frame(&self) -> Option<Placement> {
+        Some(Placement::IDENTITY)
+    }
+
+    /// Straight down, which is all that is asked of it here.
+    fn raycast(&self, ray: &Ray) -> Option<Met> {
+        let area = ColumnArea {
+            min: [ray.from.x - 0.005, ray.from.z - 0.005],
+            cell: 0.01,
+            size: [1; 2],
+        };
+        let mut solid = SolidColumns::default();
+        let is_there = ray.way.y < -0.99 && self.columns(&area, &mut solid);
+        let mut top = None;
+        solid.solid(area.len(), |all| {
+            top = all.iter().map(|it| it.top).reduce(f64::max)
+        });
+        let distance = (ray.from.y - top.filter(|_| is_there)?).max(0.0);
+        (distance <= ray.reach).then_some(Met {
+            distance,
+            normal: DVec3::Y,
+        })
     }
 
     fn changes(&self, cursor: u64, out: &mut Vec<Region>) -> u64 {

@@ -255,7 +255,7 @@ impl Tiles {
         if done {
             self.running = None;
         }
-        if arrived.is_empty() {
+        if arrived.is_empty() && !done {
             return;
         }
         let (mut navigation, now) = (navigation.write(), Instant::now());
@@ -276,6 +276,19 @@ impl Tiles {
             }
             if let Some(tile) = tile {
                 open.insert(key, tile);
+            }
+        }
+        if done {
+            // No job is building any more. What still says so was lost to a panic,
+            // which the pool has reported.
+            for tile in navigation
+                .open
+                .iter_mut()
+                .flat_map(|open| open.tiles.values_mut())
+            {
+                if tile.state == State::Building {
+                    tile.state = State::Loading(now);
+                }
             }
         }
     }
