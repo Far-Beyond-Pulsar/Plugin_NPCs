@@ -7,7 +7,8 @@
 //! ```
 //!
 //! `NETWORKS_NPCS` (default 2000) and `NETWORKS_SECONDS` measured after the
-//! alarm (default 10).
+//! alarm (default 10). With `NETWORKS_BUSY` set the thread works through the
+//! rest of each frame, as the rest of a game does, and does not sleep.
 
 mod game;
 
@@ -120,6 +121,9 @@ fn object(world: &mut World, id: &str, at: DVec3) -> Entity {
 struct Crowd {
     game: Game,
     minds: Vec<Entity>,
+    /// Work through the rest of each frame, as the rest of a game does. A
+    /// processor that sleeps there wakes up slow.
+    busy: bool,
 }
 
 /// What a frame took: finding ways and walking, and deciding.
@@ -163,7 +167,11 @@ impl Crowd {
                 attach_value(world, npc, controller).unwrap()
             })
             .collect();
-        let mut crowd = Self { game, minds };
+        let mut crowd = Self {
+            game,
+            minds,
+            busy: std::env::var_os("NETWORKS_BUSY").is_some(),
+        };
         let until = Instant::now() + Duration::from_secs(60);
         while !crowd.all(|brain| brain.runner.is_some()) {
             assert!(Instant::now() < until, "not all began");
@@ -188,7 +196,15 @@ impl Crowd {
         controller::look(world, STEP);
         controller::think(world, &mut NoScripts, STEP);
         let deciding = started.elapsed();
-        std::thread::sleep(Duration::from_secs_f32(STEP).saturating_sub(walking + deciding));
+        let left = Duration::from_secs_f32(STEP).saturating_sub(walking + deciding);
+        if self.busy {
+            let until = Instant::now() + left;
+            while Instant::now() < until {
+                std::hint::spin_loop();
+            }
+        } else {
+            std::thread::sleep(left);
+        }
         Took { walking, deciding }
     }
 
