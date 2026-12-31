@@ -15,5 +15,6 @@ mod npc_memory;
 pub mod overlay;
 pub mod panel;
 pub mod types;
+pub mod types_assistant;
 
 pub use mode::NavigationMode;

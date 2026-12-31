@@ -25,6 +25,10 @@ pub enum InWater {
     Walks,
 }
 
+impl InWater {
+    pub const ALL: [Self; 3] = [Self::Swims, Self::StaysOut, Self::Walks];
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NavTypes {

@@ -52,6 +52,9 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         new: |_| Box::new(SelectedOverlay::default()),
     });
 
+    // Reading and writing the project's navigation types with the asset tools.
+    p.add(npcs_editor::types_assistant::format(p.origin()));
+
     p.add(AiToolNamespace {
         origin: p.origin(),
         namespace: ai_tools::AI_TOOL_NAMESPACE,

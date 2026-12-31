@@ -2,14 +2,17 @@
 //! bodies that walk, each drawn to scale, and the kinds of ground.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use npcs_behavior::edit;
 use npcs_component::types::{BodyType, GroundType, InWater, NavTypes};
-use plugin_editor_api::{DocumentId, History, OpenAsset, SharedHistory, UndoEntry, UndoService};
+use plugin_editor_api::{
+    DocumentId, EditsAsset, History, OpenAsset, OpenAssetState, SharedHistory, UndoEntry,
+    UndoService, track_asset,
+};
 use rust_i18n::t;
 use ui::button::{Button, ButtonVariants as _};
 use ui::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
@@ -22,7 +25,7 @@ use ui::{
 /// How water is drawn that is swum.
 pub const DEEP_WATER: &str = "#22d3ee";
 /// Kinds of ground a navmesh can tell apart.
-const MOST_GROUNDS: usize = 253;
+pub(crate) const MOST_GROUNDS: usize = 253;
 
 #[derive(Clone)]
 pub struct Step {
@@ -83,6 +86,34 @@ pub struct TypesEditor {
 
 impl EventEmitter<PanelEvent> for TypesEditor {}
 
+/// How the asset tools read and replace the open file.
+impl EditsAsset for TypesEditor {
+    fn asset_path(&self) -> Option<&Path> {
+        Some(&self.file)
+    }
+
+    fn asset_state(&self, _: &App) -> OpenAssetState {
+        if let Some(why) = &self.broken {
+            return OpenAssetState::Unreadable(why.clone());
+        }
+        OpenAssetState::Ready {
+            text: self.types.to_text(),
+            saved: !plugin_editor_api::undo::lock(&self.history).is_dirty(),
+            save_failed: self.failed.clone(),
+        }
+    }
+
+    fn replace_asset(&mut self, text: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        if let Some(why) = &self.broken {
+            return Err(why.clone());
+        }
+        let types = NavTypes::parse(text)?;
+        self.edit(String::new(), cx, |held| *held = types);
+        self.save(cx);
+        Ok(())
+    }
+}
+
 impl Focusable for TypesEditor {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -138,6 +169,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
 
 impl TypesEditor {
     pub fn open(file: PathBuf, cx: &mut Context<Self>) -> Self {
+        track_asset(cx);
         let read = engine_fs::virtual_fs::read_to_string(&file).map_err(|why| why.to_string());
         let (types, broken) = match read.and_then(|text| NavTypes::parse(&text)) {
             Ok(types) => (types, None),
@@ -170,7 +202,7 @@ impl TypesEditor {
         cx.notify();
     }
 
-    fn undo(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn undo(&mut self, cx: &mut Context<Self>) {
         let types = &mut self.types;
         plugin_editor_api::undo::lock(&self.history).undo(|step| {
             *types = step.before.clone();

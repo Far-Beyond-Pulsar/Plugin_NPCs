@@ -39,5 +39,8 @@ pulsar_scenedb = { workspace = true }
 glam = { workspace = true }
 parking_lot = { workspace = true }
 
+[dev-dependencies]
+gpui-ce = { workspace = true, features = ["test-support"] }
+
 [lints]
 workspace = true
