@@ -27,6 +27,15 @@ space, which a game builds around them from the same colliders and ground
 (`nav/src/open/`, `component/src/open/`, `component/src/agent/afloat.rs`).
 The engine's page on NPCs has the design, the measurements and the limits.
 
+## Where the level has streamed out
+
+A cell that leaves the world changes no walking tile. An NPC that walks into a
+part of the level that has streamed out goes on over the navmesh as it was, at
+the full rate or the reduced one of those far from every player, and nothing
+holds it there: what was taken out or changed meanwhile is not in its way, and a
+character body there has no floor of colliders. Ground that was never there while
+the game ran, and has no saved tile, cannot be walked to until it streams in.
+
 ## The contract
 
 Another kind of movement, by a body of its own, is the contract
