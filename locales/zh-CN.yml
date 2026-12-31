@@ -9,3 +9,5 @@
 "How teams take each other, as `Team, Other: friendly`, `neutral` or `hostile`, separated by `;`. A team that is not named here is friendly with itself and hostile to every other": "各队伍如何看待彼此，格式为 `队伍, 另一队伍: friendly`、`neutral` 或 `hostile`，用 `;` 分隔。此处未列出的队伍对自己友好，对其他所有队伍敌对"
 "Team attitudes": "队伍态度"
 "What NPCs may cost, and how teams take each other": "NPC 可以花费多少，以及各队伍如何看待彼此"
+"Navmesh range (m)": "导航网格范围（米）"
+"Metres around the viewer and every player within which a playing level has the navmesh it was saved with. Around each NPC and along its way it always has it": "游戏运行时，在观察者和每位玩家周围多少米内加载关卡保存的导航网格。每个 NPC 周围及其路径沿途始终会加载"
