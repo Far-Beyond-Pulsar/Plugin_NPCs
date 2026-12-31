@@ -34,7 +34,6 @@ tracing = { workspace = true }
 ui_common = { workspace = true }
 helio = { workspace = true }
 pulsar_reflection = { workspace = true }
-pulsar_plugins = { workspace = true }
 pulsar_scenedb = { workspace = true }
 glam = { workspace = true }
 parking_lot = { workspace = true }

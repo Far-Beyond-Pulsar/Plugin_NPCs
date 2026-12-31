@@ -42,7 +42,6 @@ pulsar_settings = { workspace = true }
 # The keys of a running game, and whether it is a project's.
 pulsar_events = { workspace = true }
 pulsar_content = { workspace = true }
-parking_lot = { workspace = true }
 # The lines of the running game.
 helio = { workspace = true, optional = true }
 glam = { workspace = true }
