@@ -83,7 +83,6 @@ fn read_values(json: Json) -> ReflectResult<MemoryValues> {
 }
 
 #[pulsar_reflection::pulsar_type(serialize_json_with = write_values, deserialize_json_with = read_values)]
-#[allow(dead_code)]
 type RegisteredMemoryValues = MemoryValues;
 
 /// The mind of an NPC as a file holds it. What its senses fill in is not here:
@@ -739,7 +738,7 @@ impl Brain {
         {
             return true;
         }
-        if (now.frame / TURNS as u64 + owner.bits()) % LOOKED_OVER == 0
+        if (now.frame / TURNS as u64 + owner.bits()).is_multiple_of(LOOKED_OVER)
             && ((self.agent, self.senses)
                 != (tasks::agent_of(world, owner), senses::of(world, owner))
                 || self.squad != squad::of(world, owner).map(|member| member.name()))
