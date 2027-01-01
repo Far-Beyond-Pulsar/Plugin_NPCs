@@ -51,6 +51,12 @@ ui_level_editor = { workspace = true, optional = true }
 plugin_manager = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The whole NPC of tests/measure.rs: a character, what it is built from (the
+# character plugin requires all of it) and the physics that moves it.
+character_plugin = { workspace = true }
+meshes_plugin = { workspace = true }
+physics_plugin = { workspace = true }
+skeletal_animation_plugin = { workspace = true }
 # A mover of the tests' own.
 npcs_api = { workspace = true }
 # What an NPC that flies has not.
