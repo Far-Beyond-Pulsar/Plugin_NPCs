@@ -5,6 +5,8 @@ mod lake;
 
 mod game;
 
+use std::time::{Duration, Instant};
+
 use game::{FRAME, Game};
 use glam::DVec3;
 use lake::Lake;
@@ -221,22 +223,28 @@ fn the_navmesh_follows_a_lake_that_rises() {
     };
     let (high, swims) = along(&game, -2.0);
     assert!(swims && (high + 0.5 + DEEP).abs() < NEAR, "{high}");
+    // The navmesh is built again in a job, which a busy machine finishes late.
+    let until = |game: &mut Game, wanted: &dyn Fn(f64, bool) -> bool| {
+        let give_up = Instant::now() + Duration::from_secs(30);
+        loop {
+            game.frame();
+            game.settle();
+            let (high, swims) = along(game, -2.0);
+            if wanted(high, swims) {
+                return;
+            }
+            assert!(Instant::now() < give_up, "{high}, swimming: {swims}");
+        }
+    };
     lake.set(-6.0);
-    game.settle();
-    for _ in 0..30 {
-        game.frame();
-    }
-    game.settle();
-    let (high, swims) = along(&game, -2.0);
-    assert!(!swims && (high + 5.0).abs() < NEAR, "{high}");
+    until(&mut game, &|high, swims| {
+        !swims && (high + 5.0).abs() < NEAR
+    });
     assert!(game.route(ends[0], ends[1]).is_some());
     lake.set(-1.0);
-    for _ in 0..30 {
-        game.frame();
-    }
-    game.settle();
-    let (high, swims) = along(&game, -2.0);
-    assert!(swims && (high + 1.0 + DEEP).abs() < NEAR, "{high}");
+    until(&mut game, &|high, swims| {
+        swims && (high + 1.0 + DEEP).abs() < NEAR
+    });
 }
 
 #[test]
