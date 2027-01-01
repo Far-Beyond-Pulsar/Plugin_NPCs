@@ -4,6 +4,7 @@
 mod game;
 
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use game::{FRAME, Game};
 use glam::DVec3;
@@ -116,11 +117,18 @@ fn one_that_flies_is_told_the_way_through_open_space() {
     game.world.insert(mine, MoverHere(fake.clone()));
     let goal = DVec3::new(15.0, 0.5, 0.0);
     agent::move_to(&mut game.world, agent, Goal::Point(goal)).unwrap();
-    for _ in 0..60 {
+    // The space is built by jobs, which a busy machine may take long over: the
+    // way leads straight on until the wall's tiles are there.
+    let until = Instant::now() + Duration::from_secs(30);
+    let over = |order: &Order| order.next.y > 2.9 && order.next.x < 1.5;
+    let order = loop {
         game.frame();
-    }
-    let order = fake.orders.lock().unwrap()[0];
-    assert!(order.next.y > 2.9 && order.next.x < 1.5, "{order:?}");
+        let order = fake.orders.lock().unwrap().first().copied();
+        if let Some(order) = order.filter(over) {
+            break order;
+        }
+        assert!(Instant::now() < until, "not told the way over: {order:?}");
+    };
     assert!((30.0..32.0).contains(&order.left), "{order:?}");
     assert_eq!(game.at(object), start, "it was flown");
 }
