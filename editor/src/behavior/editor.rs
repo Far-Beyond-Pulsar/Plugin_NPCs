@@ -4,6 +4,7 @@ use super::library;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
+use ui_common::document_io::Seen;
 
 use gpui::*;
 use graphy_gpui::canvas::{CanvasEvent, GraphCanvas, system_fonts};
@@ -106,6 +107,9 @@ pub struct BehaviorEditor {
     pub(super) watching: Option<Watching>,
     pub(super) in_games: Vec<InGame>,
     _follow_games: Task<()>,
+    /// What the file held when it was last read or written here.
+    seen: Seen,
+    me: WeakEntity<Self>,
 }
 
 impl EventEmitter<PanelEvent> for BehaviorEditor {}
@@ -127,6 +131,24 @@ impl Panel for BehaviorEditor {
 
     fn tab_unsaved(&self, _: &App) -> bool {
         self.is_dirty()
+    }
+
+    fn can_save_tab(&self, _: &App) -> bool {
+        self.broken.is_none()
+    }
+
+    fn save_tab(&mut self, _: &mut Window, cx: &mut App) -> ui::dock::SaveTab {
+        ui_common::document_io::save_later(self.me.clone(), cx, |editor, cx| {
+            let text = editor.behavior.save();
+            let written = editor
+                .seen
+                .check(&editor.file, text.as_bytes())
+                .and_then(|()| {
+                    editor.save(cx);
+                    editor.failed.clone().map_or(Ok(()), Err)
+                });
+            Task::ready(written)
+        })
     }
 
     fn title(&self, _: &Window, _: &App) -> AnyElement {
@@ -187,6 +209,8 @@ pub(crate) fn replace(file: &Path, behavior: Behavior, cx: &mut App) -> Result<(
 
 impl BehaviorEditor {
     pub fn open(file: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let seen = Seen::default();
+        seen.note_file(&file);
         let (behavior, broken) = match load(&file) {
             Ok(behavior) => (behavior, None),
             Err(error) => (Behavior::default(), Some(error)),
@@ -205,6 +229,8 @@ impl BehaviorEditor {
         })
         .detach();
         let mut editor = Self {
+            seen,
+            me: cx.weak_entity(),
             file,
             behavior: Arc::new(behavior),
             broken,
@@ -458,11 +484,10 @@ impl BehaviorEditor {
         self.others.clear();
         self.check();
         self.graph_problems = graphs::check(&self.own(), &self.behavior);
-        match engine_fs::virtual_fs::write_file_atomically(
-            &self.file,
-            self.behavior.save().as_bytes(),
-        ) {
+        let text = self.behavior.save();
+        match engine_fs::virtual_fs::write_file_atomically(&self.file, text.as_bytes()) {
             Ok(()) => {
+                self.seen.note(text.as_bytes());
                 plugin_editor_api::undo::lock(&self.history).mark_saved();
                 self.failed = None;
                 self.read_library(cx);
