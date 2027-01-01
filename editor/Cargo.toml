@@ -25,7 +25,9 @@ graphy-gpui = { workspace = true, features = ["gpui"] }
 plugin_editor_api = { workspace = true, features = ["editor"] }
 plugin_manager = { workspace = true }
 serde_json = { workspace = true }
-serde = { workspace = true }
+# Cooking a behavior is a Nebula job.
+pulsar_nebula = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
 flume = { workspace = true }
 anyhow = { workspace = true }
 tool_registry = { workspace = true }
