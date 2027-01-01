@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use ui_common::document_io::Seen;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
@@ -79,6 +80,9 @@ pub struct TypesEditor {
     fields: HashMap<String, Entity<InputState>>,
     colors: HashMap<usize, Entity<ColorPickerState>>,
     focus: FocusHandle,
+    /// What the file held when it was last read or written here.
+    seen: Seen,
+    me: WeakEntity<Self>,
 }
 
 impl EventEmitter<PanelEvent> for TypesEditor {}
@@ -100,6 +104,24 @@ impl Panel for TypesEditor {
 
     fn tab_unsaved(&self, _: &App) -> bool {
         plugin_editor_api::undo::lock(&self.history).is_dirty()
+    }
+
+    fn can_save_tab(&self, _: &App) -> bool {
+        self.broken.is_none()
+    }
+
+    fn save_tab(&mut self, _: &mut Window, cx: &mut App) -> ui::dock::SaveTab {
+        ui_common::document_io::save_later(self.me.clone(), cx, |editor, cx| {
+            let text = editor.types.to_text();
+            let written = editor
+                .seen
+                .check(&editor.file, text.as_bytes())
+                .and_then(|()| {
+                    editor.save(cx);
+                    editor.failed.clone().map_or(Ok(()), Err)
+                });
+            Task::ready(written)
+        })
     }
 
     fn title(&self, _: &Window, _: &App) -> AnyElement {
@@ -138,6 +160,8 @@ pub fn open(window: &mut Window, cx: &mut App) {
 
 impl TypesEditor {
     pub fn open(file: PathBuf, cx: &mut Context<Self>) -> Self {
+        let seen = Seen::default();
+        seen.note_file(&file);
         let read = engine_fs::virtual_fs::read_to_string(&file).map_err(|why| why.to_string());
         let (types, broken) = match read.and_then(|text| NavTypes::parse(&text)) {
             Ok(types) => (types, None),
@@ -152,6 +176,8 @@ impl TypesEditor {
             fields: HashMap::new(),
             colors: HashMap::new(),
             focus: cx.focus_handle(),
+            seen,
+            me: cx.weak_entity(),
         }
     }
 
@@ -194,6 +220,7 @@ impl TypesEditor {
             .err()
             .map(|why| why.to_string());
         if self.failed.is_none() {
+            self.seen.note(text.as_bytes());
             plugin_editor_api::undo::lock(&self.history).mark_saved();
         }
         cx.notify();
