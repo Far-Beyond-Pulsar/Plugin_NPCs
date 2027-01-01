@@ -22,7 +22,7 @@ pub const AI_TOOL_NAMESPACE: &str = module_path!();
 
 /// List the open level's NPCs: their ids, the behavior each runs, and what
 /// each does now. While the level is not being played, none does anything.
-#[tool(category = "level_editor")]
+#[tool(category = "level_editor", effect = "read_only")]
 pub fn npc_list(ctx: &ToolContext) -> Result<Value> {
     let state = open_scene(ctx)?;
     let state = state.read();
@@ -48,7 +48,8 @@ pub fn npc_list(ctx: &ToolContext) -> Result<Value> {
 ///
 /// # Arguments
 /// * `id` - The NPC's object id, from npc_list.
-#[tool(category = "level_editor")]
+// It marks the NPC as looked at, so that its decisions are kept.
+#[tool(category = "level_editor", effect = "writes")]
 pub fn npc_why(ctx: &ToolContext, id: String) -> Result<Value> {
     let state = open_scene(ctx)?;
     let state = state.read();
@@ -81,7 +82,9 @@ pub fn npc_why(ctx: &ToolContext, id: String) -> Result<Value> {
 /// * `to` - End `[x, y, z]` in metres.
 /// * `body` - The body that walks, by its name in the project's navigation
 ///   types. Default: the first.
-#[tool(category = "level_editor")]
+// It only reads, and declares a write all the same: a read would run in the
+// chat panel without asking, and it has always asked.
+#[tool(category = "level_editor", effect = "writes")]
 pub fn nav_test_path(
     ctx: &ToolContext,
     from: [f64; 3],
@@ -157,7 +160,9 @@ fn check(own: &str, behavior: &Behavior) -> (Vec<Value>, bool) {
 
 /// The cards a behavior can be made of, with the settings of each, and how
 /// the file is laid out. Read this before writing a behavior.
-#[tool(category = "level_editor")]
+// It only reads, and declares a write all the same: a read would run in the
+// chat panel without asking, and it has always asked.
+#[tool(category = "level_editor", effect = "writes")]
 pub fn behavior_format() -> Result<Value> {
     let cards = kinds::KINDS.iter().map(|kind| {
         let fields = kind.fields.iter().map(|field| {
@@ -218,7 +223,7 @@ pub fn behavior_format() -> Result<Value> {
 ///
 /// # Arguments
 /// * `path` - The file in the project, such as "plugins/NPCs/behaviors/Guard.behavior".
-#[tool(category = "level_editor")]
+#[tool(category = "level_editor", effect = "read_only")]
 pub fn behavior_read(path: String) -> Result<Value> {
     let (own, full) = file(&path)?;
     let behavior = editor::load(&full).map_err(|why| anyhow!("{own}: {why}"))?;
@@ -248,7 +253,9 @@ pub fn behavior_read(path: String) -> Result<Value> {
 ///   any number.
 /// * `metres` - Metres to the object or position a memory value holds, by id,
 ///   for actions that get dearer with the way.
-#[tool(category = "level_editor")]
+// It only reads, and declares a write all the same: a read would run in the
+// chat panel without asking, and it has always asked.
+#[tool(category = "level_editor", effect = "writes")]
 pub fn npc_plan_try(path: String, values: Option<Value>, metres: Option<Value>) -> Result<Value> {
     let (own, full) = file(&path)?;
     let behavior = editor::load(&full).map_err(|why| anyhow!("{own}: {why}"))?;
@@ -337,7 +344,7 @@ fn network(
 /// # Arguments
 /// * `path` - The file in the project; ends in ".behavior".
 /// * `behavior` - The whole file, laid out as behavior_format says.
-#[tool(category = "level_editor")]
+#[tool(category = "level_editor", effect = "destructive")]
 pub fn behavior_write(path: String, behavior: Value) -> Result<Value> {
     let (own, full) = file(&path)?;
     let behavior = Behavior::load(&behavior.to_string())?;
