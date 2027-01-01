@@ -3,6 +3,7 @@
 //! The nodes and the compiler are the Blueprint plugin's (`blueprint_api`);
 //! a task adds Task Input, Finish Task and its own variables.
 
+use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
 use blueprint_api::{Compiled, Source, Variable};
@@ -22,7 +23,10 @@ use npcs_behavior::task_graph::lower;
 use npcs_behavior::tree::GraphRef;
 use npcs_component::scripts;
 use plugin_editor_api::file_types::{CookContext, CookOutput, CookedFile};
+use pulsar_nebula::proto::LaneKind;
+use pulsar_nebula::{Builder, JobContext, Resources};
 use rust_i18n::t;
+use serde::{Deserialize, Serialize};
 
 use super::canvas::{ORDER, OWN};
 
@@ -359,15 +363,40 @@ pub fn cook_types(context: &CookContext<'_>) -> Result<CookOutput, String> {
     ))
 }
 
+/// A behavior file's text and where the package holds it.
+#[derive(Serialize, Deserialize)]
+struct CookInput {
+    content_path: PathBuf,
+    text: String,
+}
+
+pub const COOK_BUILDER: &str = "npcs.cook_behavior";
+
+/// The builder, as the plugin's root registers it. It compiles the task graphs
+/// with the Blueprint plugin's compiler, which its host must have loaded.
+pub const fn cook_builder(origin: &'static str) -> Builder {
+    Builder {
+        origin,
+        id: COOK_BUILDER,
+        version: 1,
+        lane: LaneKind::Cpu,
+        build: cook_build,
+    }
+}
+
+static COOK: Builder = cook_builder(env!("CARGO_PKG_NAME"));
+
+fn cook_build(_: &JobContext<'_>, _: &Resources, input: &[u8]) -> Result<Vec<u8>, String> {
+    let input: CookInput = pulsar_nebula::decode(input)?;
+    pulsar_nebula::encode(&transform(input)?)
+}
+
 /// A behavior in a packaged game: the file, its graphs compiled, and what it
 /// uses.
-pub fn cook(context: &CookContext<'_>) -> Result<CookOutput, String> {
-    let text = engine_fs::virtual_fs::read_to_string(context.source_path)
-        .map_err(|error| error.to_string())?;
-    let mut behavior = Behavior::load(&text)
-        .map_err(|error| format!("{}: {error}", context.source_path.display()))?;
+fn transform(input: CookInput) -> Result<CookOutput, String> {
+    let mut behavior = Behavior::load(&input.text).map_err(|error| error.to_string())?;
     // In the game it is called by where the package puts it.
-    let file = context.content_path.to_string_lossy().replace('\\', "/");
+    let file = input.content_path.to_string_lossy().replace('\\', "/");
     let mut uses = Vec::new();
     for node in behavior.nodes.values_mut() {
         let fields = kinds::kind(&node.kind)
@@ -388,7 +417,7 @@ pub fn cook(context: &CookContext<'_>) -> Result<CookOutput, String> {
     uses.sort();
     uses.dedup();
     let mut files = vec![CookedFile {
-        path: context.content_path.to_path_buf(),
+        path: input.content_path.clone(),
         bytes: behavior.save().into_bytes(),
     }];
     for task in &behavior.tasks {
@@ -401,4 +430,17 @@ pub fn cook(context: &CookContext<'_>) -> Result<CookOutput, String> {
         });
     }
     Ok(CookOutput::new(files, uses))
+}
+
+/// The behavior's file type cook: a Nebula job, here or on the cluster.
+pub fn cook(context: &CookContext<'_>) -> Result<CookOutput, String> {
+    let failed = |error: String| format!("{}: {error}", context.source_path.display());
+    let text = engine_fs::virtual_fs::read_to_string(context.source_path)
+        .map_err(|error| failed(error.to_string()))?;
+    let input = CookInput {
+        content_path: context.content_path.to_path_buf(),
+        text,
+    };
+    let title = format!("Cook {}", context.content_path.display());
+    pulsar_nebula::call(&COOK, title, &input).map_err(failed)
 }

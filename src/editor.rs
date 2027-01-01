@@ -17,6 +17,8 @@ use ui_level_editor::extend::{
 };
 
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
+    // Packaging compiles a behavior as a Nebula job.
+    p.add(graphs::cook_builder(p.origin()));
     // Navmeshes follow the level's colliders as they are edited.
     p.add(SceneSubsystemRegistration {
         origin: p.origin(),
