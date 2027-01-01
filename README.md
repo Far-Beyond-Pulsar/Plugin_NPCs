@@ -1,12 +1,21 @@
-# Plugin_NPCs
+# NPCs
 
 Characters that act on their own: navmeshes and paths, behavior trees, tasks and senses.
 
-![The behavior editor with a guard's behavior open: fight a target, look into a noise, patrol, wait](docs/behavior-editor.png)
+## Getting started
 
-`pulsar.npcs` ("NPCs") is a plugin of
-[Pulsar-Native](https://github.com/Far-Beyond-Pulsar/Pulsar-Native), which vendors this repository as a git submodule
-at `plugins/vendor/npcs`. The design, and what is built of it, is in its `.agents/NPCS_PLAN.md`.
+1. Open your project in the Pulsar editor.
+2. In the level editor's Create menu, add **NPC guard** (patrols and chases the player) or **NPC** (strolls about).
+3. The first one brings a navmesh, which fits the level by itself. Play the level.
+4. Press F9 while playing to see each NPC's way, senses and behavior.
+
+## What you need
+
+- [Pulsar-Native](https://github.com/Far-Beyond-Pulsar/Pulsar-Native). The plugin comes with its source (`plugins/vendor/npcs`), so there is nothing else to download. It is on by default. To turn it off for a project, add `"pulsar.npcs" = false` under `[plugins]` in the project's `Pulsar.toml`.
+- Ground with physics colliders (the physics plugin) for a navmesh to stand on.
+- For the example person that the Create menu entries use, the animation and meshes plugins.
+
+![The behavior editor with a guard's behavior open: fight a target, look into a noise, patrol, wait](docs/behavior-editor.png)
 
 A task is a graph inside the behavior, with parameters each card fills in:
 
@@ -82,7 +91,15 @@ A task is a graph inside the behavior, with parameters each card fills in:
 | `NavAreaComponent` | Blocks part of the navmesh, or says what kind of ground it is |
 | `NavLinkComponent` | A way across a gap: a jump, a ladder, a door. It can play a montage, take a set time, and be shut until opened (`Open Link`; `waiting` says who is there) |
 
-## Crates
+## License
+
+See [LICENSE](LICENSE).
+
+## For developers
+
+Pulsar-Native vendors this repository as a git submodule at `plugins/vendor/npcs`. It builds only inside a Pulsar-Native checkout. The design, and what is built of it, is in `.agents/NPCS_PLAN.md`.
+
+### Crates
 
 | Crate | Path | What |
 |---|---|---|
@@ -94,7 +111,7 @@ A task is a graph inside the behavior, with parameters each card fills in:
 | `npcs_plugin` | `.` | The root crate: every registration (`editor` feature for the editor's) |
 | `npcs-examples` | `examples/` | The behavior editor in a window of its own |
 
-## Building and testing
+### Building and testing
 
 The crates are members of Pulsar-Native's workspace and build only inside a checkout of it:
 
@@ -115,7 +132,3 @@ The behavior editor on its own, on `examples/guard.behavior` or a file you name:
 cargo build --release -p npcs-examples -p profiling_impl -p scenedb_impl -p pulsar_workspace_hack --features scenedb_impl/gpu
 cargo run --release -p npcs-examples --bin behavior_editor_standalone
 ```
-
-## License
-
-See [LICENSE](LICENSE).
