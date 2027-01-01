@@ -300,6 +300,48 @@ pub fn debug(world: &mut World, id: &str, asked: &Debugging) -> Option<Thoughts>
     looked_at(world, instance)
 }
 
+/// [`debug`] for a caller that has to know: everything `asked` names is
+/// looked up first, and nothing is done unless all of it can be. `debug`
+/// passes over what it does not find, as the behavior editor needs: a card
+/// with a breakpoint may have been removed since.
+pub fn checked_debug(world: &mut World, id: &str, asked: &Debugging) -> Result<Thoughts, String> {
+    let not_running = "It runs only while the level is played.";
+    let instance = find(world, id).ok_or_else(|| format!("No NPC with id '{id}'."))?;
+    let brain = world.get::<Brain>(instance).ok_or(not_running)?;
+    let runner = brain.runner.as_ref().ok_or_else(|| {
+        let why = brain.problem.clone();
+        why.unwrap_or_else(|| not_running.to_owned())
+    })?;
+    let tree = runner.tree();
+    for card in &asked.breakpoints {
+        if !tree.cards.iter().any(|it| it.id == *card) {
+            let all: Vec<_> = tree.cards.iter().map(|it| it.id.as_str()).collect();
+            return Err(format!(
+                "No card '{card}'. The cards are: {}",
+                all.join(", ")
+            ));
+        }
+    }
+    for act in &asked.acts {
+        let Act::Set { value, text } = act else {
+            continue;
+        };
+        let slot = tree.memory.iter().find(|slot| slot.id == *value);
+        let slot = slot.ok_or_else(|| {
+            let own = tree.memory[..tree.own].iter();
+            let all: Vec<_> = own.map(|slot| slot.id.as_str()).collect();
+            format!("No memory value '{value}'. It has: {}", all.join(", "))
+        })?;
+        if said(world, slot.value_type, text).is_none() {
+            return Err(format!(
+                "'{text}' cannot be written to '{value}', which holds {:?}",
+                slot.value_type
+            ));
+        }
+    }
+    debug(world, id, asked).ok_or_else(|| not_running.to_owned())
+}
+
 /// The memory slots `acts` write, and what; nothing for an NPC with no mind.
 fn writes(world: &World, instance: Entity, acts: &[Act]) -> Option<Vec<(usize, Held)>> {
     let brain = world.get::<Brain>(instance)?;
@@ -332,6 +374,8 @@ pub enum Question {
     },
     /// [`debug`], by its id.
     Debug { id: String, asked: Debugging },
+    /// [`checked_debug`], by its id.
+    Checked { id: String, asked: Debugging },
 }
 
 /// Answer a [`Question`], as its variant says.
@@ -348,6 +392,7 @@ pub fn answer(world: &mut World, question: Value) -> Result<Value, String> {
             serde_json::to_value(recorded(world, &file, most, &heard))
         }
         Question::Debug { id, asked } => serde_json::to_value(debug(world, &id, &asked)),
+        Question::Checked { id, asked } => serde_json::to_value(checked_debug(world, &id, &asked)?),
     };
     answer.map_err(|error| error.to_string())
 }

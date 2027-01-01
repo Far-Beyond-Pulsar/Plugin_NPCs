@@ -123,6 +123,17 @@ impl Place {
 }
 
 impl BehaviorEditor {
+    /// Whether it watches the NPC `id`, of an open level or of the game `game`.
+    pub(super) fn is_watching(&self, id: &str, game: Option<u64>) -> bool {
+        self.watching.as_ref().is_some_and(|watching| {
+            watching.who.id == id
+                && match watching.who.place {
+                    Place::Level(_) => game.is_none(),
+                    Place::Game(of) => game == Some(of),
+                }
+        })
+    }
+
     /// Keep [`Self::in_games`] up to date while the editor is open.
     pub(super) fn follow_games(cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |editor, cx| {
