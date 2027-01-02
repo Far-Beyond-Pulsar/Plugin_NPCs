@@ -77,3 +77,11 @@ workspace = true
 # Also the plugin as a library of its own (feature `dll`, loaded by the editor).
 [lib]
 crate-type = ["cdylib", "rlib"]
+
+[[bench]]
+name = "planners"
+harness = false
+
+[[bench]]
+name = "networks"
+harness = false

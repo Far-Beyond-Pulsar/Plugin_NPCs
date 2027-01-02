@@ -1,8 +1,8 @@
 //! What planning costs: a search at its limit, and a thousand NPCs that all
-//! plan again at once. Measurements, so ignored:
+//! plan again at once. Measurements:
 //!
 //! ```text
-//! cargo test --release -p npcs_behavior --test measure -- --ignored --nocapture --test-threads=1
+//! cargo bench -p npcs_behavior --bench measure
 //! ```
 
 mod alloc_count;
@@ -85,8 +85,6 @@ fn spread(mut all: Vec<Duration>) -> [Duration; 3] {
     ]
 }
 
-#[test]
-#[ignore = "a measurement"]
 fn a_search_at_its_limit() {
     println!("limit {STATES} states, target {TARGET:?} a search");
     for case in cases() {
@@ -140,8 +138,6 @@ impl Host for Busy {
     }
 }
 
-#[test]
-#[ignore = "a measurement"]
 fn a_thousand_plan_again_at_once() {
     let text = include_str!("../../assets/behaviors/ArmedGuard.behavior");
     let behavior = Behavior::load(text).unwrap();
@@ -182,4 +178,9 @@ fn a_thousand_plan_again_at_once() {
         times as f64 / 200_000.0,
         bytes as f64 / 200_000.0,
     );
+}
+
+fn main() {
+    a_search_at_its_limit();
+    a_thousand_plan_again_at_once();
 }
