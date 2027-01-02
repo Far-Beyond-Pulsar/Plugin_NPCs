@@ -91,10 +91,6 @@ A task is a graph inside the behavior, with parameters each card fills in:
 | `NavAreaComponent` | Blocks part of the navmesh, or says what kind of ground it is |
 | `NavLinkComponent` | A way across a gap: a jump, a ladder, a door. It can play a montage, take a set time, and be shut until opened (`Open Link`; `waiting` says who is there) |
 
-## License
-
-See [LICENSE](LICENSE).
-
 ## For developers
 
 Pulsar-Native vendors this repository as a git submodule at `plugins/vendor/npcs`. It builds only inside a Pulsar-Native checkout. The design, and what is built of it, is in `.agents/NPCS_PLAN.md`.
@@ -132,3 +128,7 @@ The behavior editor on its own, on `examples/guard.behavior` or a file you name:
 cargo build --release -p npcs-examples -p profiling_impl -p scenedb_impl -p pulsar_workspace_hack --features scenedb_impl/gpu
 cargo run --release -p npcs-examples --bin behavior_editor_standalone
 ```
+
+## License
+
+See [LICENSE](LICENSE).
