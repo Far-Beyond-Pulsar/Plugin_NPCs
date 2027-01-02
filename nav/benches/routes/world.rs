@@ -53,7 +53,7 @@ fn solids(at: DVec2, out: &mut Vec<[f64; 2]>) {
         building(p, land(middle), &mut ground, out);
     } else if kind < 0.75 && is_trunk(at) {
         out.push([ground - 1.0, ground + 8.0]);
-    } else if kind >= 0.75 && kind < 0.8 && p.x.abs() < 1.5 && p.y.abs() < 11.0 {
+    } else if (0.75..0.8).contains(&kind) && p.x.abs() < 1.5 && p.y.abs() < 11.0 {
         let deck = land(middle) + 4.0 * (1.0 - (p.y / 11.0).powi(2));
         if deck > ground + 0.05 {
             out.push([deck - 0.3, deck]);

@@ -504,15 +504,15 @@ mod tests {
             (0..count).fold(0u64, |all, _| all | 1 << (random(seed) % 5))
         };
         let needs = |seed: &mut u64| {
-            let facts = if random(seed) % 2 == 0 {
+            let facts = if random(seed).is_multiple_of(2) {
                 0
             } else {
                 bits(seed, 1)
             };
-            let checks = if random(seed) % 4 == 0 {
+            let checks = if random(seed).is_multiple_of(4) {
                 vec![Check {
                     counter: 0,
-                    is: if random(seed) % 2 == 0 {
+                    is: if random(seed).is_multiple_of(2) {
                         Is::More
                     } else {
                         Is::Less
@@ -531,7 +531,7 @@ mod tests {
         let mut network = Network::default();
         for _ in 0..6 {
             let adds = bits(seed, 1);
-            let counts = if random(seed) % 3 == 0 {
+            let counts = if random(seed).is_multiple_of(3) {
                 vec![(0, Op::Add(random(seed) as i64 % 3 - 1))]
             } else {
                 Vec::new()
@@ -550,7 +550,7 @@ mod tests {
             for _ in 0..1 + random(seed) % 3 {
                 let parts = (0..random(seed) % 3)
                     .map(|_| {
-                        if task + 1 < TASKS && random(seed) % 3 == 0 {
+                        if task + 1 < TASKS && random(seed).is_multiple_of(3) {
                             let later = task + 1 + random(seed) % (TASKS - task - 1);
                             Part::Task(later as u8)
                         } else {
