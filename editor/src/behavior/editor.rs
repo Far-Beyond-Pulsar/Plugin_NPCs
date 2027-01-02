@@ -192,11 +192,40 @@ pub(crate) fn is_open(file: &Path) -> bool {
     open_editor(file).is_some()
 }
 
+/// Whether `file` is open with changes that are not saved.
+pub(crate) fn unsaved(file: &Path, cx: &App) -> bool {
+    let editor = open_editor(file).and_then(|editor| editor.upgrade());
+    editor.is_some_and(|editor| editor.read(cx).is_dirty())
+}
+
+/// Whether any behavior is open in a tab.
+pub(crate) fn any_open() -> bool {
+    let open = OPEN.lock().unwrap_or_else(|held| held.into_inner());
+    open.iter().any(|(_, editor)| editor.is_upgradable())
+}
+
+/// Whether some open behavior editor watches the NPC `id`, of a level or of
+/// the game `game`.
+pub(crate) fn watches(id: &str, game: Option<u64>, cx: &App) -> bool {
+    let open: Vec<_> = {
+        let open = OPEN.lock().unwrap_or_else(|held| held.into_inner());
+        open.iter()
+            .filter_map(|(_, editor)| editor.upgrade())
+            .collect()
+    };
+    open.iter()
+        .any(|editor| editor.read(cx).is_watching(id, game))
+}
+
 /// Make the open `file` hold `behavior`, as one step, and save it.
 pub(crate) fn replace(file: &Path, behavior: Behavior, cx: &mut App) -> Result<(), String> {
     let gone = || "its editor was closed; try again".to_owned();
     let editor = open_editor(file).ok_or_else(gone)?;
     let write = editor.update(cx, |editor, cx| {
+        // An edit or a save of such a tab does nothing.
+        if editor.broken.is_some() {
+            return Err("it is open, but its tab could not read it; close the tab".to_owned());
+        }
         if editor.is_dirty() {
             return Err("it is open with changes that are not saved".to_owned());
         }

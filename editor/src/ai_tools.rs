@@ -1,14 +1,17 @@
 //! What an assistant can do with NPCs: read and write behaviors, ask an NPC
 //! what it does and why, and try a way across the navmesh.
 
+use std::hash::{Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
+use engine_fs::project_path::{Access, in_project};
 use glam::DVec3;
 use npcs_behavior::document::{Behavior, EXTENSION, SENSES};
 use npcs_behavior::kinds::{self, Group, Holds};
-use npcs_behavior::{edit, tree, why};
+use npcs_behavior::{edit, task_edit, tree, why};
+use npcs_component::watch::{Question, Thoughts};
 use npcs_component::{navigation, watch};
 use serde_json::{Value, json};
 use tool_registry::ToolContext;
@@ -17,28 +20,57 @@ use ui_level_editor::ai_tools::open_scene;
 
 use crate::behavior::{editor, graphs};
 
+mod debug_tools;
+mod task_tools;
+
 /// Where the `#[tool]` macro lists the tools of this file.
 pub const AI_TOOL_NAMESPACE: &str = module_path!();
 
 /// List the open level's NPCs: their ids, the behavior each runs, and what
 /// each does now. While the level is not being played, none does anything.
-#[tool(category = "level_editor")]
-pub fn npc_list(ctx: &ToolContext) -> Result<Value> {
+/// With `behavior`, only those that run it, and then also those of the games
+/// running in processes of their own that were started from the editor.
+///
+/// # Arguments
+/// * `behavior` - A behavior file in the project, ending in ".behavior".
+#[tool(category = "level_editor", effect = "read_only")]
+pub fn npc_list(ctx: &ToolContext, behavior: Option<String>) -> Result<Value> {
+    let own = behavior.map(|path| file(&path)).transpose()?;
+    let own = own.map(|(own, _)| own);
     let state = open_scene(ctx)?;
-    let state = state.read();
-    let world = state.scene.world();
-    let rows = watch::npcs(&world).into_iter().map(|npc| {
-        let thoughts = watch::thoughts(&world, npc.instance);
-        json!({
-            "id": npc.id,
-            "name": npc.name,
-            "behavior": npc.behavior,
-            "doing": thoughts.as_ref().map(|it| &it.doing),
-            "problem": thoughts.as_ref().and_then(|it| it.problem.as_ref()),
-        })
-    });
-    let rows: Vec<Value> = rows.collect();
-    Ok(json!({ "count": rows.len(), "npcs": rows }))
+    let mut rows: Vec<Value> = {
+        let state = state.read();
+        let world = state.scene.world();
+        let npcs = match &own {
+            Some(file) => watch::who_runs(&world, file, debug_tools::MOST_NPCS),
+            None => watch::npcs(&world),
+        };
+        let rows = npcs.into_iter().map(|npc| {
+            let thoughts = watch::thoughts(&world, npc.instance);
+            json!({
+                "id": npc.id,
+                "name": npc.name,
+                "behavior": npc.behavior,
+                "doing": thoughts.as_ref().map(|it| &it.doing),
+                "problem": thoughts.as_ref().and_then(|it| it.problem.as_ref()),
+            })
+        });
+        rows.collect()
+    };
+    // The level is not locked while a game is asked.
+    let mut capped = own.is_some() && rows.len() >= debug_tools::MOST_NPCS;
+    let mut silent = Vec::new();
+    if let Some(file) = &own {
+        capped |= debug_tools::add_from_games(file, &mut rows, &mut silent);
+    }
+    let mut answer = json!({ "count": rows.len(), "npcs": rows });
+    if capped {
+        answer["more"] = json!("There are more: 200 are listed of the level and of each game.");
+    }
+    if !silent.is_empty() {
+        answer["games_not_answering"] = json!(silent);
+    }
+    Ok(answer)
 }
 
 /// Ask an NPC what it does and why: the branch it is in, what it remembers,
@@ -48,8 +80,18 @@ pub fn npc_list(ctx: &ToolContext) -> Result<Value> {
 ///
 /// # Arguments
 /// * `id` - The NPC's object id, from npc_list.
-#[tool(category = "level_editor")]
-pub fn npc_why(ctx: &ToolContext, id: String) -> Result<Value> {
+/// * `game` - For an NPC of a running game, the game's number from npc_list.
+// It marks the NPC as looked at, so that its decisions are kept.
+#[tool(category = "level_editor", effect = "writes")]
+pub fn npc_why(ctx: &ToolContext, id: String, game: Option<i64>) -> Result<Value> {
+    if let Some(game) = game {
+        let game = debug_tools::game_id(game)?;
+        let thoughts: Option<Thoughts> = debug_tools::ask(game, &Question::Look(id.clone()))?;
+        let thoughts = thoughts.ok_or_else(|| {
+            anyhow!("The game has no NPC with id '{id}' that runs. Use npc_list with behavior.")
+        })?;
+        return Ok(said(&thoughts));
+    }
     let state = open_scene(ctx)?;
     let state = state.read();
     let mut world = state.scene.world_mut();
@@ -57,11 +99,18 @@ pub fn npc_why(ctx: &ToolContext, id: String) -> Result<Value> {
         .ok_or_else(|| anyhow!("No NPC with id '{id}'. Use npc_list to find ids."))?;
     let thoughts = watch::look(&mut world, &id)
         .ok_or_else(|| anyhow!("It runs only while the level is played."))?;
+    Ok(said(&thoughts))
+}
+
+/// What an NPC thinks, as npc_why and npc_debug answer it.
+fn said(thoughts: &Thoughts) -> Value {
     let decided = thoughts.decided.iter();
     let decided = decided.map(|(at, what)| json!({ "seconds": at, "what": what }));
     let memory = thoughts.memory.iter();
     let memory = memory.map(|(_, name, value)| (name.clone(), json!(value)));
-    Ok(json!({
+    let held = thoughts.held.as_ref();
+    json!({
+        "held_before": held.map(|(id, name)| json!({ "card": id, "name": name })),
         "doing": thoughts.doing,
         "plans": thoughts.plans,
         "planning": thoughts.planning,
@@ -71,7 +120,7 @@ pub fn npc_why(ctx: &ToolContext, id: String) -> Result<Value> {
         "passed_over": thoughts.passed_over,
         "decided": decided.collect::<Vec<_>>(),
         "problem": thoughts.problem,
-    }))
+    })
 }
 
 /// Find the way an NPC would walk across the open level's navmesh.
@@ -81,7 +130,9 @@ pub fn npc_why(ctx: &ToolContext, id: String) -> Result<Value> {
 /// * `to` - End `[x, y, z]` in metres.
 /// * `body` - The body that walks, by its name in the project's navigation
 ///   types. Default: the first.
-#[tool(category = "level_editor")]
+// It only reads, and declares a write all the same: a read would run in the
+// chat panel without asking, and it has always asked.
+#[tool(category = "level_editor", effect = "writes")]
 pub fn nav_test_path(
     ctx: &ToolContext,
     from: [f64; 3],
@@ -130,8 +181,53 @@ fn file(path: &str) -> Result<(String, PathBuf)> {
         bail!("'{path}' is not a path in the project that ends in .{EXTENSION}");
     }
     let root = engine_state::get_project_path().ok_or_else(|| anyhow!("No project is open"))?;
-    let full = Path::new(&root).join(&own);
+    // Where it really is: a link in the project may lead out of it.
+    let root = Path::new(&root);
+    in_project(root, Path::new(&own), Access::Read)?;
+    // Spelled as the editor spells it, to find the tab that has it open.
+    let full = root.join(&own);
     Ok((own, full))
+}
+
+/// Refuse a file that may not be written, as the behaviors that come with the
+/// plugin may not.
+fn writable(own: &str) -> Result<()> {
+    let root = engine_state::get_project_path().ok_or_else(|| anyhow!("No project is open"))?;
+    in_project(Path::new(&root), Path::new(own), Access::Write).map_err(|why| {
+        anyhow!("{why}; nothing was written. Copy it into the project and change the copy")
+    })?;
+    Ok(())
+}
+
+/// What stands for the text a caller read, as `asset_content_read` names it.
+fn revision_of(text: &str) -> String {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+/// Whether `full` still holds what the caller read. A file that is not there
+/// yet takes no revision.
+fn as_read(full: &Path, seen: Option<&str>) -> Result<(), String> {
+    let held = match engine_fs::virtual_fs::read_to_string(full) {
+        Ok(text) => Some(revision_of(&text)),
+        Err(why) => match engine_fs::virtual_fs::exists(full) {
+            Ok(false) => None,
+            _ => return Err(why.to_string()),
+        },
+    };
+    match (held, seen) {
+        (None, None) => Ok(()),
+        (Some(held), Some(seen)) if held == seen => Ok(()),
+        (Some(_), None) => Err(
+            "the file is there already; nothing was written. Read it with \
+            behavior_read and pass its revision"
+                .to_owned(),
+        ),
+        (_, Some(seen)) => Err(format!(
+            "the file changed since revision {seen}; nothing was written. Read it again"
+        )),
+    }
 }
 
 /// What is wrong with `behavior`, and whether it runs all the same.
@@ -157,7 +253,9 @@ fn check(own: &str, behavior: &Behavior) -> (Vec<Value>, bool) {
 
 /// The cards a behavior can be made of, with the settings of each, and how
 /// the file is laid out. Read this before writing a behavior.
-#[tool(category = "level_editor")]
+// It only reads, and declares a write all the same: a read would run in the
+// chat panel without asking, and it has always asked.
+#[tool(category = "level_editor", effect = "writes")]
 pub fn behavior_format() -> Result<Value> {
     let cards = kinds::KINDS.iter().map(|kind| {
         let fields = kind.fields.iter().map(|field| {
@@ -177,8 +275,18 @@ pub fn behavior_format() -> Result<Value> {
             "settings": fields.collect::<Vec<_>>(),
         })
     });
+    // Not in the table: its settings are the parameters of the task it names.
+    let custom = json!({
+        "kind": kinds::GRAPH,
+        "has_children": false,
+        "help": "Runs a custom task of this behavior, one of file.tasks of kind task.",
+        "settings": [],
+        "task": "the task's id (required), or file.behavior#id for a task of another behavior",
+        "params": "by the task's parameter id: the value itself, or {\"memory\": \"<memory id>\"}; \
+            one left out takes the parameter's default",
+    });
     Ok(json!({
-        "cards": cards.collect::<Vec<_>>(),
+        "cards": cards.chain([custom]).collect::<Vec<_>>(),
         "file": {
             "version": npcs_behavior::document::VERSION,
             "root": "the id of the first card",
@@ -209,19 +317,28 @@ pub fn behavior_format() -> Result<Value> {
                 script sets it, filled_by?: { sense, class?: for \
                 nearest, the component to look for, within?: m } }]",
             "senses": SENSES,
-            "tasks": "Blueprint graphs of this behavior; keep them as they are",
+            "tasks": "custom tasks and conditions: [{ id, name, kind: task | condition, \
+                params?: [{ id, name, type, default? }], variables?: [the same], graph }]. Leave \
+                graph out of a new one; keep an existing one as it is and change it with \
+                behavior_task_edit",
         },
     }))
 }
 
-/// Read a behavior file, with what is wrong with it.
+/// Read a behavior file, with what is wrong with it and the revision to pass
+/// to behavior_write.
 ///
 /// # Arguments
 /// * `path` - The file in the project, such as "plugins/NPCs/behaviors/Guard.behavior".
-#[tool(category = "level_editor")]
+#[tool(category = "level_editor", effect = "read_only")]
 pub fn behavior_read(path: String) -> Result<Value> {
     let (own, full) = file(&path)?;
-    let behavior = editor::load(&full).map_err(|why| anyhow!("{own}: {why}"))?;
+    let text =
+        engine_fs::virtual_fs::read_to_string(&full).map_err(|why| anyhow!("{own}: {why}"))?;
+    let revision = revision_of(&text);
+    // A file that cannot be read as a behavior can still be written over.
+    let behavior =
+        Behavior::load(&text).map_err(|why| anyhow!("{own}: {why} (revision {revision})"))?;
     let (problems, runs) = check(&own, &behavior);
     let outline = edit::outline(&behavior).into_iter().map(|(id, depth)| {
         let node = &behavior.nodes[id];
@@ -231,6 +348,7 @@ pub fn behavior_read(path: String) -> Result<Value> {
     });
     Ok(json!({
         "path": own,
+        "revision": revision,
         "runs": runs,
         "problems": problems,
         "outline": outline.collect::<Vec<_>>(),
@@ -248,7 +366,9 @@ pub fn behavior_read(path: String) -> Result<Value> {
 ///   any number.
 /// * `metres` - Metres to the object or position a memory value holds, by id,
 ///   for actions that get dearer with the way.
-#[tool(category = "level_editor")]
+// It only reads, and declares a write all the same: a read would run in the
+// chat panel without asking, and it has always asked.
+#[tool(category = "level_editor", effect = "writes")]
 pub fn npc_plan_try(path: String, values: Option<Value>, metres: Option<Value>) -> Result<Value> {
     let (own, full) = file(&path)?;
     let behavior = editor::load(&full).map_err(|why| anyhow!("{own}: {why}"))?;
@@ -332,31 +452,103 @@ fn network(
 /// Write a behavior file, new or in place of what it holds. Nothing is written
 /// if it could not run; the answer then says why. An NPC that runs it goes on
 /// with the new one at once. If it is open in the editor this is one step of
-/// its undo history.
+/// its undo history. Refused, with nothing written, when the file has changed
+/// since `revision`.
 ///
 /// # Arguments
 /// * `path` - The file in the project; ends in ".behavior".
 /// * `behavior` - The whole file, laid out as behavior_format says.
-#[tool(category = "level_editor")]
-pub fn behavior_write(path: String, behavior: Value) -> Result<Value> {
+/// * `revision` - The revision behavior_read or the last behavior_write gave
+///   for the file. Leave it out only for a file that is not there yet.
+#[tool(category = "level_editor", effect = "destructive")]
+pub fn behavior_write(path: String, behavior: Value, revision: Option<String>) -> Result<Value> {
     let (own, full) = file(&path)?;
-    let behavior = Behavior::load(&behavior.to_string())?;
+    writable(&own)?;
+    let mut behavior = Behavior::load(&behavior.to_string())?;
+    // As the editor does after an edit of a task: its graph's pins follow its
+    // parameters and variables, and a task without one gets a blank one.
+    for task in &mut behavior.tasks {
+        // One that cannot be read stays as it is, for `check` to report.
+        if let Ok(graph) = task_edit::open(task) {
+            task.graph = task_edit::saved(&graph);
+        }
+    }
     let (problems, runs) = check(&own, &behavior);
     if !runs {
         return Ok(json!({ "written": false, "problems": problems }));
     }
+    let written = revision_of(&behavior.save());
     if editor::is_open(&full) {
-        let (full, behavior) = (full.clone(), behavior.clone());
+        let full = full.clone();
         ui_common::ui_call::call(Duration::from_secs(10), move |cx| {
+            // Here, so that no save in the editor comes between.
+            as_read(&full, revision.as_deref())?;
             editor::replace(&full, behavior, cx)
         })
         .and_then(|done| done)
         .map_err(|why| anyhow!("{own}: {why}"))?;
     } else {
+        as_read(&full, revision.as_deref()).map_err(|why| anyhow!("{own}: {why}"))?;
         if let Some(folder) = full.parent() {
             engine_fs::virtual_fs::create_dir_all(folder)?;
         }
-        engine_fs::virtual_fs::write_file_atomically(&full, behavior.save().as_bytes())?;
+        engine_fs::virtual_fs::save_file(&full, behavior.save().as_bytes())?;
     }
-    Ok(json!({ "written": true, "path": own, "problems": problems }))
+    Ok(json!({ "written": true, "path": own, "revision": written, "problems": problems }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_format_lists_the_card_that_runs_a_custom_task() {
+        let format = behavior_format().unwrap();
+        let cards = format["cards"].as_array().unwrap();
+        let card = cards.iter().find(|card| card["kind"] == kinds::GRAPH);
+        let card = card.expect("the custom-task card");
+        assert!(card["task"].is_string() && card["params"].is_string());
+
+        // A card written as listed is one the interpreter knows.
+        let behavior = json!({
+            "version": npcs_behavior::document::VERSION,
+            "root": "a",
+            "nodes": { "a": { "kind": kinds::GRAPH, "task": "t" } },
+            "tasks": [{ "id": "t", "name": "Greet", "kind": "task" }],
+        });
+        let behavior = Behavior::load(&behavior.to_string()).unwrap();
+        let (_, problems) = tree::build("a.behavior", &behavior, &|_| None);
+        assert!(
+            problems.iter().all(|problem| problem.harmless),
+            "{:?}",
+            problems.iter().map(|it| &it.message).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_write_names_what_was_read() {
+        let full = std::env::temp_dir().join(format!(
+            "pulsar-npcs-revision-{}.{EXTENSION}",
+            std::process::id()
+        ));
+        let _ = engine_fs::virtual_fs::delete_path(&full);
+        let write = |text: &str| {
+            engine_fs::virtual_fs::write_file_atomically(&full, text.as_bytes()).unwrap();
+        };
+
+        // A new file needs no revision, and one for a missing file is stale.
+        assert_eq!(as_read(&full, None), Ok(()));
+        assert!(as_read(&full, Some(&revision_of("one"))).is_err());
+
+        write("one");
+        let seen = revision_of("one");
+        assert_eq!(as_read(&full, Some(&seen)), Ok(()));
+        assert!(as_read(&full, None).is_err());
+
+        write("two");
+        let refused = as_read(&full, Some(&seen)).unwrap_err();
+        assert!(refused.contains(&seen), "{refused}");
+
+        engine_fs::virtual_fs::delete_path(&full).unwrap();
+    }
 }
