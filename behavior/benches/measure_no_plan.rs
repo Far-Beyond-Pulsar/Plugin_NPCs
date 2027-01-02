@@ -91,5 +91,9 @@ fn a_behavior_without_a_plan() {
 }
 
 fn main() {
+    // `cargo bench` passes `--bench`; `cargo test --all-targets` runs this too, without it.
+    if !std::env::args().any(|arg| arg == "--bench") {
+        return;
+    }
     a_behavior_without_a_plan();
 }

@@ -339,5 +339,9 @@ fn two_thousand_hear_one_alarm() {
 }
 
 fn main() {
+    // `cargo bench` passes `--bench`; `cargo test --all-targets` runs this too, without it.
+    if !std::env::args().any(|arg| arg == "--bench") {
+        return;
+    }
     two_thousand_hear_one_alarm();
 }

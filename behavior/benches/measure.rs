@@ -181,6 +181,10 @@ fn a_thousand_plan_again_at_once() {
 }
 
 fn main() {
+    // `cargo bench` passes `--bench`; `cargo test --all-targets` runs this too, without it.
+    if !std::env::args().any(|arg| arg == "--bench") {
+        return;
+    }
     a_search_at_its_limit();
     a_thousand_plan_again_at_once();
 }

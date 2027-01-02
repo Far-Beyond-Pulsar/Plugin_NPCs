@@ -176,5 +176,9 @@ fn a_thousand_that_plan() {
 }
 
 fn main() {
+    // `cargo bench` passes `--bench`; `cargo test --all-targets` runs this too, without it.
+    if !std::env::args().any(|arg| arg == "--bench") {
+        return;
+    }
     a_thousand_that_plan();
 }
