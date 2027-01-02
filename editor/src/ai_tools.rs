@@ -275,8 +275,18 @@ pub fn behavior_format() -> Result<Value> {
             "settings": fields.collect::<Vec<_>>(),
         })
     });
+    // Not in the table: its settings are the parameters of the task it names.
+    let custom = json!({
+        "kind": kinds::GRAPH,
+        "has_children": false,
+        "help": "Runs a custom task of this behavior, one of file.tasks of kind task.",
+        "settings": [],
+        "task": "the task's id (required), or file.behavior#id for a task of another behavior",
+        "params": "by the task's parameter id: the value itself, or {\"memory\": \"<memory id>\"}; \
+            one left out takes the parameter's default",
+    });
     Ok(json!({
-        "cards": cards.collect::<Vec<_>>(),
+        "cards": cards.chain([custom]).collect::<Vec<_>>(),
         "file": {
             "version": npcs_behavior::document::VERSION,
             "root": "the id of the first card",
@@ -490,6 +500,30 @@ pub fn behavior_write(path: String, behavior: Value, revision: Option<String>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_format_lists_the_card_that_runs_a_custom_task() {
+        let format = behavior_format().unwrap();
+        let cards = format["cards"].as_array().unwrap();
+        let card = cards.iter().find(|card| card["kind"] == kinds::GRAPH);
+        let card = card.expect("the custom-task card");
+        assert!(card["task"].is_string() && card["params"].is_string());
+
+        // A card written as listed is one the interpreter knows.
+        let behavior = json!({
+            "version": npcs_behavior::document::VERSION,
+            "root": "a",
+            "nodes": { "a": { "kind": kinds::GRAPH, "task": "t" } },
+            "tasks": [{ "id": "t", "name": "Greet", "kind": "task" }],
+        });
+        let behavior = Behavior::load(&behavior.to_string()).unwrap();
+        let (_, problems) = tree::build("a.behavior", &behavior, &|_| None);
+        assert!(
+            problems.iter().all(|problem| problem.harmless),
+            "{:?}",
+            problems.iter().map(|it| &it.message).collect::<Vec<_>>()
+        );
+    }
 
     #[test]
     fn a_write_names_what_was_read() {
