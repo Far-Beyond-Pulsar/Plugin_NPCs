@@ -208,7 +208,7 @@ fn step(mesh: &Navmesh, all: &mut [Walker], now: f64) {
         asks.push(ask(one, who, crowd.near(who, one.speed), wanted));
     }
     let mut told = vec![Steered::default(); asks.len()];
-    crowd.steer(&asks, |ask| wall(&mesh, &all[ask.who]), &mut told);
+    crowd.steer(&asks, |ask| wall(mesh, &all[ask.who]), &mut told);
     for (ask, told) in asks.iter().zip(told) {
         let one = &mut all[ask.who];
         let walk = |from: Place, way: DVec2| {

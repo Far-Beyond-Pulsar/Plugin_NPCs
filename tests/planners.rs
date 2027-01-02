@@ -144,7 +144,7 @@ fn a_thousand_that_plan() {
         for n in 0..10 * SECOND {
             if robbed {
                 for (k, &mind) in minds.iter().enumerate().skip(n % SECOND).step_by(SECOND) {
-                    let has = Value::YesNo((n / SECOND + k) % 2 == 0);
+                    let has = Value::YesNo((n / SECOND + k).is_multiple_of(2));
                     controller::remember(&mut game.world, mind, "Armed".into(), has).unwrap();
                 }
             }
