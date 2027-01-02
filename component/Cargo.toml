@@ -5,6 +5,10 @@ edition = "2024"
 publish = false
 description = "NPCs (pulsar.npcs): the navmesh, area and link components, a level's navigation, and the builder that keeps it matching the level's colliders"
 
+[package.metadata.cargo-shear]
+# Named only by what the macros expand to.
+ignored = ["gpui", "ui_common"]
+
 [features]
 # The property editors of the component's own types, and the builder's work
 # shown as editor tasks.

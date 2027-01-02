@@ -214,7 +214,7 @@ fn boxes_are_kept_clear_of_wherever_they_stand() {
     // Half of them on the edges and corners of the cube's faces.
     let on_edge = |n: usize| {
         let mut up = way(n).signum();
-        if n % 4 == 0 {
+        if n.is_multiple_of(4) {
             up[n / 4 % 3] *= 0.3;
         }
         up.normalize()
