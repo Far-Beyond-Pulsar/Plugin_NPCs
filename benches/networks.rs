@@ -1,15 +1,16 @@
 //! Two thousand guards who all hear of one intruder in the same frame, with a
 //! Task Network and with a tree that does the same, once all in the same state
-//! and once each in another. A measurement, so ignored:
+//! and once each in another. A measurement:
 //!
 //! ```text
-//! cargo test --release -p npcs_plugin --test networks -- --ignored --nocapture
+//! cargo bench -p npcs_plugin --bench networks
 //! ```
 //!
 //! `NETWORKS_NPCS` (default 2000) and `NETWORKS_SECONDS` measured after the
 //! alarm (default 10). With `NETWORKS_BUSY` set the thread works through the
 //! rest of each frame, as the rest of a game does, and does not sleep.
 
+#[path = "../tests/game/mod.rs"]
 mod game;
 
 use std::path::Path;
@@ -311,8 +312,6 @@ fn alarm(file: &str, count: usize, seconds: usize, alike: bool) {
     }
 }
 
-#[test]
-#[ignore = "a measurement"]
 fn two_thousand_hear_one_alarm() {
     let example = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("examples/locked_armoury/behaviors/Guard.behavior");
@@ -337,4 +336,12 @@ fn two_thousand_hear_one_alarm() {
         }
     }
     println!("*Time for NPCs* is 8 ms a frame by default: walking 4 ms, deciding 1.5 ms.");
+}
+
+fn main() {
+    // `cargo bench` passes `--bench`; `cargo test --all-targets` runs this too, without it.
+    if !std::env::args().any(|arg| arg == "--bench") {
+        return;
+    }
+    two_thousand_hear_one_alarm();
 }

@@ -1,10 +1,10 @@
-//! A thousand NPCs that plan, against *Time for NPCs*. A measurement, so
-//! ignored:
+//! A thousand NPCs that plan, against *Time for NPCs*. A measurement:
 //!
 //! ```text
-//! cargo test --release -p npcs_plugin --test planners -- --ignored --nocapture
+//! cargo bench -p npcs_plugin --bench planners
 //! ```
 
+#[path = "../tests/game/mod.rs"]
 mod game;
 
 use std::path::Path;
@@ -48,8 +48,6 @@ fn spread(mut all: Vec<Duration>) -> String {
     )
 }
 
-#[test]
-#[ignore = "a measurement"]
 fn a_thousand_that_plan() {
     let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/armed_guard");
     engine_state::EngineContext::new().set_global();
@@ -175,4 +173,12 @@ fn a_thousand_that_plan() {
         "*Time for NPCs* is 8 ms a frame by default: walking 4 ms, looking 1.5 ms, \
          deciding 1.5 ms. NPCs that find no time in a frame wait, as the lines above say."
     );
+}
+
+fn main() {
+    // `cargo bench` passes `--bench`; `cargo test --all-targets` runs this too, without it.
+    if !std::env::args().any(|arg| arg == "--bench") {
+        return;
+    }
+    a_thousand_that_plan();
 }

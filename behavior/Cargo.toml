@@ -24,3 +24,11 @@ pulsar_script_vm = { workspace = true }
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "measure"
+harness = false
+
+[[bench]]
+name = "measure_no_plan"
+harness = false

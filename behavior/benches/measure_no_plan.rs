@@ -3,7 +3,7 @@
 //! the commit before it (`49680d7`) and the two can be compared:
 //!
 //! ```text
-//! cargo test --release -p npcs_behavior --test measure_no_plan -- --ignored --nocapture
+//! cargo bench -p npcs_behavior --bench measure_no_plan
 //! ```
 
 mod alloc_count;
@@ -41,8 +41,6 @@ impl Host for Game {
     }
 }
 
-#[test]
-#[ignore = "a measurement"]
 fn a_behavior_without_a_plan() {
     let behavior = Behavior::load(GUARD).unwrap();
     let (tree, problems) = tree::build("Guard", &behavior, &|_| None);
@@ -90,4 +88,12 @@ fn a_behavior_without_a_plan() {
         bytes as f64 / updates,
         std::mem::size_of::<Runner>(),
     );
+}
+
+fn main() {
+    // `cargo bench` passes `--bench`; `cargo test --all-targets` runs this too, without it.
+    if !std::env::args().any(|arg| arg == "--bench") {
+        return;
+    }
+    a_behavior_without_a_plan();
 }
