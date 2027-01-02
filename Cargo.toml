@@ -7,6 +7,10 @@ publish = false
 autoexamples = false
 description = "NPCs (`pulsar.npcs`): the plugin's root crate, the one place it registers everything it contributes (runtime registrations always, the editor's with `editor`)"
 
+[package.metadata.cargo-shear]
+# Named only by what the macros expand to.
+ignored = ["pulsar_reflection", "serde", "tracing"]
+
 [features]
 default = ["gpu"]
 # What an NPC thinks, drawn in a running game. A dedicated server builds the
