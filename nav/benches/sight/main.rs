@@ -34,6 +34,10 @@ fn main() {
             (made, spent)
         };
         let share = rows.len().div_ceil(threads);
+        #[expect(
+            clippy::needless_collect,
+            reason = "every worker starts before the first is waited for"
+        )]
         let workers: Vec<_> = rows
             .chunks(share)
             .map(|rows| scope.spawn(move || work(rows)))
