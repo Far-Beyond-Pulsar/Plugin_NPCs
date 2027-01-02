@@ -291,6 +291,10 @@ fn main() {
         let seeds = 1..=4;
         let runs: Vec<[f64; 5]> = std::thread::scope(|scope| {
             let run = |seed| scope.spawn(move || run(name, seed));
+            #[expect(
+                clippy::needless_collect,
+                reason = "every run starts before the first is waited for"
+            )]
             let runs: Vec<_> = seeds.map(run).collect();
             runs.into_iter()
                 .map(|run| run.join().expect("a run"))

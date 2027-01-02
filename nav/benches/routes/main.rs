@@ -36,6 +36,10 @@ fn mesh() -> Navmesh {
                 }
             }
         };
+        #[expect(
+            clippy::needless_collect,
+            reason = "every worker starts before the first is waited for"
+        )]
         let workers: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
         workers
             .into_iter()
